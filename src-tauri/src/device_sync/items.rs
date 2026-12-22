@@ -239,7 +239,9 @@ fn pick(v: &Value, keys: &[&str]) -> Value {
     Value::Object(out)
 }
 
-/// A project reference compares by NAME (paths differ between machines).
+/// A project reference compares by NAME: paths, ids and repo keys differ between machines, and
+/// on the pulling side the matcher already put the local project's name in a matched source
+/// reference (`device_sync::project_match`), so the same project compares equal.
 fn project_by_name(v: &mut Value) {
     if let Some(map) = v.as_object_mut() {
         let name = map
@@ -401,15 +403,21 @@ pub(crate) fn extract_items(
     if cats.projects {
         for e in &bundle.projects {
             let mut entry = to_value(e);
-            let mut disabled = builtin_disabled.get(&e.name).cloned().unwrap_or_default();
+            // Keyed by the source's name (the matcher may have put the local one in `name`).
+            let source_name = e.orig_name.as_ref().unwrap_or(&e.name);
+            let mut disabled = builtin_disabled.get(source_name).cloned().unwrap_or_default();
             disabled.sort();
             entry["builtin_mcp_disabled"] = json!(disabled);
-            // Path, repos, id and order stay per machine (never applied).
+            // Path, repos, id and order stay per machine (never applied); the match keys are
+            // the matcher's, not synced fields.
             let proj = strip(
                 &entry,
-                &["id", "path", "created_at", "position", "repos", "github_reviewer_account"],
+                &["id", "path", "created_at", "position", "repos", "github_reviewer_account", "repo_keys", "local_id"],
             );
-            out.push(Item::new("projects", e.name.clone(), e.name.clone(), None, entry, proj, None, hmac));
+            // A source project matched to no local one never pairs with a same-named local
+            // project (`?` can't start the key of a local one: it is its name).
+            let key = if e.unmatched { format!("?{}", e.name) } else { e.name.clone() };
+            out.push(Item::new("projects", key, e.name.clone(), None, entry, proj, None, hmac));
         }
     }
 

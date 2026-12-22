@@ -882,7 +882,7 @@ async fn write_item(
                 .get("builtin_mcp_disabled")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
-            match sync_project(db, &e, &disabled).await? {
+            match sync_project(db, &e, &disabled, restore).await? {
                 None => Ok(Written::NotHere),
                 Some((outcome, id, links)) => {
                     for link in links {
@@ -906,25 +906,38 @@ async fn write_item(
                 }
             }
         }
-        "notes" => write_note_exact(db, &de::<NoteEntry>(entry)?).await.map(Written::Done),
+        "notes" => write_note_exact(db, &de::<NoteEntry>(entry)?, restore).await.map(Written::Done),
         "todos" => {
             let e: TodoEntry = de(entry)?;
-            // By project NAME only; no such project here → no project (the read-back flags it).
-            let project_id = match &e.project {
-                Some(p) => backup::id_by(db, "projects", "name", &p.name).await.ok().flatten(),
-                None => None,
+            // The matcher's project. A reference resolved to none here (ambiguous, left for the
+            // user) keeps the todo's current project, like notes and threads; no reference at all
+            // clears it.
+            let project_id = match (&e.project, local_project(db, &e.project, restore).await?) {
+                (Some(_), None) => sqlx::query_scalar::<_, Option<String>>("SELECT project_id FROM todos WHERE id = ?")
+                    .bind(&e.id)
+                    .fetch_optional(db)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .flatten(),
+                (_, found) => found,
             };
             done(backup::write_todo(db, &e, project_id, true).await)
         }
         "slackThreads" => {
-            let e: SlackThreadEntry = de(entry)?;
-            let (outcome, id) = backup::import_slack_thread_matching(db, &e, ProjectMatch::NameOnly).await?;
+            let mut e: SlackThreadEntry = de(entry)?;
+            if restore {
+                // A previous local copy: its project by its local name.
+                if let Some(p) = e.project.as_mut() {
+                    p.local_id = backup::id_by(db, "projects", "name", &p.name).await?;
+                }
+            }
+            let (outcome, id) = backup::import_slack_thread_matching(db, &e, ProjectMatch::Resolved).await?;
             if outcome == Upsert::Created {
                 ctx.created_threads.push(id);
                 return Ok(Written::Done(outcome));
             }
             // The merge above only adds; set the synced fields exactly.
-            let exact = write_slack_exact(db, &id, &e).await?;
+            let exact = write_slack_exact(db, &id, &e, restore).await?;
             Ok(Written::Done(if exact { Upsert::Updated } else { outcome }))
         }
         other => Err(format!("unknown kind {other}")),
@@ -1011,13 +1024,25 @@ async fn write_group_exact(db: &Db, kind: GroupKind, e: &GroupEntry) -> Result<(
     Ok((outcome, failures))
 }
 
-/// A note with exactly `e`'s fields. Its project is set by name; a project not on this machine
+/// The local project of a synced item's reference: the one the matcher resolved (`local_id`,
+/// still here), or — `restore`, an undo putting back a previous LOCAL copy — the one of that
+/// exact name. `None`: no reference, or none resolved here.
+async fn local_project(db: &Db, project: &Option<backup::ProjectRef>, restore: bool) -> Result<Option<String>, String> {
+    let Some(p) = project else { return Ok(None) };
+    match (&p.local_id, restore) {
+        (Some(id), _) => backup::id_by(db, "projects", "id", id).await,
+        (None, true) => backup::id_by(db, "projects", "name", &p.name).await,
+        (None, false) => Ok(None),
+    }
+}
+
+/// A note with exactly `e`'s fields. Its project is the matcher's; a project not resolved here
 /// keeps the local link (the read-back reports it).
-async fn write_note_exact(db: &Db, e: &NoteEntry) -> Result<Upsert, String> {
+async fn write_note_exact(db: &Db, e: &NoteEntry, restore: bool) -> Result<Upsert, String> {
     let exists = backup::id_by(db, "notes", "id", &e.id).await?.is_some();
     let project_id = match &e.project {
         None => None,
-        Some(p) => match backup::id_by(db, "projects", "name", &p.name).await? {
+        Some(_) => match local_project(db, &e.project, restore).await? {
             Some(id) => Some(id),
             None if exists => sqlx::query_scalar("SELECT project_id FROM notes WHERE id = ?")
                 .bind(&e.id)
@@ -1067,12 +1092,12 @@ async fn write_note_exact(db: &Db, e: &NoteEntry) -> Result<Upsert, String> {
 }
 
 /// Set an existing thread's synced fields (custom title, project) exactly as `e` has them; a
-/// project not on this machine keeps the local link. Returns whether anything changed.
-async fn write_slack_exact(db: &Db, id: &str, e: &SlackThreadEntry) -> Result<bool, String> {
+/// project not resolved here keeps the local link. Returns whether anything changed.
+async fn write_slack_exact(db: &Db, id: &str, e: &SlackThreadEntry, restore: bool) -> Result<bool, String> {
     let err = |e: sqlx::Error| e.to_string();
     let project_id: Option<String> = match &e.project {
         None => None,
-        Some(p) => match backup::id_by(db, "projects", "name", &p.name).await? {
+        Some(_) => match local_project(db, &e.project, restore).await? {
             Some(pid) => Some(pid),
             None => sqlx::query_scalar("SELECT project_id FROM slack_threads WHERE id = ?")
                 .bind(id)
@@ -1851,6 +1876,9 @@ pub(crate) async fn apply_plan(
         }
     }
     counts.retain(|_, c| *c != SyncCounts::default());
+    // Only once the items went through: remember how the source's projects matched (automatic
+    // or chosen), for the next syncs. A failed apply persists no pick.
+    crate::device_sync::project_match::save_mapping(db, &plan.source_device_id, &plan.projects.to_save()).await?;
     Ok(SyncReport { counts, warnings: deduped, history_id })
 }
 

@@ -1,7 +1,7 @@
 //! Tauri commands of the pulling side. Only the local UI can call them: the web
 //! controller has no channel to invoke Tauri commands on the host.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -11,9 +11,7 @@ use crate::db::Db;
 use crate::device_sync::bundle::{open_sync_bundle, SyncCategories};
 use crate::device_sync::items::Category;
 use crate::device_sync::apply::{self, HistoryEntry, SyncReport, UndoReport};
-use crate::device_sync::plan::{
-    self, build_plan, load_base, local_items, mark_dependents, ApplyEnv, PlanSummary, Side,
-};
+use crate::device_sync::plan::{self, prepare_plan, ApplyEnv, PlanSummary, Side};
 use crate::device_sync::transport::{self, OnlineDevice, Phase, Progress, Puller};
 use crate::remote;
 
@@ -312,13 +310,10 @@ async fn analyze_with_key(
     let payload = open_sync_bundle(pulled.bytes, &pulled.key).await.map_err(Pull)?;
     let hmac = hmac_key().await.map_err(Local)?;
     let env = ApplyEnv::for_app(app);
-    let cats = plan::effective(categories, &payload.categories);
-    let local = local_items(&env, db, &cats, &hmac).await.map_err(Local)?;
-    let base = load_base(db, device_id).await.map_err(Local)?;
     let alias = source_alias.unwrap_or_default();
-    let mut plan = build_plan(payload, categories, device_id, &alias, local, &base, &hmac);
-    // A deletion that would also change memberships / project links is asked, never automatic.
-    mark_dependents(db, &mut plan).await.map_err(Local)?;
+    let plan = prepare_plan(&env, db, payload, categories, device_id, &alias, &hmac, &BTreeMap::new())
+        .await
+        .map_err(Local)?;
     let summary = plan.summary();
     plan::store_plan(plan);
     emit(Progress {
@@ -369,6 +364,34 @@ async fn apply_frozen(app: &AppHandle, db: &Db, plan_id: String, choices: HashMa
     let _ = app.emit(PROGRESS_EVENT, Progress { phase: Phase::Done, received: 0, total: 0 });
     tracing::info!(event = "device_sync_applied", changes = report.history_id.is_some());
     Ok(report)
+}
+
+/// Choose the local project a source project of an analysed plan applies to (`None`: skip it),
+/// and analyse the same pulled data again with that choice. The choice is remembered for that
+/// source device only when the sync is applied. Returns the new plan (same id).
+#[tauri::command]
+pub async fn device_sync_match_project(
+    app: AppHandle,
+    db: State<'_, Db>,
+    plan_id: String,
+    source_key: String,
+    local_project_id: Option<String>,
+) -> Result<PlanSummary, String> {
+    let Some(_guard) = try_guard() else {
+        return Err("busy".to_string());
+    };
+    let db = db.inner();
+    let old = plan::take_plan(&plan_id).ok_or_else(|| ERR_PLAN_EXPIRED.to_string())?;
+    let hmac = hmac_key().await?;
+    let env = ApplyEnv::for_app(&app);
+    let mut overrides = old.projects.overrides.clone();
+    overrides.insert(source_key, local_project_id);
+    let (source, alias, ticked) = (old.source_device_id.clone(), old.source_alias.clone(), old.ticked.clone());
+    let mut plan = prepare_plan(&env, db, old.payload, &ticked, &source, &alias, &hmac, &overrides).await?;
+    plan.id = plan_id;
+    let summary = plan.summary();
+    plan::store_plan(plan);
+    Ok(summary)
 }
 
 /// How long a sync waits for writes already running before giving up (`busy`).

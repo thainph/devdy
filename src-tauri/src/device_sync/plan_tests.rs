@@ -110,12 +110,7 @@ fn note(id: &str, content: &str, updated: &str) -> Value {
 }
 
 async fn analyze(db: &Db, dir: &std::path::Path, p: SyncPayload, ticked: &SyncCategories) -> Plan {
-    let cats = effective(ticked, &p.categories);
-    let local = local_items(&env(dir), db, &cats, &K).await.unwrap();
-    let base = load_base(db, SRC).await.unwrap();
-    let mut plan = build_plan(p, ticked, SRC, "mac-a", local, &base, &K);
-    mark_dependents(db, &mut plan).await.unwrap();
-    plan
+    prepare_plan(&env(dir), db, p, ticked, SRC, "mac-a", &K, &BTreeMap::new()).await.unwrap()
 }
 
 fn decisions(plan: &Plan) -> Vec<(String, Decision)> {
@@ -496,14 +491,16 @@ async fn todos_resolve_projects_by_name_and_local_only_todos_stay() {
     ]).await;
     let cats = cats_of(&["todos"]);
     let todos = json!({ "todos": [
-        // Its project doesn't exist here: the link is cleared, not kept.
+        // Its project doesn't exist here: the todo keeps its local project (never cleared by an
+        // unresolved reference).
         todo("t1", "new", Some("ghost")),
         // Same project name, different path on the source: matched by name.
         todo("t2", "fresh", Some("shop")),
     ]});
     let report = sync(&db, &dir, payload(cats.clone(), todos), &cats, Side::A).await;
     let c = counts(&report, "todos");
-    // t1's project isn't here: written without it, reported as partial, no base recorded.
+    // t1's project isn't here: written with its local project kept, reported as partial, no
+    // base recorded.
     assert_eq!((c.created, c.partial, c.deleted), (1, 1, 0));
     assert!(report.warnings.contains(&SyncWarning::new("item_partial", &[("section", "todos"), ("name", "new")])));
     assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'todos' AND key = 't1'").await, 0);
@@ -513,7 +510,7 @@ async fn todos_resolve_projects_by_name_and_local_only_todos_stay() {
             .fetch_one(&db)
             .await
             .unwrap();
-    assert_eq!(t1, ("new".into(), None, Some("09:30".into()), "2026-11-05".into()));
+    assert_eq!(t1, ("new".into(), Some("p-shop".into()), Some("09:30".into()), "2026-11-05".into()));
     assert_eq!(text(&db, "SELECT project_id FROM todos WHERE id = 't2'").await.as_deref(), Some("p-shop"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1964,4 +1961,226 @@ async fn final_the_flag_is_cleared_before_release_and_only_by_its_owner() {
     exec(&db, &["UPDATE settings SET value = 'newer-sync-token' WHERE key = 'device_sync_frozen'"]).await;
     assert!(old.clear(None).await);
     assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'device_sync_frozen'").await.as_deref(), Some("newer-sync-token"));
+}
+
+// ---- Project matching (`project_match`) ----
+
+fn note_in(id: &str, project: Value) -> Value {
+    let mut n = note(id, "c", "u");
+    n["project"] = project;
+    n
+}
+
+#[tokio::test]
+async fn refs_match_by_repo_and_the_match_is_remembered_across_renames() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p-shop', 'shop', '/here/shop', 'c')",
+        "INSERT INTO repos (id, project_id, name, path, github_owner, github_repo, created_at) \
+         VALUES ('r1', 'p-shop', 'api', '/here/shop/api', 'acme', 'shop-api', 'c')",
+        // Same name as the source's, other repo: must not win over the repo match.
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p-other', 'Shop V2', '/here/v2', 'c')",
+        "INSERT INTO repos (id, project_id, name, path, github_owner, github_repo, created_at) \
+         VALUES ('r2', 'p-other', 'x', '/here/v2/x', 'acme', 'unrelated', 'c')",
+    ]).await;
+    let cats = cats_of(&["notes"]);
+    // Notes only (Projects not ticked): the reference itself carries id + repo keys.
+    let r = json!({ "name": "Shop v2", "path": "/src/shop", "id": "sp1", "repo_keys": ["github:ACME/Shop-API"] });
+    let p = payload(cats.clone(), json!({ "notes": [note_in("n1", r.clone())] }));
+    let plan = analyze(&db, &dir, p, &cats).await;
+    let views = plan.summary().projects;
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].local_name.as_deref(), Some("shop"));
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(text(&db, "SELECT project_id FROM notes WHERE id = 'n1'").await.as_deref(), Some("p-shop"));
+    assert_eq!(
+        text(&db, "SELECT local_project_id FROM device_sync_project_map WHERE source_device_id = 'dev-a' AND source_project_key = 'sp1'").await.as_deref(),
+        Some("p-shop")
+    );
+
+    // Same content again: unchanged (the reference hashes as the local project's name).
+    let p = payload(cats.clone(), json!({ "notes": [note_in("n1", r.clone())] }));
+    let plan = analyze(&db, &dir, p, &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n1"), Decision::Keep);
+
+    // The local project loses its repo and is renamed: the remembered mapping still holds.
+    exec(&db, &["DELETE FROM repos WHERE id = 'r1'", "UPDATE projects SET name = 'webshop' WHERE id = 'p-shop'"]).await;
+    let mut changed = note_in("n1", r);
+    changed["content"] = json!("edited there");
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [changed] })), &cats).await;
+    // A reference compares by the local name (hash-compatible with older bases), so the rename
+    // here counts as a local change: asked, not taken silently.
+    assert_eq!(decision_of(&plan, "notes/n1"), Decision::Conflict(BothChanged));
+    let choices = all(&plan, Side::A);
+    let report = apply(&db, &dir, plan, choices).await;
+    assert_eq!(counts(&report, "notes").resolved_a, 1, "{report:?}");
+    assert_eq!(text(&db, "SELECT project_id FROM notes WHERE id = 'n1'").await.as_deref(), Some("p-shop"));
+
+    // Deleting the local project drops its mapping (FK cascade).
+    exec(&db, &["DELETE FROM notes", "DELETE FROM projects WHERE id = 'p-shop'"]).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_project_map").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn ambiguous_and_contradicted_projects_wait_for_the_users_choice() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at, github_owner, github_repo) VALUES ('p1', 'core-a', '/a', 'c', 'acme', 'core')",
+        "INSERT INTO projects (id, name, path, created_at, github_owner, github_repo) VALUES ('p2', 'core-b', '/b', 'c', 'acme', 'core')",
+        "INSERT INTO projects (id, name, path, created_at, github_owner, github_repo) VALUES ('p3', 'blog', '/c', 'c', 'acme', 'blog-old')",
+    ]).await;
+    let cats = cats_of(&["notes", "todos"]);
+    let core = json!({ "name": "core", "path": "/s/core", "id": "s-core", "repo_keys": ["github:acme/core"] });
+    let blog = json!({ "name": "BLOG", "path": "/s/blog", "id": "s-blog", "repo_keys": ["github:acme/blog-new"] });
+    let mk = || payload(cats.clone(), json!({
+        "notes": [note_in("n1", core.clone())],
+        "todos": [todo("t1", "x", None)],
+    }));
+    let mut p = mk();
+    p.bundle.todos[0].project = Some(serde_json::from_value(blog.clone()).unwrap());
+    let plan = analyze(&db, &dir, p, &cats).await;
+    let s = plan.summary();
+    let status = |k: &str| serde_json::to_value(s.projects.iter().find(|v| v.source_key == k).unwrap()).unwrap();
+    assert_eq!(status("s-core")["status"], "ambiguous");
+    assert_eq!(status("s-core")["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(status("s-blog")["status"], "nameConflict");
+    assert_eq!(s.local_projects.len(), 3);
+    // Nothing guessed: the note and todo arrive without a project.
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM notes WHERE id = 'n1' AND project_id IS NULL").await, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM todos WHERE id = 't1' AND project_id IS NULL").await, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_project_map").await, 0);
+
+    // The user picks core-b for `core` and skips `blog`: applied and remembered.
+    let mut p = mk();
+    p.bundle.todos[0].project = Some(serde_json::from_value(blog.clone()).unwrap());
+    let overrides = BTreeMap::from([("s-core".to_string(), Some("p2".to_string())), ("s-blog".to_string(), None)]);
+    let plan = prepare_plan(&env(&dir), &db, p, &cats, SRC, "mac-a", &K, &overrides).await.unwrap();
+    let choices = all(&plan, Side::A);
+    apply(&db, &dir, plan, choices).await;
+    assert_eq!(text(&db, "SELECT project_id FROM notes WHERE id = 'n1'").await.as_deref(), Some("p2"));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM todos WHERE id = 't1' AND project_id IS NULL").await, 1);
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT source_project_key, local_project_id FROM device_sync_project_map ORDER BY 1")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![("s-blog".into(), None), ("s-core".into(), Some("p2".into()))]);
+
+    // Next time, no choice needed: remembered.
+    let mut p = mk();
+    p.bundle.todos[0].project = Some(serde_json::from_value(blog).unwrap());
+    let s = analyze(&db, &dir, p, &cats).await.summary();
+    assert!(s.projects.iter().all(|v| !v.outcome.needs_choice()), "{:?}", s.projects);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn project_settings_follow_the_matched_project_not_the_name() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        // Renamed here, same repo: gets the source's settings.
+        "INSERT INTO projects (id, name, path, created_at, default_engine) VALUES ('p-api', 'backend', '/x/api', 'c', 'claude')",
+        "INSERT INTO repos (id, project_id, name, path, provider, gitlab_project_path, created_at) \
+         VALUES ('r1', 'p-api', 'api', '/x/api', 'gitlab', 'Team/API', 'c')",
+        // Same name as a source project, but another repo: left alone.
+        "INSERT INTO projects (id, name, path, created_at, default_engine, github_owner, github_repo) \
+         VALUES ('p-web', 'web', '/x/web', 'c', 'claude', 'acme', 'web-old')",
+    ]).await;
+    let cats = cats_of(&["projects"]);
+    // An older peer: no repo_keys, the keys come from its repos (GitLab host unknown).
+    let p = payload(cats.clone(), json!({ "projects": [
+        { "id": "s1", "name": "API", "path": "/s/api", "default_engine": "codex", "created_at": "c",
+          "repos": [{ "name": "api", "path": "/s/api", "provider": "gitlab", "gitlab_project_path": "team/api", "created_at": "c" }] },
+        { "id": "s2", "name": "web", "path": "/s/web", "default_engine": "codex", "created_at": "c",
+          "github_owner": "acme", "github_repo": "web-new" },
+    ]}));
+    let plan = analyze(&db, &dir, p, &cats).await;
+    let keys: Vec<String> = plan.items.iter().map(|i| i.key.clone()).collect();
+    assert_eq!(keys, vec!["?web".to_string(), "backend".into(), "web".into()]);
+    let choices = all(&plan, Side::A);
+    let report = apply(&db, &dir, plan, choices).await;
+    let c = counts(&report, "projects");
+    assert_eq!((c.resolved_a, c.skipped), (1, 1), "{report:?}");
+    assert_eq!(text(&db, "SELECT default_engine FROM projects WHERE id = 'p-api'").await.as_deref(), Some("codex"));
+    assert_eq!(text(&db, "SELECT name FROM projects WHERE id = 'p-api'").await.as_deref(), Some("backend"));
+    assert_eq!(text(&db, "SELECT default_engine FROM projects WHERE id = 'p-web'").await.as_deref(), Some("claude"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_source_ships_project_ids_and_repo_keys_with_every_reference() {
+    let db = test_db().await;
+    exec(&db, &[
+        "INSERT INTO gitlab_accounts (id, label, host, created_at) VALUES ('gl', 'work', 'https://GitLab.Example.com/', 'c')",
+        "INSERT INTO projects (id, name, path, created_at, gitlab_account_id) VALUES ('p1', 'shop', '/x/shop', 'c', 'gl')",
+        "INSERT INTO repos (id, project_id, name, path, provider, gitlab_project_path, gitlab_project_id, created_at) \
+         VALUES ('r1', 'p1', 'api', '/x/shop/api', 'gitlab', 'Team/API', 42, 'c')",
+        "INSERT INTO notes (id, title, content, position, created_at, updated_at, project_id) VALUES ('n1', 't', 'c', 0, 'c', 'u', 'p1')",
+    ]).await;
+    let mut bundle = backup::Bundle { notes: backup::collect_notes(&db, None).await.unwrap(), ..Default::default() };
+    crate::device_sync::project_match::enrich_bundle(&db, &mut bundle).await.unwrap();
+    let r = serde_json::to_value(bundle.notes[0].project.as_ref().unwrap()).unwrap();
+    assert_eq!(r["id"], "p1");
+    assert_eq!(r["repo_keys"], json!(["gitlab-id:gitlab.example.com:42", "gitlab:gitlab.example.com:team/api"]));
+    assert!(r.get("local_id").is_none());
+    // A local snapshot (not enriched) keeps the old shape.
+    let plain = serde_json::to_value(backup::collect_notes(&db, None).await.unwrap()[0].project.as_ref().unwrap()).unwrap();
+    assert_eq!(plain, json!({ "name": "shop", "path": "/x/shop" }));
+}
+
+#[tokio::test]
+async fn an_unpicked_ambiguous_project_never_clears_local_links() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at, github_owner, github_repo) VALUES ('p1', 'shop', '/a', 'c', 'acme', 'old')",
+        "INSERT INTO todos (id, text, done, position, created_at, project_id) VALUES ('t1', 'old', 0, 0, 'c', 'p1')",
+        "INSERT INTO notes (id, title, content, position, created_at, updated_at, project_id) VALUES ('n1', 'n1', 'old', 0, 'c', 'u', 'p1')",
+    ]).await;
+    let cats = cats_of(&["todos", "notes"]);
+    // Same name, other repo: a name conflict the user doesn't resolve.
+    let r = json!({ "name": "shop", "path": "/s", "id": "s1", "repo_keys": ["github:acme/new"] });
+    let mut t = todo("t1", "edited", None);
+    t["project"] = r.clone();
+    let mut n = note_in("n1", r);
+    n["content"] = json!("edited");
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "todos": [t], "notes": [n] })), &cats).await;
+    assert!(plan.summary().projects.iter().any(|v| v.outcome.needs_choice()));
+    let choices = all(&plan, Side::A);
+    apply(&db, &dir, plan, choices).await;
+    assert_eq!(text(&db, "SELECT text FROM todos WHERE id = 't1'").await.as_deref(), Some("edited"));
+    assert_eq!(text(&db, "SELECT project_id FROM todos WHERE id = 't1'").await.as_deref(), Some("p1"));
+    assert_eq!(text(&db, "SELECT project_id FROM notes WHERE id = 'n1'").await.as_deref(), Some("p1"));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_project_map").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_failed_apply_remembers_no_project_pick() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &["INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/a', 'c')"]).await;
+    let cats = cats_of(&["notes"]);
+    let p = payload(cats.clone(), json!({ "notes": [note_in("n1", json!({ "name": "elsewhere", "path": "/s", "id": "s1" }))] }));
+    let overrides = BTreeMap::from([("s1".to_string(), Some("p1".to_string()))]);
+    let plan = prepare_plan(&env(&dir), &db, p, &cats, SRC, "mac-a", &K, &overrides).await.unwrap();
+    // The sync fails while it finishes (its history summary can't be written).
+    exec(&db, &["CREATE TRIGGER no_summary BEFORE UPDATE OF summary ON device_sync_history \
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END"]).await;
+    let r = apply_plan(&env(&dir), &db, plan, &HashMap::new(), "dev-b-0000", &K, &no_store()).await;
+    assert!(r.is_err());
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_project_map").await, 0);
+    // The same pick on a sync that goes through is remembered.
+    exec(&db, &["DROP TRIGGER no_summary"]).await;
+    let p = payload(cats.clone(), json!({ "notes": [note_in("n1", json!({ "name": "elsewhere", "path": "/s", "id": "s1" }))] }));
+    let plan = prepare_plan(&env(&dir), &db, p, &cats, SRC, "mac-a", &K, &overrides).await.unwrap();
+    let choices = all(&plan, Side::A);
+    apply(&db, &dir, plan, choices).await;
+    assert_eq!(text(&db, "SELECT local_project_id FROM device_sync_project_map WHERE source_project_key = 's1'").await.as_deref(), Some("p1"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

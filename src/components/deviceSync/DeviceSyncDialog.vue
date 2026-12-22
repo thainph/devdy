@@ -23,22 +23,25 @@ import { invoke } from '@/lib/tauri'
 import { codexDeviceSecsLeft, formatSecsAsMMSS } from '@/lib/codexAccounts'
 import {
   DEVICE_SYNC_PROGRESS, PLAN_COLUMNS, REPORT_COLUMNS, SYNC_CATEGORY_KEYS, SYNC_GROUPS, SYNC_PHASES, WARNING_PREVIEW,
-  chooseCategory, choiceCounts, compactReport, conflictsByCategory, defaultCategories, deviceLabel, deviceLabels,
-  groupState, groupWarnings, initialChoices, isDeviceGone, loginFor, needsRelogin, planTotals, progressPercent,
+  carryChoices, chooseCategory, choiceCounts, compactReport, conflictsByCategory, defaultCategories, deviceLabel, deviceLabels,
+  groupState, groupWarnings, initialChoices, isDeviceGone, loginFor, needsRelogin, needsReview, planTotals, progressPercent, unresolvedProjects,
   reportTotals, selectedCategories, syncErrorCode,
   type PlanSummary, type SyncCategories, type SyncCategory, type SyncDevice, type SyncProgress, type SyncReport,
   type SyncSide, type SyncWarning, type SyncWarningGroup, type UndoReport,
 } from '@/lib/deviceSync'
 import { useDeviceSyncRefresh } from '@/composables/useDeviceSyncRefresh'
+import { useConfirm } from '@/composables/useConfirm'
 import { bumpSyncHistory, useSyncHistory } from '@/composables/useSyncHistory'
 import { useRemoteControlStore } from '@/stores/remoteControl'
 import SyncConflictCard from './SyncConflictCard.vue'
+import SyncProjectMatches from './SyncProjectMatches.vue'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 
 const { t, te } = useI18n()
 const { refreshAfterSync } = useDeviceSyncRefresh()
+const { confirm } = useConfirm()
 const { undo: undoSync } = useSyncHistory()
 const store = useRemoteControlStore()
 
@@ -201,6 +204,32 @@ function choose(id: string, side: SyncSide) {
 
 function chooseAll(category: string, side: SyncSide) {
   if (plan.value) choices.value = chooseCategory(choices.value, plan.value.conflicts, category, side)
+}
+
+/** A project pick is being re-analysed. */
+const matching = ref(false)
+
+/** Apply a source project to `localId` (`''`: skip it) and analyse the pulled data again. */
+async function pickProject(sourceKey: string, localId: string) {
+  const current = plan.value
+  if (!current || matching.value) return
+  matching.value = true
+  try {
+    const summary = await invoke<PlanSummary>('device_sync_match_project', {
+      planId: current.planId,
+      sourceKey,
+      localProjectId: localId || null,
+    })
+    plan.value = summary
+    choices.value = carryChoices(choices.value, summary.conflicts)
+  } catch (e) {
+    // The analysis is gone (expired, or this machine could not be read again): start over.
+    syncError.value = errorMessage(e, selectedName.value)
+    plan.value = null
+    step.value = 'options'
+  } finally {
+    matching.value = false
+  }
 }
 
 /** Drop a pending analysis on the backend (cancel / close): nothing is written. */
@@ -516,8 +545,9 @@ async function runSync() {
     typeAnyway.value = false
     plan.value = summary
     choices.value = initialChoices(summary.conflicts)
-    // Conflicts need the user; otherwise the ticked categories were the confirmation.
-    if (summary.conflicts.length) step.value = 'conflicts'
+    // Conflicts / an ambiguous project need the user; otherwise the ticked categories were the
+    // confirmation.
+    if (needsReview(summary)) step.value = 'conflicts'
     else await applyPlan()
   } catch (e) {
     const code = syncErrorCode(e)
@@ -539,6 +569,29 @@ async function runSync() {
     unlistenProgress?.()
     unlistenProgress = null
   }
+}
+
+/**
+ * "Apply" in the review step: projects left unresolved (several candidates, same name with other
+ * repos, claimed twice) are confirmed first — their items keep their current local project and
+ * their project settings are not applied. Never blocks the sync.
+ */
+async function confirmApply() {
+  const open = plan.value ? unresolvedProjects(plan.value) : []
+  if (open.length) {
+    const ok = await confirm({
+      title: t('deviceSync.projects.unresolvedTitle', { n: open.length }, open.length),
+      message: t('deviceSync.projects.unresolvedMessage', {
+        list: open.map(m => m.sourceName).join(', '),
+        name: selectedName.value,
+      }),
+      confirmLabel: t('deviceSync.projects.applyAnyway'),
+      cancelLabel: t('deviceSync.projects.goBack'),
+      variant: 'primary',
+    })
+    if (!ok) return
+  }
+  await applyPlan()
 }
 
 /** Write the analysed plan with the chosen sides; nothing was written before this. */
@@ -826,7 +879,8 @@ onBeforeUnmount(() => {
     <!-- Step 4: conflicts (only when the analysis found some) -->
     <div v-else-if="step === 'conflicts' && plan" class="space-y-3 p-4">
       <div class="space-y-1">
-        <p class="text-sm font-medium">{{ t('deviceSync.conflicts.title', { n: plan.conflicts.length }) }}</p>
+        <p v-if="plan.conflicts.length" class="text-sm font-medium">{{ t('deviceSync.conflicts.title', { n: plan.conflicts.length }) }}</p>
+        <p v-else class="text-sm font-medium">{{ t('deviceSync.projects.reviewTitle') }}</p>
         <p class="text-meta text-muted-foreground">{{ t('deviceSync.conflicts.help') }}</p>
         <p v-if="planParts.length" class="text-meta text-muted-foreground">
           {{ t('deviceSync.plan.title', { name: selectedName }) }}: {{ planParts.join(' · ') }}
@@ -834,6 +888,7 @@ onBeforeUnmount(() => {
       </div>
       <Banner v-if="plan.firstSync" tone="info">{{ t('deviceSync.plan.firstSync', { name: selectedName }) }}</Banner>
       <Banner v-if="plan.notSent.length" tone="warning">{{ t('deviceSync.plan.notSent', { name: selectedName, list: notSentList }) }}</Banner>
+      <SyncProjectMatches :plan="plan" :name="selectedName" :busy="matching" @pick="pickProject" />
       <section v-for="g in conflictGroups" :key="g.category" class="space-y-2">
         <div class="flex flex-wrap items-center gap-2">
           <h4 class="flex-1 text-xs font-medium">
@@ -1046,9 +1101,9 @@ onBeforeUnmount(() => {
       </template>
       <template v-else-if="step === 'conflicts'">
         <Button variant="ghost" size="sm" @click="close">{{ t('deviceSync.actions.cancel') }}</Button>
-        <Button size="sm" @click="applyPlan">
+        <Button size="sm" :disabled="matching" @click="confirmApply">
           <Check class="h-3.5 w-3.5" :stroke-width="1.75" />
-          {{ t('deviceSync.actions.applyChoices', { a: chosen.a, b: chosen.b, name: selectedName }) }}
+          {{ plan?.conflicts.length ? t('deviceSync.actions.applyChoices', { a: chosen.a, b: chosen.b, name: selectedName }) : t('deviceSync.actions.apply') }}
         </Button>
       </template>
       <template v-else-if="report?.historyId && !undoResult">

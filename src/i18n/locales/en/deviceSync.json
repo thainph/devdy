@@ -312,5 +312,28 @@
   "freeze": {
     "title": "Syncing from another device…",
     "hint": "Changes wait until it finishes."
+  },
+  "projects": {
+    "title": "Projects",
+    "reviewTitle": "Choose the matching projects",
+    "help": "Notes, todos, Slack threads and project settings from {name} attach to the project chosen here. Your choice is remembered for {name} once you apply.",
+    "skip": "Skip (no project)",
+    "target": "Project on this machine for {project}",
+    "items": "{n} item | {n} items",
+    "matched": "Matched projects ({n})",
+    "status": {
+      "mapped": "Remembered: {project}",
+      "repo": "Same repo: {project}",
+      "name": "Same name: {project}",
+      "skipped": "Skipped (remembered)",
+      "ambiguous": "Several projects here share its repo",
+      "nameConflict": "“{project}” here has the same name but other repos",
+      "duplicate": "Another project from {name} also matches “{project}”",
+      "unmatched": "No matching project here"
+    },
+    "unresolvedTitle": "{n} project not matched | {n} projects not matched",
+    "unresolvedMessage": "No project on this machine was chosen for: {list}.\nTheir notes, todos and Slack threads from {name} keep their current project here, and their project settings are not applied. You can choose them at the next sync.",
+    "applyAnyway": "Apply anyway",
+    "goBack": "Choose projects"
   }
 }

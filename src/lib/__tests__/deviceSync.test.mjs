@@ -12,6 +12,14 @@ import {
   conflictFields,
   conflictsByCategory,
   initialChoices,
+  carryChoices,
+  needsReview,
+  projectChoiceOptions,
+  projectChoiceValue,
+  projectGroups,
+  projectNeedsChoice,
+  PROJECT_SKIP,
+  unresolvedProjects,
   isTextField,
   lineDiff,
   planTotals,
@@ -339,4 +347,50 @@ test('compactReport shows partial and failed columns', () => {
   const z = { created: 0, updated: 0, unchanged: 0, deleted: 0, skipped: 0, kept: 0, resolvedA: 0, resolvedB: 0, partial: 0, failed: 0 }
   const { columns } = compactReport({ counts: { notes: { ...z, partial: 1 }, todos: { ...z, failed: 2 } }, warnings: [] })
   assert.deepEqual(columns, ['partial', 'failed'])
+})
+
+// ---- Project matching ----
+
+const pm = (sourceKey, status, extra = {}) => ({
+  sourceKey, sourceName: sourceKey, repoKeys: [], status, candidates: [], remembered: false, items: 0, ...extra,
+})
+
+test('only real ambiguity forces the review step; unmatched projects are listed when relevant', () => {
+  const base = { conflicts: [], categories: [{ category: 'notes' }] }
+  assert.equal(needsReview({ ...base, projects: [pm('a', 'repo', { id: 'l1' }), pm('b', 'unmatched', { items: 3 })] }), false)
+  assert.equal(needsReview({ ...base, projects: [pm('a', 'ambiguous')] }), true)
+  assert.equal(needsReview({ ...base, projects: [pm('a', 'nameConflict')] }), true)
+  assert.equal(needsReview({ ...base, projects: undefined }), false)
+  assert.equal(needsReview({ ...base, conflicts: [{ id: 'x' }] }), true)
+  const g = projectGroups({
+    ...base,
+    projects: [pm('a', 'unmatched'), pm('b', 'unmatched', { items: 2 }), pm('c', 'skipped'), pm('d', 'duplicate')],
+  })
+  assert.deepEqual(g.ask.map(m => m.sourceKey), ['b', 'd'])
+  assert.deepEqual(g.matched.map(m => m.sourceKey), ['c'])
+  // With Projects synced, an unmatched project is listed even without items.
+  const withProjects = projectGroups({ categories: [{ category: 'projects' }], projects: [pm('a', 'unmatched')] })
+  assert.deepEqual(withProjects.ask.map(m => m.sourceKey), ['a'])
+  assert.equal(projectNeedsChoice(pm('a', 'mapped')), false)
+})
+
+test('project selects put candidates first and default to the matched project or skip', () => {
+  const locals = [{ id: 'l1', name: 'alpha' }, { id: 'l2', name: 'beta' }, { id: 'l3', name: 'gamma' }]
+  const opts = projectChoiceOptions(pm('a', 'ambiguous', { candidates: [{ id: 'l3', name: 'gamma' }] }), locals, 'Skip')
+  assert.deepEqual(opts.map(o => o.value), [PROJECT_SKIP, 'l3', 'l1', 'l2'])
+  assert.equal(opts[0].label, 'Skip')
+  assert.equal(projectChoiceValue(pm('a', 'repo', { id: 'l2' })), 'l2')
+  assert.equal(projectChoiceValue(pm('a', 'nameConflict', { id: undefined })), PROJECT_SKIP)
+  assert.equal(projectChoiceValue(pm('a', 'skipped')), PROJECT_SKIP)
+})
+
+test('conflict choices survive a re-analysis for ids still in conflict', () => {
+  const conflicts = [{ id: 'notes/n1', suggested: 'b' }, { id: 'notes/n2', suggested: 'a' }]
+  assert.deepEqual(carryChoices({ 'notes/n1': 'a', 'notes/gone': 'a' }, conflicts), { 'notes/n1': 'a', 'notes/n2': 'a' })
+})
+
+test('apply asks before leaving ambiguous projects unresolved, not for plain unmatched ones', () => {
+  const projects = [pm('a', 'ambiguous'), pm('b', 'unmatched', { items: 2 }), pm('c', 'nameConflict'), pm('d', 'repo', { id: 'l1' }), pm('e', 'duplicate')]
+  assert.deepEqual(unresolvedProjects({ projects }).map(m => m.sourceKey), ['a', 'c', 'e'])
+  assert.deepEqual(unresolvedProjects({ projects: undefined }), [])
 })
