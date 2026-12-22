@@ -19,6 +19,7 @@ import {
   projectGroups,
   projectNeedsChoice,
   PROJECT_SKIP,
+  unresolvedProjects,
   isTextField,
   lineDiff,
   planTotals,
@@ -386,4 +387,10 @@ test('project selects put candidates first and default to the matched project or
 test('conflict choices survive a re-analysis for ids still in conflict', () => {
   const conflicts = [{ id: 'notes/n1', suggested: 'b' }, { id: 'notes/n2', suggested: 'a' }]
   assert.deepEqual(carryChoices({ 'notes/n1': 'a', 'notes/gone': 'a' }, conflicts), { 'notes/n1': 'a', 'notes/n2': 'a' })
+})
+
+test('apply asks before leaving ambiguous projects unresolved, not for plain unmatched ones', () => {
+  const projects = [pm('a', 'ambiguous'), pm('b', 'unmatched', { items: 2 }), pm('c', 'nameConflict'), pm('d', 'repo', { id: 'l1' }), pm('e', 'duplicate')]
+  assert.deepEqual(unresolvedProjects({ projects }).map(m => m.sourceKey), ['a', 'c', 'e'])
+  assert.deepEqual(unresolvedProjects({ projects: undefined }), [])
 })

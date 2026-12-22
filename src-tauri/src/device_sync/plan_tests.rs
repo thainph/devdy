@@ -491,14 +491,16 @@ async fn todos_resolve_projects_by_name_and_local_only_todos_stay() {
     ]).await;
     let cats = cats_of(&["todos"]);
     let todos = json!({ "todos": [
-        // Its project doesn't exist here: the link is cleared, not kept.
+        // Its project doesn't exist here: the todo keeps its local project (never cleared by an
+        // unresolved reference).
         todo("t1", "new", Some("ghost")),
         // Same project name, different path on the source: matched by name.
         todo("t2", "fresh", Some("shop")),
     ]});
     let report = sync(&db, &dir, payload(cats.clone(), todos), &cats, Side::A).await;
     let c = counts(&report, "todos");
-    // t1's project isn't here: written without it, reported as partial, no base recorded.
+    // t1's project isn't here: written with its local project kept, reported as partial, no
+    // base recorded.
     assert_eq!((c.created, c.partial, c.deleted), (1, 1, 0));
     assert!(report.warnings.contains(&SyncWarning::new("item_partial", &[("section", "todos"), ("name", "new")])));
     assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'todos' AND key = 't1'").await, 0);
@@ -508,7 +510,7 @@ async fn todos_resolve_projects_by_name_and_local_only_todos_stay() {
             .fetch_one(&db)
             .await
             .unwrap();
-    assert_eq!(t1, ("new".into(), None, Some("09:30".into()), "2026-11-05".into()));
+    assert_eq!(t1, ("new".into(), Some("p-shop".into()), Some("09:30".into()), "2026-11-05".into()));
     assert_eq!(text(&db, "SELECT project_id FROM todos WHERE id = 't2'").await.as_deref(), Some("p-shop"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2129,4 +2131,56 @@ async fn the_source_ships_project_ids_and_repo_keys_with_every_reference() {
     // A local snapshot (not enriched) keeps the old shape.
     let plain = serde_json::to_value(backup::collect_notes(&db, None).await.unwrap()[0].project.as_ref().unwrap()).unwrap();
     assert_eq!(plain, json!({ "name": "shop", "path": "/x/shop" }));
+}
+
+#[tokio::test]
+async fn an_unpicked_ambiguous_project_never_clears_local_links() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at, github_owner, github_repo) VALUES ('p1', 'shop', '/a', 'c', 'acme', 'old')",
+        "INSERT INTO todos (id, text, done, position, created_at, project_id) VALUES ('t1', 'old', 0, 0, 'c', 'p1')",
+        "INSERT INTO notes (id, title, content, position, created_at, updated_at, project_id) VALUES ('n1', 'n1', 'old', 0, 'c', 'u', 'p1')",
+    ]).await;
+    let cats = cats_of(&["todos", "notes"]);
+    // Same name, other repo: a name conflict the user doesn't resolve.
+    let r = json!({ "name": "shop", "path": "/s", "id": "s1", "repo_keys": ["github:acme/new"] });
+    let mut t = todo("t1", "edited", None);
+    t["project"] = r.clone();
+    let mut n = note_in("n1", r);
+    n["content"] = json!("edited");
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "todos": [t], "notes": [n] })), &cats).await;
+    assert!(plan.summary().projects.iter().any(|v| v.outcome.needs_choice()));
+    let choices = all(&plan, Side::A);
+    apply(&db, &dir, plan, choices).await;
+    assert_eq!(text(&db, "SELECT text FROM todos WHERE id = 't1'").await.as_deref(), Some("edited"));
+    assert_eq!(text(&db, "SELECT project_id FROM todos WHERE id = 't1'").await.as_deref(), Some("p1"));
+    assert_eq!(text(&db, "SELECT project_id FROM notes WHERE id = 'n1'").await.as_deref(), Some("p1"));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_project_map").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_failed_apply_remembers_no_project_pick() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &["INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/a', 'c')"]).await;
+    let cats = cats_of(&["notes"]);
+    let p = payload(cats.clone(), json!({ "notes": [note_in("n1", json!({ "name": "elsewhere", "path": "/s", "id": "s1" }))] }));
+    let overrides = BTreeMap::from([("s1".to_string(), Some("p1".to_string()))]);
+    let plan = prepare_plan(&env(&dir), &db, p, &cats, SRC, "mac-a", &K, &overrides).await.unwrap();
+    // The sync fails while it finishes (its history summary can't be written).
+    exec(&db, &["CREATE TRIGGER no_summary BEFORE UPDATE OF summary ON device_sync_history \
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END"]).await;
+    let r = apply_plan(&env(&dir), &db, plan, &HashMap::new(), "dev-b-0000", &K, &no_store()).await;
+    assert!(r.is_err());
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_project_map").await, 0);
+    // The same pick on a sync that goes through is remembered.
+    exec(&db, &["DROP TRIGGER no_summary"]).await;
+    let p = payload(cats.clone(), json!({ "notes": [note_in("n1", json!({ "name": "elsewhere", "path": "/s", "id": "s1" }))] }));
+    let plan = prepare_plan(&env(&dir), &db, p, &cats, SRC, "mac-a", &K, &overrides).await.unwrap();
+    let choices = all(&plan, Side::A);
+    apply(&db, &dir, plan, choices).await;
+    assert_eq!(text(&db, "SELECT local_project_id FROM device_sync_project_map WHERE source_project_key = 's1'").await.as_deref(), Some("p1"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

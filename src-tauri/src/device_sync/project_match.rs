@@ -226,30 +226,59 @@ pub(crate) fn match_project(
     match by_repo.as_slice() {
         [one] => return MatchOutcome::Repo { id: one.id.clone() },
         [] => {}
+        // Several share a repo: the one that also has the source's name, if exactly one does.
         many => {
-            return MatchOutcome::Ambiguous {
-                candidates: many.iter().map(|l| l.id.clone()).collect(),
+            return match by_same_name(many, &src.name) {
+                Some(one) => MatchOutcome::Repo { id: one.id.clone() },
+                None => MatchOutcome::Ambiguous {
+                    candidates: many.iter().map(|l| l.id.clone()).collect(),
+                },
             }
         }
     }
     let name = norm_name(&src.name);
     let by_name: Vec<&LocalProject> = locals.iter().filter(|l| !name.is_empty() && norm_name(&l.name) == name).collect();
-    match by_name.as_slice() {
-        [] => MatchOutcome::Unmatched,
-        // Both sides know their repos and none is shared: the same name is a coincidence or a
-        // repo change — ask rather than guess.
-        [one] if !src.repo_keys.is_empty() && !one.repo_keys.is_empty() => {
-            MatchOutcome::NameConflict { candidate: one.id.clone() }
-        }
-        [one] => MatchOutcome::Name { id: one.id.clone() },
-        many => MatchOutcome::Ambiguous {
-            candidates: many.iter().map(|l| l.id.clone()).collect(),
+    let one = match by_name.as_slice() {
+        [] => return MatchOutcome::Unmatched,
+        [one] => *one,
+        // "shop" and "Shop" here: the exact spelling wins, if exactly one has it.
+        many => match many.iter().copied().filter(|l| l.name.trim() == src.name.trim()).collect::<Vec<_>>().as_slice() {
+            [exact] => *exact,
+            _ => {
+                return MatchOutcome::Ambiguous {
+                    candidates: many.iter().map(|l| l.id.clone()).collect(),
+                }
+            }
+        },
+    };
+    // Both sides know their repos and none is shared: the same name is a coincidence or a repo
+    // change — ask rather than guess.
+    if !src.repo_keys.is_empty() && !one.repo_keys.is_empty() {
+        return MatchOutcome::NameConflict { candidate: one.id.clone() };
+    }
+    MatchOutcome::Name { id: one.id.clone() }
+}
+
+/// The only candidate with the source's name (trimmed, case-insensitive; when that still leaves
+/// several, the only one spelled exactly the same).
+fn by_same_name<'a>(candidates: &[&'a LocalProject], name: &str) -> Option<&'a LocalProject> {
+    let norm = norm_name(name);
+    let same: Vec<&LocalProject> = candidates.iter().copied().filter(|l| !norm.is_empty() && norm_name(&l.name) == norm).collect();
+    match same.as_slice() {
+        [one] => Some(*one),
+        [] => None,
+        many => match many.iter().copied().filter(|l| l.name.trim() == name.trim()).collect::<Vec<_>>().as_slice() {
+            [exact] => Some(*exact),
+            _ => None,
         },
     }
 }
 
-/// Match every source project, then ask about local projects claimed twice (see module docs).
-/// `mapping`: source key → remembered local id (`None` = skip).
+/// Match every source project, then ask about local projects claimed twice by AUTOMATIC
+/// matches (repo / name): an explicit choice (a remembered mapping or this dialog's pick) is
+/// final, so several source projects may be mapped on purpose to one local project; an
+/// automatic match onto a local project something else already claims is asked.
+/// `mapping`: source key → remembered / chosen local id (`None` = skip).
 pub(crate) fn match_all(
     sources: &[SourceProject],
     locals: &[LocalProject],
@@ -269,15 +298,12 @@ pub(crate) fn match_all(
         }
     }
     for (target, keys) in by_target.into_iter().filter(|(_, k)| k.len() > 1) {
-        let mapped: Vec<&String> = keys
-            .iter()
-            .filter(|k| matches!(out.get(*k), Some(MatchOutcome::Mapped { .. })))
+        let automatic: Vec<String> = keys
+            .into_iter()
+            .filter(|k| !matches!(out.get(k), Some(MatchOutcome::Mapped { .. })))
             .collect();
-        let keep = (mapped.len() == 1).then(|| mapped[0].clone());
-        for k in keys {
-            if Some(&k) != keep.as_ref() {
-                out.insert(k, MatchOutcome::Duplicate { candidate: target.clone() });
-            }
+        for k in automatic {
+            out.insert(k, MatchOutcome::Duplicate { candidate: target.clone() });
         }
     }
     out
@@ -494,8 +520,12 @@ pub(crate) fn resolve_payload(
         let l = locals.iter().find(|l| l.id == id)?;
         Some((l.id.clone(), l.name.clone()))
     };
+    // Several source projects mapped on purpose to one local project: their notes / todos /
+    // threads all attach to it, but only the first entry's project settings apply (one item per
+    // local project).
+    let mut claimed: BTreeSet<String> = BTreeSet::new();
     for e in bundle.projects.iter_mut() {
-        match local_name(&e.id) {
+        match local_name(&e.id).filter(|(id, _)| claimed.insert(id.clone())) {
             Some((id, name)) => {
                 e.local_id = Some(id);
                 e.name = name;
@@ -727,7 +757,7 @@ mod tests {
     #[test]
     fn several_repo_candidates_are_ambiguous() {
         let locals = [local("l1", "a", &["github:acme/core"]), local("l2", "b", &["github:acme/core"])];
-        let s = src("s1", "a", &["github:acme/core"]);
+        let s = src("s1", "core", &["github:acme/core"]);
         assert_eq!(match_project(&s, &locals, None), MatchOutcome::Ambiguous { candidates: vec!["l1".into(), "l2".into()] });
     }
 
@@ -740,7 +770,7 @@ mod tests {
         assert_eq!(match_project(&src("s1", "MY SHOP", &["github:a/b"]), &locals, None), MatchOutcome::Name { id: "l1".into() });
         // Two local projects of that name.
         let twins = [local("l1", "shop", &[]), local("l2", "Shop", &[])];
-        assert!(matches!(match_project(&src("s1", "shop", &[]), &twins, None), MatchOutcome::Ambiguous { .. }));
+        assert!(matches!(match_project(&src("s1", "SHOP", &[]), &twins, None), MatchOutcome::Ambiguous { .. }));
     }
 
     #[test]
@@ -763,6 +793,57 @@ mod tests {
         let out = match_all(&sources, &locals, &mapping);
         assert_eq!(out["s2"], MatchOutcome::Mapped { id: "l1".into() });
         assert_eq!(out["s1"], MatchOutcome::Duplicate { candidate: "l1".into() });
+        // Both chosen explicitly: final, many-to-one allowed (no deadlock on later syncs).
+        let mapping = HashMap::from([("s1".to_string(), Some("l1".to_string())), ("s2".to_string(), Some("l1".to_string()))]);
+        let out = match_all(&sources, &locals, &mapping);
+        assert_eq!(out["s1"], MatchOutcome::Mapped { id: "l1".into() });
+        assert_eq!(out["s2"], MatchOutcome::Mapped { id: "l1".into() });
+    }
+
+    #[test]
+    fn explicit_many_to_one_survives_resolution_and_is_saved_and_reused() {
+        let mk = || payload(serde_json::json!({
+            "projects": [
+                { "id": "s1", "name": "a", "path": "/a", "default_engine": "claude", "created_at": "" },
+                { "id": "s2", "name": "b", "path": "/b", "default_engine": "claude", "created_at": "" },
+            ],
+            "notes": [
+                { "id": "n1", "title": "x", "content": "", "position": 0, "created_at": "", "updated_at": "", "project": { "name": "a", "path": "/a", "id": "s1" } },
+                { "id": "n2", "title": "y", "content": "", "position": 0, "created_at": "", "updated_at": "", "project": { "name": "b", "path": "/b", "id": "s2" } },
+            ],
+        }));
+        let locals = vec![local("l1", "shop", &[])];
+        let picks = BTreeMap::from([("s1".to_string(), Some("l1".to_string())), ("s2".to_string(), Some("l1".to_string()))]);
+        let mut p = mk();
+        let r = resolve_payload(&mut p, locals.clone(), &HashMap::new(), &picks);
+        assert!(p.bundle.notes.iter().all(|n| n.project.as_ref().unwrap().local_id.as_deref() == Some("l1")));
+        // Only the first entry carries the project settings; the second never pairs with it.
+        let e: Vec<(Option<&str>, bool)> = p.bundle.projects.iter().map(|e| (e.local_id.as_deref(), e.unmatched)).collect();
+        assert_eq!(e, vec![(Some("l1"), false), (None, true)]);
+        let saved: HashMap<String, Option<String>> = r.to_save().into_iter().map(|(k, _, v)| (k, v)).collect();
+        // Next sync, from the saved rows alone: still both on l1, nothing asked.
+        let mut p = mk();
+        let r = resolve_payload(&mut p, locals, &saved, &BTreeMap::new());
+        assert!(r.outcomes.values().all(|o| o.local_id() == Some("l1")), "{:?}", r.outcomes);
+    }
+
+    #[test]
+    fn ties_prefer_the_same_name_then_the_exact_spelling() {
+        // A repo shared by several: the one with the source's name wins.
+        let locals = [local("l1", "core-api", &["github:a/core"]), local("l2", "Shop", &["github:a/core"])];
+        assert_eq!(match_project(&src("s", " shop ", &["github:a/core"]), &locals, None), MatchOutcome::Repo { id: "l2".into() });
+        assert!(matches!(match_project(&src("s", "other", &["github:a/core"]), &locals, None), MatchOutcome::Ambiguous { .. }));
+        // …and among same names, the exact spelling.
+        let locals = [local("l1", "shop", &["github:a/core"]), local("l2", "Shop", &["github:a/core"])];
+        assert_eq!(match_project(&src("s", "Shop", &["github:a/core"]), &locals, None), MatchOutcome::Repo { id: "l2".into() });
+        assert!(matches!(match_project(&src("s", "SHOP", &["github:a/core"]), &locals, None), MatchOutcome::Ambiguous { .. }));
+        // Name only: "shop" and "Shop" here, the source's exact spelling decides.
+        let locals = [local("l1", "shop", &[]), local("l2", "Shop", &[])];
+        assert_eq!(match_project(&src("s", "Shop", &[]), &locals, None), MatchOutcome::Name { id: "l2".into() });
+        assert!(matches!(match_project(&src("s", "SHOP", &[]), &locals, None), MatchOutcome::Ambiguous { .. }));
+        // The exact one still can't contradict repo info.
+        let locals = [local("l1", "shop", &[]), local("l2", "Shop", &["github:a/old"])];
+        assert_eq!(match_project(&src("s", "Shop", &["github:a/new"]), &locals, None), MatchOutcome::NameConflict { candidate: "l2".into() });
     }
 
     fn payload(v: serde_json::Value) -> SyncPayload {

@@ -24,12 +24,13 @@ import { codexDeviceSecsLeft, formatSecsAsMMSS } from '@/lib/codexAccounts'
 import {
   DEVICE_SYNC_PROGRESS, PLAN_COLUMNS, REPORT_COLUMNS, SYNC_CATEGORY_KEYS, SYNC_GROUPS, SYNC_PHASES, WARNING_PREVIEW,
   carryChoices, chooseCategory, choiceCounts, compactReport, conflictsByCategory, defaultCategories, deviceLabel, deviceLabels,
-  groupState, groupWarnings, initialChoices, isDeviceGone, loginFor, needsRelogin, needsReview, planTotals, progressPercent,
+  groupState, groupWarnings, initialChoices, isDeviceGone, loginFor, needsRelogin, needsReview, planTotals, progressPercent, unresolvedProjects,
   reportTotals, selectedCategories, syncErrorCode,
   type PlanSummary, type SyncCategories, type SyncCategory, type SyncDevice, type SyncProgress, type SyncReport,
   type SyncSide, type SyncWarning, type SyncWarningGroup, type UndoReport,
 } from '@/lib/deviceSync'
 import { useDeviceSyncRefresh } from '@/composables/useDeviceSyncRefresh'
+import { useConfirm } from '@/composables/useConfirm'
 import { bumpSyncHistory, useSyncHistory } from '@/composables/useSyncHistory'
 import { useRemoteControlStore } from '@/stores/remoteControl'
 import SyncConflictCard from './SyncConflictCard.vue'
@@ -40,6 +41,7 @@ const emit = defineEmits<{ close: [] }>()
 
 const { t, te } = useI18n()
 const { refreshAfterSync } = useDeviceSyncRefresh()
+const { confirm } = useConfirm()
 const { undo: undoSync } = useSyncHistory()
 const store = useRemoteControlStore()
 
@@ -569,6 +571,29 @@ async function runSync() {
   }
 }
 
+/**
+ * "Apply" in the review step: projects left unresolved (several candidates, same name with other
+ * repos, claimed twice) are confirmed first — their items keep their current local project and
+ * their project settings are not applied. Never blocks the sync.
+ */
+async function confirmApply() {
+  const open = plan.value ? unresolvedProjects(plan.value) : []
+  if (open.length) {
+    const ok = await confirm({
+      title: t('deviceSync.projects.unresolvedTitle', { n: open.length }, open.length),
+      message: t('deviceSync.projects.unresolvedMessage', {
+        list: open.map(m => m.sourceName).join(', '),
+        name: selectedName.value,
+      }),
+      confirmLabel: t('deviceSync.projects.applyAnyway'),
+      cancelLabel: t('deviceSync.projects.goBack'),
+      variant: 'primary',
+    })
+    if (!ok) return
+  }
+  await applyPlan()
+}
+
 /** Write the analysed plan with the chosen sides; nothing was written before this. */
 async function applyPlan() {
   const current = plan.value
@@ -1076,7 +1101,7 @@ onBeforeUnmount(() => {
       </template>
       <template v-else-if="step === 'conflicts'">
         <Button variant="ghost" size="sm" @click="close">{{ t('deviceSync.actions.cancel') }}</Button>
-        <Button size="sm" :disabled="matching" @click="applyPlan">
+        <Button size="sm" :disabled="matching" @click="confirmApply">
           <Check class="h-3.5 w-3.5" :stroke-width="1.75" />
           {{ plan?.conflicts.length ? t('deviceSync.actions.applyChoices', { a: chosen.a, b: chosen.b, name: selectedName }) : t('deviceSync.actions.apply') }}
         </Button>

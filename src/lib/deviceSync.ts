@@ -433,6 +433,14 @@ export function projectGroups(plan: Pick<PlanSummary, 'projects' | 'categories'>
   return { ask, matched }
 }
 
+/**
+ * Projects still unresolved at "Apply" (ambiguous, name conflict, duplicate): their items keep
+ * their current local project and their project settings aren't applied.
+ */
+export function unresolvedProjects(plan: Pick<PlanSummary, 'projects'>): ProjectMatch[] {
+  return (plan.projects ?? []).filter(m => m.status === 'ambiguous' || m.status === 'nameConflict' || m.status === 'duplicate')
+}
+
 /** The review step is needed: conflicts, or a project to pick. */
 export function needsReview(plan: Pick<PlanSummary, 'conflicts' | 'projects' | 'categories'>): boolean {
   return plan.conflicts.length > 0 || projectGroups(plan).ask.some(m => m.status !== 'unmatched')

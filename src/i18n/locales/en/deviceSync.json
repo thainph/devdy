@@ -330,6 +330,10 @@
       "nameConflict": "“{project}” here has the same name but other repos",
       "duplicate": "Another project from {name} also matches “{project}”",
       "unmatched": "No matching project here"
-    }
+    },
+    "unresolvedTitle": "{n} project not matched | {n} projects not matched",
+    "unresolvedMessage": "No project on this machine was chosen for: {list}.\nTheir notes, todos and Slack threads from {name} keep their current project here, and their project settings are not applied. You can choose them at the next sync.",
+    "applyAnyway": "Apply anyway",
+    "goBack": "Choose projects"
   }
 }

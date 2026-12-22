@@ -909,8 +909,18 @@ async fn write_item(
         "notes" => write_note_exact(db, &de::<NoteEntry>(entry)?, restore).await.map(Written::Done),
         "todos" => {
             let e: TodoEntry = de(entry)?;
-            // The matcher's project; none resolved here → no project (the read-back flags it).
-            let project_id = local_project(db, &e.project, restore).await?;
+            // The matcher's project. A reference resolved to none here (ambiguous, left for the
+            // user) keeps the todo's current project, like notes and threads; no reference at all
+            // clears it.
+            let project_id = match (&e.project, local_project(db, &e.project, restore).await?) {
+                (Some(_), None) => sqlx::query_scalar::<_, Option<String>>("SELECT project_id FROM todos WHERE id = ?")
+                    .bind(&e.id)
+                    .fetch_optional(db)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .flatten(),
+                (_, found) => found,
+            };
             done(backup::write_todo(db, &e, project_id, true).await)
         }
         "slackThreads" => {
@@ -1696,8 +1706,6 @@ pub(crate) async fn apply_plan(
     hmac: &[u8; 32],
     store: &UndoSecrets<'_>,
 ) -> Result<SyncReport, String> {
-    // Remember how the source's projects matched (automatic or chosen), for the next syncs.
-    crate::device_sync::project_match::save_mapping(db, &plan.source_device_id, &plan.projects.to_save()).await?;
     let mut counts: BTreeMap<String, SyncCounts> = BTreeMap::new();
     let mut ctx = WriteCtx::default();
     // (index into plan.items, op, resolved side)
@@ -1868,6 +1876,9 @@ pub(crate) async fn apply_plan(
         }
     }
     counts.retain(|_, c| *c != SyncCounts::default());
+    // Only once the items went through: remember how the source's projects matched (automatic
+    // or chosen), for the next syncs. A failed apply persists no pick.
+    crate::device_sync::project_match::save_mapping(db, &plan.source_device_id, &plan.projects.to_save()).await?;
     Ok(SyncReport { counts, warnings: deduped, history_id })
 }
 
