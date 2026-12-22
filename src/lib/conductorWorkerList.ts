@@ -28,11 +28,21 @@ export interface ConductorWorkerItem {
   activityAt: string | null
 }
 
-/** Newest activity first; workers with no time keep their given order, after
+/** Running workers first (when `running` is given), then newest activity
+ * first within each group; workers with no time keep their given order, after
  * the dated ones. */
-export function sortByActivity<T>(workers: readonly T[], at: (w: T) => number): T[] {
+export function sortByActivity<T>(
+  workers: readonly T[],
+  at: (w: T) => number,
+  running?: (w: T) => boolean,
+): T[] {
   return workers
-    .map((w, i) => ({ w, i, t: Number.isFinite(at(w)) ? at(w) : Number.NEGATIVE_INFINITY }))
-    .sort((a, b) => b.t - a.t || a.i - b.i)
+    .map((w, i) => ({
+      w,
+      i,
+      r: running?.(w) ? 0 : 1,
+      t: Number.isFinite(at(w)) ? at(w) : Number.NEGATIVE_INFINITY,
+    }))
+    .sort((a, b) => a.r - b.r || b.t - a.t || a.i - b.i)
     .map((x) => x.w)
 }

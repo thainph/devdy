@@ -61,7 +61,11 @@ export function webWorkerItems(workers: readonly WebWorkerInfo[], ctx: WebWorker
     startedAt: null,
     activityAt: w.last_activity_at,
   }))
-  return sortByActivity(items, (w) => (w.activityAt ? new Date(w.activityAt).getTime() : NaN))
+  return sortByActivity(
+    items,
+    (w) => (w.activityAt ? new Date(w.activityAt).getTime() : NaN),
+    (w) => w.status === 'running',
+  )
 }
 
 /** The strip button's red dot: a worker failed. */

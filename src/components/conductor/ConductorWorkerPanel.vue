@@ -78,7 +78,7 @@ const items = computed<ConductorWorkerItem[]>(() =>
   sortByActivity(props.workers, (w) => {
     const run = runById.value.get(w.worker_id)
     return run ? new Date(runActivityAt(run)).getTime() : NaN
-  }).map((w) => {
+  }, (w) => w.status === 'running').map((w) => {
     const run = runById.value.get(w.worker_id)
     return {
       id: w.worker_id,

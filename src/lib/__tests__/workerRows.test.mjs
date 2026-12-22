@@ -31,6 +31,31 @@ test('sortByActivity: newest first, undated ones after in their order', () => {
   assert.deepEqual(sortByActivity(rows, (r) => r.t).map((r) => r.id), ['d', 'b', 'e', 'a', 'c'])
 })
 
+test('sortByActivity: running workers first, each group newest first', () => {
+  const rows = [
+    { id: 'a', t: 50, run: false },
+    { id: 'b', t: 10, run: true },
+    { id: 'c', t: NaN, run: true },
+    { id: 'd', t: 30, run: true },
+    { id: 'e', t: 40, run: false },
+  ]
+  assert.deepEqual(
+    sortByActivity(rows, (r) => r.t, (r) => r.run).map((r) => r.id),
+    ['d', 'b', 'c', 'a', 'e'],
+  )
+})
+
+test('webWorkerItems lists running workers before newer idle ones', () => {
+  const items = webWorkerItems(
+    [
+      worker({ id: 'idle-new', last_activity_at: '2026-06-01T10:00:00Z' }),
+      worker({ id: 'run-old', status: 'running', last_activity_at: '2026-06-01T08:00:00Z' }),
+    ],
+    ctx(),
+  )
+  assert.deepEqual(items.map((w) => w.id), ['run-old', 'idle-new'])
+})
+
 test('workerRunTitle puts the role the Host split off back in front', () => {
   assert.equal(workerRunTitle({ role_label: 'tester', title: 'Fix the tests' }), '[tester] Fix the tests')
   assert.equal(workerRunTitle({ role_label: 'tester', title: null }), '[tester]')
