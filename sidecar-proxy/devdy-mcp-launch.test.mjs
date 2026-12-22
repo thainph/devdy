@@ -10,7 +10,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { parseArgs } from './devdy-mcp-launch.mjs'
+import { childEnv, parseArgs } from './devdy-mcp-launch.mjs'
 
 const LAUNCHER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'devdy-mcp-launch.mjs')
 
@@ -50,7 +50,7 @@ function launch(args, env) {
 
 const brokerEnv = (sock) => ({ DEVDY_BROKER_SOCK: sock, DEVDY_PROJECT_ID: 'p1', DEVDY_RUN_ID: 'r1' })
 
-test('parseArgs accepts only the two documented forms', () => {
+test('parseArgs accepts only the documented forms', () => {
   assert.deepEqual(parseArgs(['headers', 's1']), { mode: 'headers', server: 's1' })
   assert.deepEqual(parseArgs(['env', 's1', '--', 'npx', '-y', 'pkg']), {
     mode: 'env', server: 's1', command: 'npx', args: ['-y', 'pkg'],
@@ -60,6 +60,30 @@ test('parseArgs accepts only the two documented forms', () => {
   assert.equal(parseArgs(['headers', 's1', 'extra']), null)
   assert.equal(parseArgs(['other', 's1']), null)
   assert.equal(parseArgs(['headers']), null)
+  assert.deepEqual(parseArgs(['exec', '--', '/n/node', 'cli.js', '-y']), {
+    mode: 'exec', server: null, command: '/n/node', args: ['cli.js', '-y'],
+  })
+  assert.equal(parseArgs(['exec', 'npx']), null)
+  assert.equal(parseArgs(['exec', '--']), null)
+})
+
+test('childEnv puts the launcher node on PATH only for that node', () => {
+  const node = '/e/node/26/bin/node'
+  assert.deepEqual(childEnv(node, { PATH: '/usr/bin', X: '1' }, node), { PATH: '/e/node/26/bin:/usr/bin', X: '1' })
+  assert.deepEqual(childEnv(node, { PATH: '/e/node/26/bin:/usr/bin' }, node), { PATH: '/e/node/26/bin:/usr/bin' })
+  assert.deepEqual(childEnv(node, {}, node), { PATH: '/e/node/26/bin' })
+  const env = { PATH: '/usr/bin' }
+  assert.equal(childEnv('/usr/local/bin/uvx', env, node), env)
+})
+
+test('exec mode runs a node script whose children find node on PATH, without the broker', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devdy-exec-'))
+  const script = path.join(dir, 's.mjs')
+  // Like npx: start a child through `sh -c node …`, which needs node on PATH.
+  fs.writeFileSync(script, "import { execSync } from 'node:child_process'\nprocess.stdout.write(execSync('node -e \"process.stdout.write(String(1+1))\"'))\n")
+  const r = await launch(['exec', '--', process.execPath, script], { PATH: '/usr/bin:/bin' })
+  assert.equal(r.code, 0, r.stderr)
+  assert.equal(r.stdout, '2')
 })
 
 test('headers mode prints the broker headers as JSON', async () => {

@@ -237,7 +237,7 @@ fn join_paths(dirs: &[PathBuf]) -> Option<String> {
 }
 
 /// The PATH set on `cmd`, else the process PATH.
-fn command_path(cmd: &tokio::process::Command) -> String {
+pub fn command_path(cmd: &tokio::process::Command) -> String {
     cmd.as_std()
         .get_envs()
         .find(|(k, _)| *k == std::ffi::OsStr::new("PATH"))

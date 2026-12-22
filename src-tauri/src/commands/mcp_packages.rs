@@ -155,30 +155,124 @@ fn is_stale(dir: &Path) -> bool {
         .is_none_or(|age| age > REFRESH_AFTER)
 }
 
-/// Rewrite an `npx` stdio server to launch its installed bin directly.
-/// Returns None (keep the configured command) when not applicable or not
-/// installed yet; schedules a background install / refresh as needed.
-pub fn direct_launch(command: &str, args: &[String]) -> Option<(String, Vec<String>)> {
+/// Whether `bin` is a Node script (`#!/usr/bin/env node`, `#!/…/node`).
+fn is_node_script(bin: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 128];
+    let n = std::fs::File::open(bin)
+        .and_then(|mut f| f.read(&mut head))
+        .unwrap_or(0);
+    let first = String::from_utf8_lossy(&head[..n]);
+    let line = first.lines().next().unwrap_or("");
+    line.starts_with("#!")
+        && line[2..]
+            .split_whitespace()
+            .any(|w| Path::new(w).file_name().is_some_and(|f| f == "node"))
+}
+
+/// The argv to launch `bin`: a Node script runs on `node_bin` explicitly,
+/// because the run's PATH deliberately carries no `node` (the managed one stays
+/// off PATH, and a user's nvm may only be lazy-loaded in an interactive shell),
+/// so its `#!/usr/bin/env node` shebang would fail with "env: node: No such file
+/// or directory". Anything else is executed as is.
+fn launch_argv(bin: &Path, node_bin: &str, args: Vec<String>) -> (String, Vec<String>) {
+    let bin_str = bin.to_string_lossy().into_owned();
+    if !node_bin.is_empty() && is_node_script(bin) {
+        let mut argv = Vec::with_capacity(args.len() + 1);
+        argv.push(bin_str);
+        argv.extend(args);
+        (node_bin.to_string(), argv)
+    } else {
+        (bin_str, args)
+    }
+}
+
+/// `npm` / `npx` of the Node distribution `node_bin` belongs to
+/// (`<root>/bin/node` → `<root>/lib/node_modules/npm/bin/<tool>-cli.js`).
+/// None when it isn't laid out like the official tarball (e.g. a dev override).
+fn npm_cli(node_bin: &Path, tool: &str) -> Option<PathBuf> {
+    let root = node_bin.parent()?.parent()?;
+    let cli = root
+        .join("lib")
+        .join("node_modules")
+        .join("npm")
+        .join("bin")
+        .join(format!("{tool}-cli.js"));
+    cli.is_file().then_some(cli)
+}
+
+/// A bare `node` / `npx` / `npm` stdio command rewritten onto the managed node,
+/// so a server configured the usual way works without Node on the user's
+/// machine (Devdy keeps its node off PATH; nvm may only load in an interactive
+/// shell). Returns `(command, args, needs_node_on_path)`: `npx` / `npm` start
+/// children through `#!/usr/bin/env node` shebangs and `sh -c node …` scripts,
+/// so that process (only — never the agent's shell) must see node on its PATH
+/// (see [`path_with_node`]). An explicit path (`/usr/local/bin/npx`) is the
+/// user's choice and is left alone, as is anything else.
+pub fn managed_node_argv(
+    command: &str,
+    args: &[String],
+    node_bin: &str,
+) -> Option<(String, Vec<String>, bool)> {
+    if node_bin.is_empty() {
+        return None;
+    }
+    match command.trim() {
+        "node" => Some((node_bin.to_string(), args.to_vec(), false)),
+        tool @ ("npx" | "npm") => {
+            let cli = npm_cli(Path::new(node_bin), tool)?;
+            let mut argv = Vec::with_capacity(args.len() + 1);
+            argv.push(cli.to_string_lossy().into_owned());
+            argv.extend(args.iter().cloned());
+            Some((node_bin.to_string(), argv, true))
+        }
+        _ => None,
+    }
+}
+
+/// `path` with the managed node's dir in front, for a Devdy-launched helper
+/// process (npm install, an `npx` MCP server) — never for the agent's PATH.
+pub fn path_with_node(node_bin: &str, path: &str) -> String {
+    let dir = Path::new(node_bin)
+        .parent()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match (dir.is_empty(), path.is_empty()) {
+        (true, _) => path.to_string(),
+        (false, true) => dir,
+        (false, false) => format!("{dir}:{path}"),
+    }
+}
+
+/// Rewrite an `npx` stdio server to launch its installed bin directly (on
+/// `node_bin` when the bin is a Node script). Returns None (keep the configured
+/// command) when not applicable or not installed yet; schedules a background
+/// install / refresh as needed.
+pub fn direct_launch(
+    command: &str,
+    args: &[String],
+    node_bin: &str,
+) -> Option<(String, Vec<String>)> {
     let call = parse_npx(command, args)?;
     let root = ROOT.get()?;
     let dir = install_dir(root, &call.spec);
     let bin = installed_bin(&dir, &call);
     if bin.is_none() || (call.floating && is_stale(&dir)) {
-        schedule_install(call.spec.clone(), dir);
+        schedule_install(call.spec.clone(), dir, node_bin.to_string());
     }
     let bin = bin?;
-    Some((bin.to_string_lossy().into_owned(), call.args))
+    Some(launch_argv(&bin, node_bin, call.args))
 }
 
 /// Install `spec` into `dir` in the background (once at a time per spec).
 /// Failures are logged; runs keep using `npx` until an install succeeds.
-fn schedule_install(spec: String, dir: PathBuf) {
+fn schedule_install(spec: String, dir: PathBuf, node_bin: String) {
     let installing = INSTALLING.get_or_init(Default::default);
     if !installing.lock().unwrap().insert(spec.clone()) {
         return;
     }
     tokio::spawn(async move {
-        let result = install(&spec, &dir).await;
+        let result = install(&spec, &dir, &node_bin).await;
         installing.lock().unwrap().remove(&spec);
         match result {
             Ok(()) => tracing::info!(event = "mcp_package_installed", spec = %spec),
@@ -192,7 +286,7 @@ fn schedule_install(spec: String, dir: PathBuf) {
 /// Install into a fresh staging dir, then swap it in, so a run spawning
 /// mid-install never sees a half-written tree (it falls back to `npx` during the
 /// brief swap). Servers already running keep their open files.
-async fn install(spec: &str, dir: &Path) -> Result<(), String> {
+async fn install(spec: &str, dir: &Path, node_bin: &str) -> Result<(), String> {
     let stamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -202,7 +296,7 @@ async fn install(spec: &str, dir: &Path) -> Result<(), String> {
         dir.with_file_name(format!("{name}.{tag}-{stamp}"))
     };
     let staging = sibling("staging");
-    let result = install_into(spec, &staging).await.and_then(|()| {
+    let result = install_into(spec, &staging, node_bin).await.and_then(|()| {
         let old = sibling("old");
         if dir.exists() {
             std::fs::rename(dir, &old).map_err(|e| e.to_string())?;
@@ -215,9 +309,26 @@ async fn install(spec: &str, dir: &Path) -> Result<(), String> {
     result
 }
 
-async fn install_into(spec: &str, dir: &Path) -> Result<(), String> {
+/// `npm install` runs on the managed node (its own npm, node on the install's
+/// PATH for lifecycle scripts like `sh -c "node install.js"`), holding a node
+/// lease so the version can't be collected mid-install. Falls back to the
+/// user's `npm` only when no managed node is available.
+async fn install_into(spec: &str, dir: &Path, node_bin: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut cmd = tokio::process::Command::new("npm");
+    let lease = crate::runs::sidecar::resolve_engine(crate::engines::Engine::Node).ok();
+    let node_bin = lease
+        .as_ref()
+        .map(|l| l.bin.to_string_lossy().into_owned())
+        .unwrap_or_else(|| node_bin.to_string());
+    let managed = managed_node_argv("npm", &[], &node_bin);
+    let mut cmd = match &managed {
+        Some((node, argv, _)) => {
+            let mut c = tokio::process::Command::new(node);
+            c.args(argv);
+            c
+        }
+        None => tokio::process::Command::new("npm"),
+    };
     cmd.arg("install")
         .arg("--prefix")
         .arg(dir)
@@ -228,6 +339,13 @@ async fn install_into(spec: &str, dir: &Path) -> Result<(), String> {
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     crate::runs::sidecar::augment_command_path(&mut cmd);
+    if managed.is_some() {
+        let path = crate::runs::sidecar::command_path(&cmd);
+        cmd.env("PATH", path_with_node(&node_bin, &path));
+    }
+    if let Some(l) = &lease {
+        crate::runs::sidecar::inherit_lease_fds(&mut cmd, &[l]);
+    }
     let out = tokio::time::timeout(Duration::from_secs(300), cmd.output())
         .await
         .map_err(|_| "npm install timed out".to_string())?
@@ -288,6 +406,75 @@ mod tests {
         assert!(parse_npx("npx", &s(&["./local"])).is_none());
         assert!(parse_npx("npx", &s(&["@scope"])).is_none());
         assert!(parse_npx("npx", &s(&["pkg@"])).is_none());
+    }
+
+    #[test]
+    fn node_script_bins_run_on_the_given_node() {
+        let dir = std::env::temp_dir().join(format!("devdy-mcp-argv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let js = dir.join("cli");
+        std::fs::write(&js, "#!/usr/bin/env node\nconsole.log(1)\n").unwrap();
+        let (cmd, argv) = launch_argv(&js, "/e/node/bin/node", s(&["--port", "1"]));
+        assert_eq!(cmd, "/e/node/bin/node");
+        assert_eq!(
+            argv,
+            vec![
+                js.to_string_lossy().into_owned(),
+                "--port".into(),
+                "1".into()
+            ]
+        );
+
+        let abs = dir.join("abs");
+        std::fs::write(&abs, "#!/usr/local/bin/node --no-warnings\n").unwrap();
+        assert_eq!(launch_argv(&abs, "/n", vec![]).0, "/n");
+
+        let sh = dir.join("sh");
+        std::fs::write(&sh, "#!/bin/sh\nexec foo\n").unwrap();
+        let (cmd, argv) = launch_argv(&sh, "/n", s(&["x"]));
+        assert_eq!(cmd, sh.to_string_lossy());
+        assert_eq!(argv, s(&["x"]));
+        // No node known: keep executing the bin itself.
+        assert_eq!(launch_argv(&js, "", vec![]).0, js.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bare_node_tools_run_on_the_managed_node() {
+        let root = std::env::temp_dir().join(format!("devdy-node-dist-{}", std::process::id()));
+        let bin = root.join("bin");
+        let cli = root.join("lib/node_modules/npm/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&cli).unwrap();
+        std::fs::write(cli.join("npx-cli.js"), "").unwrap();
+        std::fs::write(cli.join("npm-cli.js"), "").unwrap();
+        let node = bin.join("node").to_string_lossy().into_owned();
+
+        let (cmd, argv, path) =
+            managed_node_argv("npx", &s(&["-y", "pkg@latest", "--x"]), &node).unwrap();
+        assert_eq!(cmd, node);
+        assert_eq!(argv[0], cli.join("npx-cli.js").to_string_lossy());
+        assert_eq!(&argv[1..], &s(&["-y", "pkg@latest", "--x"])[..]);
+        assert!(path);
+        let (_, argv, _) = managed_node_argv("npm", &s(&["i"]), &node).unwrap();
+        assert!(argv[0].ends_with("npm-cli.js"));
+        assert_eq!(
+            managed_node_argv("node", &s(&["server.js"]), &node),
+            Some((node.clone(), s(&["server.js"]), false))
+        );
+        // An explicit path or another tool is the user's choice.
+        assert!(managed_node_argv("/usr/local/bin/npx", &[], &node).is_none());
+        assert!(managed_node_argv("uvx", &s(&["mcp"]), &node).is_none());
+        assert!(managed_node_argv("npx", &[], "").is_none());
+        // A node not laid out like the official tarball: npx stays npx.
+        assert!(managed_node_argv("npx", &[], "/elsewhere/node").is_none());
+
+        assert_eq!(
+            path_with_node(&node, "/usr/bin"),
+            format!("{}:/usr/bin", bin.to_string_lossy())
+        );
+        assert_eq!(path_with_node(&node, ""), bin.to_string_lossy());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

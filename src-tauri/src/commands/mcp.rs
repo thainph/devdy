@@ -956,11 +956,32 @@ async fn test_stdio(
         };
     }
 
-    let mut cmd = Command::new(command);
-    cmd.args(args);
+    // Test the way a run launches it: an installed `npx` package directly, a
+    // bare `node` / `npx` / `npm` on the managed node (with that node on this
+    // process's PATH), so the result doesn't depend on Node on the machine.
+    let lease = crate::runs::sidecar::resolve_engine(crate::engines::Engine::Node).ok();
+    let node_bin = lease
+        .as_ref()
+        .map(|l| l.bin.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (program, argv) = crate::commands::mcp_packages::direct_launch(command, args, &node_bin)
+        .or_else(|| {
+            crate::commands::mcp_packages::managed_node_argv(command, args, &node_bin)
+                .map(|(c, a, _)| (c, a))
+        })
+        .unwrap_or_else(|| (command.to_string(), args.to_vec()));
+    let mut cmd = Command::new(&program);
+    cmd.args(&argv);
     // GUI launches don't inherit the login-shell PATH (nvm/Homebrew), so bare
-    // `npx`/`uvx` wouldn't resolve. Applied before user env so it can override.
+    // `uvx` etc. wouldn't resolve. Applied before user env so it can override.
     crate::runs::sidecar::augment_command_path(&mut cmd);
+    if !node_bin.is_empty() && program == node_bin {
+        let path = crate::runs::sidecar::command_path(&cmd);
+        cmd.env("PATH", crate::commands::mcp_packages::path_with_node(&node_bin, &path));
+    }
+    if let Some(l) = &lease {
+        crate::runs::sidecar::inherit_lease_fds(&mut cmd, &[l]);
+    }
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -1258,6 +1279,23 @@ impl McpLaunch {
         })
     }
 
+    /// Stdio server run through the launcher only so it finds the managed node
+    /// on its PATH (an `npx` server on the managed npm). No broker, no secret.
+    pub fn stdio_with_node_path(&self, command: &str, args: &[String]) -> serde_json::Value {
+        let mut argv = vec![
+            self.launcher.to_string_lossy().into_owned(),
+            "exec".to_string(),
+            "--".to_string(),
+            command.to_string(),
+        ];
+        argv.extend(args.iter().cloned());
+        serde_json::json!({
+            "type": "stdio",
+            "command": self.node_bin,
+            "args": argv,
+        })
+    }
+
     /// Point an HTTP/SSE server config at the broker for its headers. Claude runs
     /// `headersHelper` through a shell and merges the JSON it prints; the Codex
     /// sidecar runs `devdy_headers_helper` itself (Codex has no helper of its own)
@@ -1324,13 +1362,31 @@ pub async fn resolve_project_mcp_servers(
             "stdio" => {
                 let command = server.command.clone().unwrap_or_default();
                 // `npx` servers launch their installed bin directly (no
-                // per-run `npm exec` wrapper) once Devdy has installed them.
-                let (command, args) =
-                    crate::commands::mcp_packages::direct_launch(&command, &server.args)
-                        .unwrap_or((command, server.args.clone()));
+                // per-run `npm exec` wrapper) once Devdy has installed them;
+                // until then, and for bare `node` / `npm`, they run on the
+                // managed node so Node on the user's machine isn't required.
+                let (command, args, needs_node_path) =
+                    match crate::commands::mcp_packages::direct_launch(
+                        &command,
+                        &server.args,
+                        &launch.node_bin,
+                    ) {
+                        Some((c, a)) => (c, a, false),
+                        None => crate::commands::mcp_packages::managed_node_argv(
+                            &command,
+                            &server.args,
+                            &launch.node_bin,
+                        )
+                        .unwrap_or((command, server.args.clone(), false)),
+                    };
                 if !secret.env.is_empty() {
+                    // The launcher puts its node on the child's PATH itself.
                     let cfg = launch.stdio_with_secret_env(&server.id, &command, &args);
                     map.insert(server.name.clone(), cfg);
+                    continue;
+                }
+                if needs_node_path {
+                    map.insert(server.name.clone(), launch.stdio_with_node_path(&command, &args));
                     continue;
                 }
                 let mut cfg = serde_json::json!({
