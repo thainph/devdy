@@ -32,7 +32,7 @@ export interface LoadedRange {
 
 /** How many indexed prompts start before `start` (the window's first byte):
  * the session index of the window's first prompt. Prompts are oldest first. */
-export function promptsBefore(prompts: readonly IndexedPrompt[], start: number): number {
+export function promptsBefore(prompts: readonly { offset: number }[], start: number): number {
   let lo = 0
   let hi = prompts.length
   while (lo < hi) {

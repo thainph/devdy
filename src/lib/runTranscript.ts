@@ -152,8 +152,15 @@ export class RunTranscript {
   private readonly deps: TranscriptDeps
   private state: StreamState = { entries: this.entries.value, toolIndex: new Map(), contextTokens: 0, model: null }
   private logCursor: LogReadCursor = newLogCursor()
-  /** Byte offset where the window's top record starts. */
-  private cursor: number | null = null
+  /** Byte offset where the window's top record starts (null: unknown). Lets the
+   *  viewer place the window in the whole-session prompt scan by offset. */
+  readonly windowTop = ref<number | null>(null)
+  private get cursor(): number | null {
+    return this.windowTop.value
+  }
+  private set cursor(v: number | null) {
+    this.windowTop.value = v
+  }
   /** Byte offset just past what the window covers, while not following live
    *  (null: unknown, the next catch-up re-reads the tail). */
   private bottom: number | null = null

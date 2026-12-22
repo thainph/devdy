@@ -93,6 +93,7 @@ import { menuPoint } from '@/components/dashboard/SessionMenu.vue'
 import { historyAgo, historyType } from '@/lib/runHistory'
 import AddTodoButton from '@/components/focus/AddTodoButton.vue'
 import { useTurnNavigator, turnLabel } from '@/composables/useTurnNavigator'
+import { promptsBefore } from '@/lib/remoteDesktop/promptNav'
 import { useConfirm } from '@/composables/useConfirm'
 import { usePrompt } from '@/composables/usePrompt'
 import { useToast } from '@/composables/useToast'
@@ -1613,33 +1614,60 @@ watch(
   },
   { immediate: true },
 )
-
-// The list that actually drives the navigator: the whole-session scan when it's
-// at least as complete as what's loaded, otherwise the loaded turns (covers a
-// live run that just produced a prompt the scan predates, and the pre-scan gap).
-const navTurns = computed<{ label: string; offset?: number; ts?: number }[]>((prev) =>
-  sessionTurns.value.length >= promptTurns.value.length && sessionTurns.value.length > 0
-    ? sessionTurns.value
-    : stableList(
-        prev,
-        promptTurns.value.map((t) => {
-          const e = turnEntries.value[t.entryIndex]
-          return { label: t.label, ts: e?.kind === 'user' ? e.ts : undefined }
-        }),
-        (a, b) => a.label === b.label && a.ts === b.ts && a.offset === b.offset,
-      ),
+// A turn ended: its prompt is on disk now, so the scan can list it (and keep
+// listing it once the reader jumps to a window that doesn't hold it).
+watch(
+  () => transcriptRef.value?.turnsEnded.value ?? 0,
+  (n, prev) => {
+    const id = currentRunId.value
+    if (id && n > (prev ?? 0)) void loadSessionTurns(id)
+  },
 )
 
-// Session-prompt index of the loaded window's first turn. While more content
-// remains BELOW (a mid-file window, i.e. after a jump), that index is tracked
-// explicitly in `firstLoadedSeq`. Otherwise the window reaches the end, so the
-// loaded turns are the tail — a plain suffix of the full list — which also holds
-// while the run streams.
-const loadedTurnOffset = computed(() =>
-  tHasNewer.value
+// Session-prompt index of the loaded window's first turn, as far as the scan
+// knows: the scanned prompts whose record starts before the window's top byte.
+// Exact however stale the scan is (prompts sent since it ran all sit below the
+// window's top). Null before the scan resolves or while the top is unknown.
+const scanTurnOffset = computed<number | null>(() => {
+  const scan = sessionTurns.value
+  const top = transcriptRef.value?.windowTop.value
+  if (!scan.length || top == null) return null
+  return promptsBefore(scan, top)
+})
+
+// The list that actually drives the navigator: the whole-session scan plus the
+// loaded prompts it doesn't have yet (sent since it ran — without them every
+// later row would point one prompt too far). Before the scan, the loaded turns.
+const loadedNavTurns = computed<{ label: string; offset?: number; ts?: number }[]>((prev) =>
+  stableList(
+    prev,
+    promptTurns.value.map((t) => {
+      const e = turnEntries.value[t.entryIndex]
+      return { label: t.label, ts: e?.kind === 'user' ? e.ts : undefined }
+    }),
+    (a, b) => a.label === b.label && a.ts === b.ts && a.offset === b.offset,
+  ),
+)
+const navTurns = computed<{ label: string; offset?: number; ts?: number }[]>(() => {
+  const scan = sessionTurns.value
+  const loaded = loadedNavTurns.value
+  const at = scanTurnOffset.value
+  if (at === null) return scan.length > 0 && scan.length >= loaded.length ? scan : loaded
+  const known = scan.length - at // loaded prompts the scan already lists
+  return known >= loaded.length ? scan : [...scan, ...loaded.slice(Math.max(0, known))]
+})
+
+// Session-prompt index of the loaded window's first turn. Placed by byte offset
+// against the scan when possible. Otherwise: while more content remains BELOW
+// (a mid-file window, i.e. after a jump), that index is tracked explicitly in
+// `firstLoadedSeq`; else the window reaches the end, so the loaded turns are the
+// tail — a plain suffix of the full list.
+const loadedTurnOffset = computed(() => {
+  if (scanTurnOffset.value !== null) return scanTurnOffset.value
+  return tHasNewer.value
     ? (transcriptRef.value?.firstLoadedSeq.value ?? 0)
-    : Math.max(0, navTurns.value.length - promptTurns.value.length),
-)
+    : Math.max(0, navTurns.value.length - promptTurns.value.length)
+})
 
 // Where the reader was in each session, for coming back to it shortly after
 // (anchored on these same prompt landmarks; see `landRun`).
