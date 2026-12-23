@@ -173,35 +173,11 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
     })
     .collect();
 
-    // AWS accounts — no credentials exposed.
-    let aws_accounts = sqlx::query("SELECT id, label FROM aws_accounts ORDER BY label")
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|r| AccountInfo {
-            id: r.get("id"),
-            label: r.get("label"),
-            detail: None,
-            is_default: false,
-        })
-        .collect();
-
-    // Azure accounts — no credentials exposed; `is_default` from the row.
-    let azure_accounts = sqlx::query(
-        "SELECT id, label, is_default FROM azure_accounts ORDER BY label",
-    )
-    .fetch_all(db)
-    .await
-    .map_err(|e| e.to_string())?
-    .into_iter()
-    .map(|r| AccountInfo {
-        id: r.get("id"),
-        label: r.get("label"),
-        detail: None,
-        is_default: r.get::<i64, _>("is_default") != 0,
-    })
-    .collect();
+    // AWS / Azure accounts — no credentials exposed. Neither has a global
+    // default: the default is per project (`projects.aws_account_id` /
+    // `projects.azure_account_id`), so `is_default` is always false here.
+    let aws_accounts = cloud_account_infos(db, "aws_accounts").await?;
+    let azure_accounts = cloud_account_infos(db, "azure_accounts").await?;
 
     // Google accounts — no OAuth token exposed; the email only where the
     // labels alone cannot tell two accounts apart (see `google_details`).
@@ -289,6 +265,20 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         slack_customers: CountSummary { count: slack_count },
         slack_accounts,
     })
+}
+
+/// Cloud (AWS / Azure) accounts for the snapshot: id and label only. These
+/// tables have no `is_default` column — a default exists only per project — so
+/// every entry reports `is_default: false`.
+async fn cloud_account_infos(db: &sqlx::SqlitePool, table: &'static str) -> Result<Vec<AccountInfo>, String> {
+    debug_assert!(matches!(table, "aws_accounts" | "azure_accounts"));
+    Ok(sqlx::query(&format!("SELECT id, label FROM {table} ORDER BY label"))
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|r| AccountInfo { id: r.get("id"), label: r.get("label"), detail: None, is_default: false })
+        .collect())
 }
 
 /// Codex accounts for the snapshot: label, default, usage, status, email and
@@ -536,6 +526,33 @@ async fn handle_set_codex_auto_balance(ctx: &HandlerCtx, cmd: &CmdPayload) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cloud_accounts_list_without_a_global_default() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        // The old query selected a non-existent `azure_accounts.is_default`.
+        assert!(sqlx::query("SELECT id, label, is_default FROM azure_accounts").fetch_all(&db).await.is_err());
+        sqlx::query(
+            "INSERT INTO azure_accounts (id, label, created_at) VALUES ('z2', 'Prod', 'c'), ('z1', 'Dev', 'c')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO aws_accounts (id, label, auth_method, region, created_at) VALUES ('a1', 'Main', 'keys', 'us-east-1', 'c')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let azure = cloud_account_infos(&db, "azure_accounts").await.unwrap();
+        assert_eq!(azure.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["z1", "z2"]);
+        assert!(azure.iter().all(|a| !a.is_default && a.detail.is_none()));
+        let aws = cloud_account_infos(&db, "aws_accounts").await.unwrap();
+        assert_eq!((aws.len(), aws[0].label.as_str(), aws[0].is_default), (1, "Main", false));
+    }
 
     #[tokio::test]
     async fn codex_accounts_carry_status_email_and_plan_but_no_home() {

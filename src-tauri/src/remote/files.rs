@@ -81,8 +81,10 @@ impl ReadError {
 /// Directories never read from, wherever they sit under the root.
 /// `.devdy` holds run logs (full transcripts) and per-run state; `.codex` the
 /// Codex CLI's config and auth; `codex-accounts` the per-account CODEX_HOME
-/// directories (each holds an `auth.json` with OAuth tokens).
-const BLOCKED_DIRS: [&str; 9] = [".git", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".devdy", ".codex", "codex-accounts"];
+/// directories (each holds an `auth.json` with OAuth tokens); `azure-accounts`
+/// the per-account AZURE_CONFIG_DIR (az login session and token cache).
+const BLOCKED_DIRS: [&str; 10] =
+    [".git", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".devdy", ".codex", "codex-accounts", "azure-accounts"];
 
 /// Whole file names that hold credentials.
 const BLOCKED_NAMES: [&str; 12] = [
@@ -937,6 +939,8 @@ mod tests {
             "id_xmss.pub",
             "credentials.yml",
             "Credentials.INI",
+            "codex-accounts",
+            "azure-accounts",
         ] {
             assert!(is_blocked_name(n), "{n}");
         }
