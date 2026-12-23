@@ -19,8 +19,11 @@ const SECRET_HOME_DIRS = [
   '.wrangler', '.config/.wrangler', 'Library/Preferences/.wrangler', 'Library/Application Support',
 ];
 
+// macOS volumes are case-insensitive by default: `~/.WRANGLER` is `~/.wrangler`.
+const foldCase = (p) => (process.platform === 'darwin' ? p.toLowerCase() : p);
+
 const inside = (child, parent) => {
-  const rel = relative(parent, child);
+  const rel = relative(foldCase(parent), foldCase(child));
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 };
 
@@ -32,8 +35,10 @@ function normDir(path, label = 'path') {
   if (!isAbsolute(expanded)) throw new Error(`${label} must be absolute: ${raw}`);
   if (!existsSync(expanded)) throw new Error(`${label} does not exist: ${raw}`);
   if (!statSync(expanded).isDirectory()) throw new Error(`${label} is not a directory: ${raw}`);
-  const real = realpathSync(resolve(expanded)).replace(/[\\/]+$/, '') || sep;
-  const home = realpathSync(homedir());
+  // `.native` returns the on-disk spelling (plain realpathSync keeps the
+  // caller's case), so the stored path and the checks below are canonical.
+  const real = realpathSync.native(resolve(expanded)).replace(/[\\/]+$/, '') || sep;
+  const home = realpathSync.native(homedir());
   const secret = SECRET_HOME_DIRS.find((d) => inside(real, join(home, d)));
   if (secret) throw new Error(`${label} is inside ~/${secret} — not allowed`);
   return real;
