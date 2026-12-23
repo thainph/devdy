@@ -38,7 +38,29 @@ pub fn audit_request(
     reason: Option<&str>,
 ) {
     let line = format_audit_line(run_id, tool, argv, decision, reason);
+    #[cfg(test)]
+    test_sink::record(&line);
     tracing::info!(target: "devdy::broker::audit", "{line}");
+}
+
+/// Every audit line emitted in this test process, so a test can check the real
+/// audit path (a thread-local tracing subscriber misses events whose callsite
+/// interest another test thread already cached).
+#[cfg(test)]
+pub(crate) mod test_sink {
+    use std::sync::Mutex;
+
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub(super) fn record(line: &str) {
+        LINES.lock().unwrap_or_else(|e| e.into_inner()).push(line.to_string());
+    }
+
+    /// The lines of one run (`run=<run_id>`).
+    pub(crate) fn lines_of(run_id: &str) -> Vec<String> {
+        let tag = format!("run={run_id} ");
+        LINES.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|l| l.contains(&tag)).cloned().collect()
+    }
 }
 
 #[cfg(test)]
