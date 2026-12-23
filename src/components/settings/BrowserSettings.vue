@@ -86,6 +86,8 @@ async function run(kind: NonNullable<typeof pending.value>, cmd: string, args?: 
     return false
   } finally {
     pending.value = null
+    // A restart with `headless` saved browser_headless on the backend: keep the toggle in step (even if the launch failed).
+    if (cmd === 'browser_restart' && args && 'headless' in args) await appSettings.refresh().catch(() => {})
   }
 }
 
