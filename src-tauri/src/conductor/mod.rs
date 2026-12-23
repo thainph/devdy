@@ -833,6 +833,7 @@ mod tests {
             broker_sock: "/tmp/b.sock".into(),
             project_id: "p".into(),
             run_id: "c1".into(),
+            browser: None,
         }
     }
 
