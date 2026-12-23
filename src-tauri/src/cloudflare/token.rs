@@ -294,6 +294,8 @@ pub(crate) mod test_support {
         pub other: Mutex<Vec<E1Command>>,
         pub whoami: Mutex<String>,
         pub json_type: Mutex<&'static str>,
+        /// `wrangler logout` fails at Cloudflare (the local file stays).
+        pub logout_fails: std::sync::atomic::AtomicBool,
     }
 
     impl FakeWrangler {
@@ -306,6 +308,7 @@ pub(crate) mod test_support {
                     r#"{"loggedIn":true,"authType":"OAuth Token","email":"me@example.com","accounts":[{"id":"cf-acc-1","name":"Main"}]}"#.into(),
                 ),
                 json_type: Mutex::new("oauth"),
+                logout_fails: std::sync::atomic::AtomicBool::new(false),
             })
         }
         pub fn auth_calls(&self) -> usize {
@@ -342,6 +345,9 @@ pub(crate) mod test_support {
                 }
                 E1Command::Logout => {
                     self.other.lock().unwrap().push(cmd.clone());
+                    if self.logout_fails.load(Ordering::SeqCst) {
+                        return Ok(E1Output { success: false, stderr: "revoke failed".into(), ..Default::default() });
+                    }
                     let _ = std::fs::remove_file(auth_config_path(dir));
                     return Ok(E1Output { success: true, ..Default::default() });
                 }

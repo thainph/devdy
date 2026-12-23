@@ -1257,7 +1257,7 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(
-            "CREATE TABLE cloudflare_accounts (id TEXT PRIMARY KEY, label TEXT, cf_account_id TEXT, cf_account_name TEXT, user_email TEXT)",
+            "CREATE TABLE cloudflare_accounts (id TEXT PRIMARY KEY, label TEXT, auth_method TEXT NOT NULL DEFAULT 'oauth', cf_account_id TEXT, cf_account_name TEXT, user_email TEXT, scopes TEXT, wrangler_version TEXT, tags TEXT, last_validated_at TEXT, created_at TEXT NOT NULL DEFAULT 'c')",
         )
         .execute(&pool)
         .await
@@ -2320,6 +2320,29 @@ mod tests {
         assert_eq!(lines.len(), 4, "one audit line per request: {audit}");
         assert!(lines.iter().all(|l| l.contains("tool=wrangler") && l.contains("***")), "{audit}");
         assert!(!audit.contains(SECRET), "secret in the audit log: {audit}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Re-login as another Cloudflare user who cannot see the pinned account:
+    /// the pin is cleared and the broker denies `cloudflare_account_unvalidated`
+    /// instead of treating the account as validated.
+    #[tokio::test]
+    async fn relogin_as_another_user_makes_the_broker_deny() {
+        let db = mem_db().await;
+        let root = test_cloudflare_root();
+        let (dir, fake) = link_cloudflare(&db, "p1", true, true).await;
+        let id = dir.file_name().unwrap().to_str().unwrap().to_string();
+        let resp = round_trip(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["whoami"]"#, "")).await;
+        assert_eq!(resp.decision, "allow", "pinned cf-1 before");
+        *fake.whoami.lock().unwrap() = r#"{"loggedIn":true,"email":"b@example.com","accounts":[{"id":"cf-y","name":"Y"}]}"#.into();
+        let acc = crate::commands::cloudflare_accounts::cloudflare_login_inner(&db, &root, &id, "read", fake.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(acc.cf_account_id, None);
+        let resp = round_trip(db, Arc::new(FixedApprover(true)), &wrangler_req("p1", r#"["whoami"]"#, "")).await;
+        assert_eq!(resp.decision, "deny");
+        assert!(resp.reason.unwrap_or_default().starts_with(token::CLOUDFLARE_ACCOUNT_UNVALIDATED));
+        assert!(resp.cloudflare_api_token.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -238,6 +238,23 @@ async fn whoami(runner: &dyn WranglerRunner, dir: &Path) -> Result<WhoamiJson, S
     }
 }
 
+/// The Cloudflare account to keep after a `whoami`. A pin survives only while
+/// the signed-in identity can still see it: after a sign-in as another user it
+/// is dropped (the account becomes unvalidated, the broker denies
+/// `cloudflare_account_unvalidated` and the user picks again) — it is never
+/// auto-replaced, even by a single visible account. Without a pin, a single
+/// visible account is selected.
+fn selected_cf_account(pinned: Option<&str>, visible: &[CfAccountRef]) -> (Option<String>, Option<String>) {
+    match pinned {
+        Some(cur) => match visible.iter().find(|a| a.id == cur) {
+            Some(a) => (Some(a.id.clone()), Some(a.name.clone())),
+            None => (None, None),
+        },
+        None if visible.len() == 1 => (Some(visible[0].id.clone()), Some(visible[0].name.clone())),
+        None => (None, None),
+    }
+}
+
 /// Validate under the held account lock: refresh the metadata from `whoami`,
 /// remember the account list, auto-select the only Cloudflare account.
 async fn validate_locked(
@@ -257,18 +274,10 @@ async fn validate_locked(
             let v: Vec<String> = a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
             serde_json::to_string(&v).unwrap_or_default()
         });
-    let (cf_id, cf_name) = match current.cf_account_id.as_deref() {
-        Some(cur) => (
-            Some(cur.to_string()),
-            who.accounts
-                .iter()
-                .find(|a| a.id == cur)
-                .map(|a| a.name.clone())
-                .or(current.cf_account_name.clone()),
-        ),
-        None if who.accounts.len() == 1 => (Some(who.accounts[0].id.clone()), Some(who.accounts[0].name.clone())),
-        None => (None, None),
-    };
+    let (cf_id, cf_name) = selected_cf_account(current.cf_account_id.as_deref(), &who.accounts);
+    if cf_id != current.cf_account_id {
+        invalidate(id);
+    }
     sqlx::query(
         "UPDATE cloudflare_accounts SET user_email = ?, scopes = COALESCE(?, scopes), wrangler_version = ?, \
          cf_account_id = ?, cf_account_name = ?, last_validated_at = ? WHERE id = ?",
@@ -335,13 +344,32 @@ pub async fn cloudflare_logout_inner(db: &Db, root: &Path, id: &str, runner: &dy
     let _guard = lock.lock().await;
     invalidate(id);
     if sandbox::is_logged_in(&dir) {
-        // Revokes the session server-side; the local state goes either way.
-        let _ = runner.run(&dir, &E1Command::Logout, LOGOUT_TIMEOUT).await;
+        // Revokes the session server-side. A failure there only warns: the
+        // local session is removed below either way, which is what signs the
+        // account out of Devdy.
+        match runner.run(&dir, &E1Command::Logout, LOGOUT_TIMEOUT).await {
+            Ok(out) if out.success => {}
+            Ok(_) => tracing::warn!(account = id, "wrangler logout failed; the session may not be revoked at Cloudflare"),
+            Err(_) => tracing::warn!(account = id, "wrangler logout did not run; the session may not be revoked at Cloudflare"),
+        }
     }
-    let _ = std::fs::remove_file(sandbox::auth_config_path(&dir));
+    let local = remove_local_session(&dir);
     invalidate(id);
     last_validated().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    local?;
+    if sandbox::is_logged_in(&dir) {
+        return Err("Cloudflare sign-out failed: the local session is still present".into());
+    }
     Ok(())
+}
+
+/// Delete the account's wrangler session file; already gone is fine.
+fn remove_local_session(dir: &Path) -> Result<(), String> {
+    match std::fs::remove_file(sandbox::auth_config_path(dir)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Cloudflare sign-out failed: could not remove the local session ({})", e.kind())),
+    }
 }
 
 pub async fn update_cloudflare_account_inner(
@@ -707,6 +735,79 @@ mod tests {
         assert_eq!(acc.cf_account_id.as_deref(), Some("cf-acc-1"));
         assert_eq!(acc.cf_account_name.as_deref(), Some("Main"));
         assert_eq!(w.other.lock().unwrap().len(), calls, "no wrangler call");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_pin_the_sign_in_cannot_see_is_dropped() {
+        let r = |id: &str, name: &str| CfAccountRef { id: id.into(), name: name.into() };
+        let two = [r("x", "X"), r("y", "Y")];
+        assert_eq!(selected_cf_account(Some("x"), &two), (Some("x".into()), Some("X".into())));
+        // Another user: the old pin goes, the single visible one is NOT taken.
+        assert_eq!(selected_cf_account(Some("x"), &[r("y", "Y")]), (None, None));
+        assert_eq!(selected_cf_account(None, &[r("y", "Y")]), (Some("y".into()), Some("Y".into())));
+        assert_eq!(selected_cf_account(None, &two), (None, None));
+        assert_eq!(selected_cf_account(Some("x"), &[]), (None, None));
+    }
+
+    /// Re-login as another Cloudflare user (A sees X, B only Y) clears the pin.
+    #[tokio::test]
+    async fn relogin_as_another_user_clears_the_pin() {
+        let db = mem_db().await;
+        let root = root();
+        let a = create_cloudflare_account_inner(&db, &root, "Main", None).await.unwrap();
+        let w = FakeWrangler::new(Refresh::Fail);
+        *w.whoami.lock().unwrap() = r#"{"loggedIn":true,"email":"a@example.com","accounts":[{"id":"cf-x","name":"X"}]}"#.into();
+        let acc = cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref()).await.unwrap();
+        assert_eq!(acc.cf_account_id.as_deref(), Some("cf-x"));
+        *w.whoami.lock().unwrap() = r#"{"loggedIn":true,"email":"b@example.com","accounts":[{"id":"cf-y","name":"Y"}]}"#.into();
+        let acc = cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref()).await.unwrap();
+        assert_eq!(acc.cf_account_id, None);
+        assert_eq!(acc.cf_account_name, None);
+        assert_eq!(acc.user_email.as_deref(), Some("b@example.com"));
+        // A later explicit Validate with no pin applies the usual rule: the
+        // only visible account is selected.
+        let v = validate_cloudflare_account_inner(&db, &root, &a.id, w.as_ref()).await.unwrap();
+        assert_eq!(v.account.cf_account_id.as_deref(), Some("cf-y"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A Cloudflare-side revoke failure only warns: the local session is gone, Ok.
+    #[tokio::test]
+    async fn logout_revoke_failure_still_signs_out_locally() {
+        let db = mem_db().await;
+        let root = root();
+        let a = create_cloudflare_account_inner(&db, &root, "Main", None).await.unwrap();
+        let w = FakeWrangler::new(Refresh::Fail);
+        cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref()).await.unwrap();
+        w.logout_fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        let dir = root.join(&a.id);
+        assert!(sandbox::is_logged_in(&dir));
+        cloudflare_logout_inner(&db, &root, &a.id, w.as_ref()).await.unwrap();
+        assert!(!sandbox::is_logged_in(&dir));
+        assert!(w.other.lock().unwrap().contains(&E1Command::Logout));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The local session cannot be removed → Err, never a silent Ok.
+    #[tokio::test]
+    async fn logout_local_removal_failure_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let db = mem_db().await;
+        let root = root();
+        let a = create_cloudflare_account_inner(&db, &root, "Main", None).await.unwrap();
+        let w = FakeWrangler::new(Refresh::Fail);
+        cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref()).await.unwrap();
+        w.logout_fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        let dir = root.join(&a.id);
+        let cfg_dir = sandbox::auth_config_path(&dir).parent().unwrap().to_path_buf();
+        let before = std::fs::metadata(&cfg_dir).unwrap().permissions();
+        std::fs::set_permissions(&cfg_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let r = cloudflare_logout_inner(&db, &root, &a.id, w.as_ref()).await;
+        std::fs::set_permissions(&cfg_dir, before).unwrap();
+        let e = r.err().expect("local removal failure must be an error");
+        assert!(e.contains("could not remove the local session"), "{e}");
+        assert!(sandbox::is_logged_in(&dir));
         let _ = std::fs::remove_dir_all(root);
     }
 }
