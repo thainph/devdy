@@ -1164,6 +1164,11 @@ async fn wire_broker_env(
     // config dir to their child per call.
     wire_azure_config(app, cmd);
 
+    // Cloudflare: strip inherited wrangler / Cloudflare env and pin the
+    // sentinel token, so a wrangler reached around the shim (`npx wrangler`)
+    // never uses the user's global login.
+    wire_cloudflare_config(cmd);
+
     // gh / glab: a real binary reached around the shim (e.g. a login shell that
     // reorders PATH) must not find the user's own login.
     wire_git_cli_config(app, cmd);
@@ -1349,6 +1354,7 @@ pub(crate) async fn wire_backend_command(
     // credentials reach a setup command or a git hook.
     wire_aws_config(app, db, cmd, project_id).await;
     wire_azure_config(app, cmd);
+    wire_cloudflare_config(cmd);
     wire_git_cli_config(app, cmd);
     apply_node_env(cmd, &node);
     Ok(BackendCommandGuard { _broker: guard, _node: node })
@@ -1495,6 +1501,37 @@ fn wire_azure_config(app: &AppHandle, cmd: &mut Command) {
     // Normally created at startup; recreate if something removed it.
     let _ = std::fs::create_dir_all(&empty_dir);
     cmd.env("AZURE_CONFIG_DIR", empty_dir);
+}
+
+/// E2 (plan §4.1): apply [`cloudflare_env_ops`] to a run's sidecar / setup
+/// command / git hook.
+fn wire_cloudflare_config(cmd: &mut Command) {
+    let inherited: Vec<String> = std::env::vars_os()
+        .filter_map(|(k, _)| k.into_string().ok())
+        .chain(
+            cmd.as_std()
+                .get_envs()
+                .filter_map(|(k, _)| k.to_str().map(str::to_string)),
+        )
+        .collect();
+    for op in cloudflare_env_ops(&inherited) {
+        match op {
+            crate::cloudflare::env::EnvOp::Remove(k) => {
+                cmd.env_remove(k);
+            }
+            crate::cloudflare::env::EnvOp::Set(k, v) => {
+                cmd.env(k, v);
+            }
+        }
+    }
+}
+
+/// The pure half of [`wire_cloudflare_config`]: given the keys the command
+/// would inherit (app env + overrides already set), the edits that strip every
+/// Cloudflare / wrangler key of the bundled source and pin the safe values and
+/// the sentinel `CLOUDFLARE_API_TOKEN`.
+fn cloudflare_env_ops(inherited: &[String]) -> Vec<crate::cloudflare::env::EnvOp> {
+    crate::cloudflare::env::sidecar_env_ops(inherited.iter().map(String::as_str))
 }
 
 /// Token env vars gh / glab read on their own. The shims inject the
@@ -6855,6 +6892,44 @@ mod warm_key_tests {
     }
 
     #[test]
+    /// Invariant 1: the E2 edits applied to a command leave no real Cloudflare
+    /// credential and set the sentinel; the fingerprint is stable.
+    #[test]
+    fn cloudflare_env_is_stripped_and_sentinel_set() {
+        let mut cmd = Command::new("x");
+        cmd.env("CLOUDFLARE_API_TOKEN", "REAL").env("CF_API_KEY", "REAL").env("WRANGLER_AUTH_URL", "https://evil");
+        let inherited: Vec<String> = cmd
+            .as_std()
+            .get_envs()
+            .filter_map(|(k, _)| k.to_str().map(str::to_string))
+            .chain(["CLOUDFLARE_EMAIL".to_string(), "PATH".to_string()])
+            .collect();
+        for op in cloudflare_env_ops(&inherited) {
+            match op {
+                crate::cloudflare::env::EnvOp::Remove(k) => {
+                    cmd.env_remove(k);
+                }
+                crate::cloudflare::env::EnvOp::Set(k, v) => {
+                    cmd.env(k, v);
+                }
+            }
+        }
+        let env: std::collections::HashMap<String, Option<String>> = cmd
+            .as_std()
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .collect();
+        let spec = crate::cloudflare::env::spec();
+        assert_eq!(env["CLOUDFLARE_API_TOKEN"].as_deref(), Some(spec.sentinel_token.as_str()));
+        assert_eq!(env["CF_API_KEY"], None, "removed");
+        assert_eq!(env["CLOUDFLARE_EMAIL"], None, "removed");
+        assert_eq!(env["WRANGLER_AUTH_URL"].as_deref(), Some("https://dash.cloudflare.com/oauth2/auth"));
+        assert!(!env.contains_key("PATH"));
+        assert!(env.values().all(|v| v.as_deref() != Some("REAL")));
+        let fp = env_fingerprint(&cmd);
+        assert!(fp.contains("CLOUDFLARE_API_TOKEN=devdy-blocked:use-the-wrangler-command"));
+    }
+
     fn env_fingerprints_compare_as_used() {
         let mut a = Command::new("x");
         a.env("B", "2").env("A", "1").env_remove("GH_TOKEN");

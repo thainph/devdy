@@ -62,6 +62,7 @@ pub fn evaluate_policy(tool: &str, argv: &[String]) -> PolicyDecision {
         "aws" => evaluate_aws(argv),
         "terraform" => evaluate_terraform(argv),
         "az" => evaluate_az(argv),
+        "wrangler" => evaluate_wrangler(argv),
         _ => ask("unknown tool — needs confirmation"),
     }
 }
@@ -1173,4 +1174,73 @@ mod tests {
             PolicyDecision::Allow
         );
     }
+}
+
+// WRANGLER-STUB (replaced by W1b)
+//
+// Placeholder with the contract's signatures (cloudflare-contracts.md §3) so the
+// broker can be built and tested before the real wrangler policy lands. It only
+// knows the handful of commands the broker tests use, each classified as the
+// approved plan's table does (§4.7 / source.md §4.4); everything else is
+// Ask + Required. W1b replaces this whole block.
+
+/// Whether a wrangler command needs a Cloudflare credential from the broker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialNeed {
+    None,
+    Required,
+}
+
+/// Config selection flags of a wrangler command (`-c` / `--cwd` / `-e`).
+#[allow(dead_code)] // used by the shim's account guard; the broker gets the result
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WranglerConfigSel {
+    pub config: Option<String>,
+    pub cwd: Option<String>,
+    pub env: Option<String>,
+}
+
+fn wrangler_stub_positionals(argv: &[String]) -> Vec<String> {
+    argv.iter()
+        .filter(|a| !a.starts_with('-'))
+        .map(|a| a.to_ascii_lowercase())
+        .collect()
+}
+
+pub fn evaluate_wrangler(argv: &[String]) -> PolicyDecision {
+    if argv.iter().any(|a| a == "--env-file" || a.starts_with("--env-file=")) {
+        return deny("wrangler --env-file is managed by Devdy");
+    }
+    let pos = wrangler_stub_positionals(argv);
+    let first = pos.first().map(String::as_str);
+    match first {
+        Some("login") | Some("logout") | Some("auth") => {
+            deny("wrangler login / logout / auth are managed by Devdy")
+        }
+        Some("whoami") | Some("types") | Some("build") => PolicyDecision::Allow,
+        Some("dev") if argv.iter().any(|a| a == "--local") => PolicyDecision::Allow,
+        Some("tunnel") if pos.get(1).map(String::as_str) == Some("quick-start") => {
+            ask("wrangler tunnel quick-start exposes a local port to the Internet")
+        }
+        _ => ask("wrangler command — needs confirmation"),
+    }
+}
+
+pub fn wrangler_credential_need(argv: &[String]) -> CredentialNeed {
+    let pos = wrangler_stub_positionals(argv);
+    match pos.first().map(String::as_str) {
+        Some("types") | Some("build") => CredentialNeed::None,
+        Some("dev") if argv.iter().any(|a| a == "--local") => CredentialNeed::None,
+        Some("tunnel") if pos.get(1).map(String::as_str) == Some("quick-start") => CredentialNeed::None,
+        _ => CredentialNeed::Required,
+    }
+}
+
+#[allow(dead_code)]
+pub fn wrangler_config_selection(_argv: &[String]) -> WranglerConfigSel {
+    WranglerConfigSel::default()
+}
+
+pub fn redacted_argv(_tool: &str, argv: &[String]) -> Vec<String> {
+    argv.to_vec()
 }

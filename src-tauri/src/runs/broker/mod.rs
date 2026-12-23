@@ -75,6 +75,21 @@ pub struct BrokerRequest {
     /// Absent → the default account.
     #[serde(default)]
     pub azure_account: Option<String>,
+    /// wrangler: the Cloudflare account the command picked
+    /// (`DEVDY_CLOUDFLARE_ACCOUNT`) — label, Cloudflare account name / id or id
+    /// of an enabled account. Absent → the default account.
+    #[serde(default)]
+    pub cloudflare_account: Option<String>,
+    /// wrangler: the `account_id` the shim read from the selected wrangler
+    /// config (top level or `env.<name>`). Differs from the linked account's →
+    /// an Allow becomes an Ask with a warning (the config wins over
+    /// CLOUDFLARE_ACCOUNT_ID in wrangler).
+    #[serde(default)]
+    pub cf_config_account_id: Option<String>,
+    /// wrangler: the shim could not read / parse a project `.env*` file it must
+    /// filter → deny `cloudflare_env_file_unreadable`.
+    #[serde(default)]
+    pub cf_env_file_error: Option<bool>,
     /// terraform only: the shim found code in the config that runs outside
     /// Terraform (`data "external"`, `local-exec`, `data "http"`), or could not
     /// read the config (fail-closed). Absent → false (other shims never send it).
@@ -151,6 +166,26 @@ pub struct BrokerResponse {
     pub azure_tenant_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub azure_subscription_id: Option<String>,
+    /// wrangler: short-lived Cloudflare OAuth access token (only when the
+    /// command needs a credential). Secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudflare_api_token: Option<String>,
+    /// wrangler: the Cloudflare account id the token is meant for (not secret).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudflare_account_id: Option<String>,
+    /// wrangler: absolute paths of the managed node / wrangler entry / dotenv
+    /// helpers, and the empty config dir for XDG_CONFIG_HOME. Always present on
+    /// a wrangler allow (the shim denies when any is missing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrangler_node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrangler_entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dotenv_entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dotenv_expand_entry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudflare_empty_dir: Option<String>,
     /// mcp: env a user stdio server is started with. Secret values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<std::collections::HashMap<String, String>>,
@@ -208,6 +243,31 @@ impl BrokerResponse {
     }
     fn allow_azure(azure: token::ResolvedAzureAccount) -> Self {
         Self::allow_cloud(None, Some(azure))
+    }
+    /// wrangler allow: the managed binary paths, plus the access token and the
+    /// Cloudflare account id when the command needs a credential. Separate from
+    /// [`Self::allow_cloud`]: terraform gets no Cloudflare credential in v1.
+    fn allow_cloudflare(paths: &WranglerPaths, cred: Option<token::ResolvedCloudflare>) -> Self {
+        let s = |p: &std::path::Path| Some(p.to_string_lossy().into_owned());
+        let mut resp = BrokerResponse {
+            decision: "allow".into(),
+            wrangler_node: s(&paths.wrangler.node_path),
+            wrangler_entry: s(&paths.wrangler.entry_js),
+            dotenv_entry: s(&paths.wrangler.dotenv_entry),
+            dotenv_expand_entry: s(&paths.wrangler.dotenv_expand_entry),
+            cloudflare_empty_dir: s(&paths.empty_dir),
+            ..Default::default()
+        };
+        if let Some(c) = cred {
+            resp.cloudflare_api_token = Some(c.api_token);
+            resp.cloudflare_account_id = Some(c.cf_account_id);
+        }
+        resp
+    }
+    /// wrangler allow for a command that needs no credential: the shim keeps
+    /// the sentinel token.
+    fn allow_cloudflare_no_token(paths: &WranglerPaths) -> Self {
+        Self::allow_cloudflare(paths, None)
     }
     /// Allow carrying whichever cloud credentials resolved (terraform may need
     /// AWS, Azure, or both).
@@ -474,6 +534,17 @@ async fn process_line(
         _ => decision,
     };
 
+    // wrangler: the credential need is computed ONCE from the argv, before any
+    // approval, and never changes afterwards (plan §4.7 "policy → resolve").
+    let cred_need = (req.tool == "wrangler").then(|| policy::wrangler_credential_need(&req.argv));
+    let (decision, wrangler_paths, cf_meta) = match cred_need {
+        Some(need) => match wrangler_preflight(db, app, &req, run_id, decision, need).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        },
+        None => (decision, None, None),
+    };
+
     // gh / glab / git: settle which account the call uses before asking the
     // user — an unknown DEVDY_GIT_ACCOUNT is denied up front, and an approval
     // prompt names the account (it matters when several are enabled).
@@ -503,7 +574,7 @@ async fn process_line(
     };
 
     // aws / az / terraform: likewise settle the cloud account(s) up front.
-    let (aws_sel, azure_sel) = match cloud_selectors(db, &req).await {
+    let sels = match cloud_selectors(db, &req, cred_need).await {
         Ok(v) => v,
         Err(e) => {
             audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(token::UNKNOWN_CLOUD_ACCOUNT));
@@ -511,7 +582,7 @@ async fn process_line(
         }
     };
     let decision = if is_cloud_tool(&req.tool) && !matches!(decision, PolicyDecision::Deny { .. }) {
-        match cloud_ask_suffix(db, &req, aws_sel.as_deref(), azure_sel.as_deref()).await {
+        match cloud_ask_suffix(db, &req, &sels).await {
             Err(e) if e.starts_with(token::UNKNOWN_CLOUD_ACCOUNT) => {
                 // Lists enabled account labels/ids only — no secret.
                 audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(token::UNKNOWN_CLOUD_ACCOUNT));
@@ -560,8 +631,32 @@ async fn process_line(
         return base_resp.unwrap_or_else(|| BrokerResponse::deny("denied"));
     }
 
+    if let Some(need) = cred_need {
+        let Some(paths) = wrangler_paths else {
+            let reason = token::CLOUDFLARE_WRANGLER_UNSUPPORTED;
+            audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(reason));
+            return BrokerResponse::deny(reason);
+        };
+        if need == policy::CredentialNeed::None {
+            audit::audit_request(run_id, &req.tool, &req.argv, "allow", None);
+            return BrokerResponse::allow_cloudflare_no_token(&paths);
+        }
+        let Some(meta) = cf_meta else {
+            let reason = token::NO_CLOUDFLARE_ACCOUNT;
+            audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(reason));
+            return BrokerResponse::deny(reason);
+        };
+        return match token::resolve_cloudflare_token(&meta).await {
+            Ok(cred) => {
+                audit::audit_request(run_id, &req.tool, &req.argv, "allow", None);
+                BrokerResponse::allow_cloudflare(&paths, Some(cred))
+            }
+            Err(code) => cloudflare_resolve_error_deny(app, &req, run_id, &code, &meta),
+        };
+    }
+
     if req.tool == "aws" {
-        return match token::resolve_aws_credentials_for_project(db, &req.project_id, aws_sel.as_deref()).await {
+        return match token::resolve_aws_credentials_for_project(db, &req.project_id, sels.aws.as_deref()).await {
             Ok(Some(resolved)) => {
                 audit::audit_request(run_id, &req.tool, &req.argv, "allow", None);
                 BrokerResponse::allow_aws(resolved)
@@ -576,7 +671,7 @@ async fn process_line(
     }
 
     if req.tool == "az" {
-        return match token::resolve_azure_for_project(db, &req.project_id, azure_sel.as_deref()).await {
+        return match token::resolve_azure_for_project(db, &req.project_id, sels.azure.as_deref()).await {
             Ok(Some(resolved)) => {
                 audit::audit_request(run_id, &req.tool, &req.argv, "allow", None);
                 BrokerResponse::allow_azure(resolved)
@@ -594,11 +689,11 @@ async fn process_line(
     // backend via env creds) and/or Azure (azurerm via Azure CLI auth). Allowed
     // when at least one is linked; every linked account must resolve.
     if req.tool == "terraform" {
-        let aws = match token::resolve_aws_credentials_for_project(db, &req.project_id, aws_sel.as_deref()).await {
+        let aws = match token::resolve_aws_credentials_for_project(db, &req.project_id, sels.aws.as_deref()).await {
             Ok(v) => v,
             Err(e) => return aws_resolve_error_deny(app, &req, run_id, &e),
         };
-        let azure = match token::resolve_azure_for_project(db, &req.project_id, azure_sel.as_deref()).await {
+        let azure = match token::resolve_azure_for_project(db, &req.project_id, sels.azure.as_deref()).await {
             Ok(v) => v,
             Err(e) => return azure_resolve_error_deny(app, &req, run_id, &e),
         };
@@ -777,6 +872,166 @@ fn azure_resolve_error_deny(
     BrokerResponse::deny(reason)
 }
 
+/// The managed wrangler a wrangler call runs on, plus the empty config dir.
+pub struct WranglerPaths {
+    pub wrangler: crate::cloudflare::wrangler::ResolvedWrangler,
+    pub empty_dir: PathBuf,
+}
+
+#[cfg(test)]
+fn unsupported_wrangler_projects() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static S: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+fn wrangler_paths(_project_id: &str) -> Result<WranglerPaths, String> {
+    #[cfg(test)]
+    if unsupported_wrangler_projects().lock().unwrap().contains(_project_id) {
+        return Err("version 4.1.0 is not supported".into());
+    }
+    let wrangler = crate::cloudflare::wrangler::resolve_wrangler().map_err(|e| e.detail())?;
+    let empty_dir = crate::cloudflare_sandbox::registered_empty_dir()
+        .ok_or_else(|| "Cloudflare sandbox not initialized".to_string())?
+        .to_path_buf();
+    let _ = std::fs::create_dir_all(&empty_dir);
+    Ok(WranglerPaths { wrangler, empty_dir })
+}
+
+/// wrangler checks BEFORE any approval prompt (and before any token is
+/// minted): forbidden `.env` state, the managed wrangler version (every
+/// command), and — for a command that needs a credential — the account
+/// metadata and LOCAL login state only (`is_logged_in`, no wrangler run, no
+/// refresh), plus the `account_id` guard. `Err` = the deny to send.
+async fn wrangler_preflight(
+    db: &Db,
+    app: Option<&AppHandle>,
+    req: &BrokerRequest,
+    run_id: &str,
+    decision: PolicyDecision,
+    need: policy::CredentialNeed,
+) -> Result<(PolicyDecision, Option<WranglerPaths>, Option<token::CloudflareRuntimeMetadata>), BrokerResponse> {
+    if matches!(decision, PolicyDecision::Deny { .. }) {
+        return Ok((decision, None, None));
+    }
+    let deny = |code: &str, reason: String| {
+        audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(code));
+        BrokerResponse::deny(reason)
+    };
+    if req.cf_env_file_error == Some(true) {
+        return Err(deny(
+            token::CLOUDFLARE_ENV_FILE_UNREADABLE,
+            format!(
+                "{}: a project .env file could not be read or parsed, so it cannot be filtered — fix or remove it",
+                token::CLOUDFLARE_ENV_FILE_UNREADABLE
+            ),
+        ));
+    }
+    let paths = wrangler_paths(&req.project_id).map_err(|detail| {
+        deny(
+            token::CLOUDFLARE_WRANGLER_UNSUPPORTED,
+            format!("{}: {detail}", token::CLOUDFLARE_WRANGLER_UNSUPPORTED),
+        )
+    })?;
+    if need == policy::CredentialNeed::None {
+        // Meta / local commands: no account, no token — the shim keeps the
+        // sentinel. The Allow / Ask decision itself is unchanged.
+        return Ok((decision, Some(paths), None));
+    }
+    let selector = req
+        .cloudflare_account
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let meta = match token::cloudflare_precheck(db, &req.project_id, selector).await {
+        Ok(m) => m,
+        Err(e) => {
+            let code = e.split(':').next().unwrap_or("cloudflare_error").to_string();
+            if code == token::CLOUDFLARE_LOGIN_REQUIRED {
+                notify_login_required(
+                    app,
+                    &format!("cloudflare:{}", req.project_id),
+                    "Cloudflare sign-in required",
+                    "A run's wrangler command was blocked. Open Devdy → Settings → Cloudflare to sign in again.",
+                );
+            }
+            return Err(deny(&code, e));
+        }
+    };
+    let decision = cloudflare_account_guard(decision, req.cf_config_account_id.as_deref(), &meta);
+    Ok((decision, Some(paths), Some(meta)))
+}
+
+/// The wrangler config names an `account_id` other than the linked account's
+/// Cloudflare account (wrangler prefers the config over CLOUDFLARE_ACCOUNT_ID):
+/// an Allow becomes an Ask carrying a warning. Account binding is a default,
+/// not a boundary — the OAuth token works for every account of the user.
+fn cloudflare_account_guard(
+    decision: PolicyDecision,
+    config_account_id: Option<&str>,
+    meta: &token::CloudflareRuntimeMetadata,
+) -> PolicyDecision {
+    let Some(target) = config_account_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return decision;
+    };
+    if meta
+        .cf_account_id
+        .as_deref()
+        .is_some_and(|id| id.trim().eq_ignore_ascii_case(target))
+    {
+        return decision;
+    }
+    let warning = format!(
+        "warning: the wrangler config targets Cloudflare account {target}, not {} — needs confirmation",
+        token::cloudflare_display(meta)
+    );
+    match decision {
+        PolicyDecision::Ask { reason } => PolicyDecision::Ask {
+            reason: format!("{reason}; {warning}"),
+        },
+        PolicyDecision::Allow => PolicyDecision::Ask { reason: warning },
+        d => d,
+    }
+}
+
+/// Deny for a failed Cloudflare token resolve (`code` = a
+/// [`crate::cloudflare::token::CfTokenError`] code). Never forwards wrangler
+/// output; a lost session also raises a (debounced) OS notification.
+fn cloudflare_resolve_error_deny(
+    app: Option<&AppHandle>,
+    req: &BrokerRequest,
+    run_id: &str,
+    code: &str,
+    meta: &token::CloudflareRuntimeMetadata,
+) -> BrokerResponse {
+    let label = &meta.account_label;
+    let reason = match code {
+        "cloudflare_login_required" => format!(
+            "{code}: Cloudflare account \"{label}\" is not signed in — sign in again from Devdy → Settings → Cloudflare"
+        ),
+        "cloudflare_token_refresh_failed" => format!(
+            "{code}: could not refresh the session of Cloudflare account \"{label}\" — check the network, or sign in again from Devdy → Settings → Cloudflare"
+        ),
+        "cloudflare_wrangler_unsupported" => format!(
+            "{code}: the Devdy-managed wrangler is missing or unsupported — install / update it from Devdy → Settings → Cloudflare"
+        ),
+        "cloudflare_env_credential_leak" => format!(
+            "{code}: wrangler answered with a non-OAuth credential; refusing (Devdy bug — please report)"
+        ),
+        "cloudflare_wrangler_error" => format!("{code}: wrangler failed to provide a token"),
+        _ => "Cloudflare token resolve error".to_string(),
+    };
+    audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(code));
+    if matches!(code, "cloudflare_login_required" | "cloudflare_token_refresh_failed") {
+        notify_login_required(
+            app,
+            &format!("cloudflare:{}", req.project_id),
+            "Cloudflare sign-in required",
+            "A run's wrangler command was blocked. Open Devdy → Settings → Cloudflare to sign in again.",
+        );
+    }
+    BrokerResponse::deny(reason)
+}
+
 /// Debounced OS notification prompting the user to refresh an expired AWS SSO
 /// session. Fires at most once per project per debounce window so a burst of
 /// failing `aws` calls in a run does not spam the user. No-op without an
@@ -823,9 +1078,20 @@ fn notify_login_required(app: Option<&AppHandle>, key: &str, title: &str, body: 
     let _ = app.notification().builder().title(title).body(body).show();
 }
 
-/// Tools whose credentials are AWS / Azure accounts.
+/// Tools whose credentials are AWS / Azure / Cloudflare accounts.
 fn is_cloud_tool(tool: &str) -> bool {
-    matches!(tool, "aws" | "az" | "terraform")
+    matches!(tool, "aws" | "az" | "terraform" | "wrangler")
+}
+
+/// The cloud account selectors of one call.
+#[derive(Debug, Default)]
+struct CloudSelectors {
+    aws: Option<String>,
+    azure: Option<String>,
+    cloudflare: Option<String>,
+    /// wrangler only: the command needs a Cloudflare credential (an account is
+    /// named in the prompt only then).
+    cloudflare_required: bool,
 }
 
 /// The AWS / Azure account selectors of a cloud call. `aws --profile <p>`
@@ -835,7 +1101,8 @@ fn is_cloud_tool(tool: &str) -> bool {
 async fn cloud_selectors(
     db: &Db,
     req: &BrokerRequest,
-) -> Result<(Option<String>, Option<String>), String> {
+    cred_need: Option<policy::CredentialNeed>,
+) -> Result<CloudSelectors, String> {
     let trimmed = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let mut aws = match req.tool.as_str() {
         "aws" | "terraform" => trimmed(&req.aws_account),
@@ -863,7 +1130,17 @@ async fn cloud_selectors(
             }
         }
     }
-    Ok((aws, azure))
+    let cloudflare_required = cred_need == Some(policy::CredentialNeed::Required);
+    let cloudflare = match req.tool.as_str() {
+        "wrangler" if cloudflare_required => trimmed(&req.cloudflare_account),
+        _ => None,
+    };
+    Ok(CloudSelectors {
+        aws,
+        azure,
+        cloudflare,
+        cloudflare_required,
+    })
 }
 
 /// `as AWS account "x"` (and/or Azure) for an approval prompt naming the
@@ -871,9 +1148,10 @@ async fn cloud_selectors(
 async fn cloud_ask_suffix(
     db: &Db,
     req: &BrokerRequest,
-    aws_sel: Option<&str>,
-    azure_sel: Option<&str>,
+    sels: &CloudSelectors,
 ) -> Result<Option<String>, String> {
+    let aws_sel = sels.aws.as_deref();
+    let azure_sel = sels.azure.as_deref();
     let mut parts = Vec::new();
     if matches!(req.tool.as_str(), "aws" | "terraform") {
         if let Some(a) = token::pick_aws_account(db, &req.project_id, aws_sel).await? {
@@ -883,6 +1161,11 @@ async fn cloud_ask_suffix(
     if matches!(req.tool.as_str(), "az" | "terraform") {
         if let Some(a) = token::pick_azure_account(db, &req.project_id, azure_sel).await? {
             parts.push(format!("as Azure account {}", token::azure_display(&a)));
+        }
+    }
+    if req.tool == "wrangler" && sels.cloudflare_required {
+        if let Some(a) = token::pick_cloudflare_account(db, &req.project_id, sels.cloudflare.as_deref()).await? {
+            parts.push(format!("as Cloudflare account {}", token::cloudflare_display(&a)));
         }
     }
     Ok(if parts.is_empty() { None } else { Some(parts.join(", ")) })
@@ -939,7 +1222,7 @@ mod tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE projects (id TEXT PRIMARY KEY, github_account_id TEXT, github_reviewer_account_id TEXT, gitlab_account_id TEXT, aws_account_id TEXT, azure_account_id TEXT)")
+        sqlx::query("CREATE TABLE projects (id TEXT PRIMARY KEY, github_account_id TEXT, github_reviewer_account_id TEXT, gitlab_account_id TEXT, aws_account_id TEXT, azure_account_id TEXT, cloudflare_account_id TEXT)")
             .execute(&pool)
             .await
             .unwrap();
@@ -955,7 +1238,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        for t in ["project_github_accounts", "project_gitlab_accounts", "project_aws_accounts", "project_azure_accounts"] {
+        for t in ["project_github_accounts", "project_gitlab_accounts", "project_aws_accounts", "project_azure_accounts", "project_cloudflare_accounts"] {
             sqlx::query(&format!("CREATE TABLE {t} (project_id TEXT, account_id TEXT, created_at TEXT)"))
                 .execute(&pool)
                 .await
@@ -969,6 +1252,12 @@ mod tests {
         .unwrap();
         sqlx::query(
             "CREATE TABLE azure_accounts (id TEXT PRIMARY KEY, label TEXT, tenant TEXT, tenant_id TEXT, subscription_id TEXT, subscription_name TEXT, user_name TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE cloudflare_accounts (id TEXT PRIMARY KEY, label TEXT, cf_account_id TEXT, cf_account_name TEXT, user_email TEXT)",
         )
         .execute(&pool)
         .await
@@ -1016,6 +1305,13 @@ mod tests {
             azure_config_dir: field("azure_config_dir"),
             azure_tenant_id: field("azure_tenant_id"),
             azure_subscription_id: field("azure_subscription_id"),
+            cloudflare_api_token: field("cloudflare_api_token"),
+            cloudflare_account_id: field("cloudflare_account_id"),
+            wrangler_node: field("wrangler_node"),
+            wrangler_entry: field("wrangler_entry"),
+            dotenv_entry: field("dotenv_entry"),
+            dotenv_expand_entry: field("dotenv_expand_entry"),
+            cloudflare_empty_dir: field("cloudflare_empty_dir"),
             ..Default::default()
         }
     }
@@ -1178,6 +1474,8 @@ mod tests {
         assert_eq!(resp.azure_subscription_id.as_deref(), Some("sub-1"));
         assert!(resp.aws_access_key_id.is_none());
         assert!(resp.aws_region.is_none());
+        // terraform never receives Cloudflare credentials in v1.
+        assert!(resp.cloudflare_api_token.is_none() && resp.wrangler_node.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1734,5 +2032,272 @@ mod tests {
         let reasons = approver.0.lock().unwrap().clone();
         assert_eq!(reasons.len(), 1);
         assert!(reasons[0].contains("(as AWS account \"main\""), "{reasons:?}");
+    }
+
+    // ---- wrangler (Cloudflare) ----
+
+    use crate::cloudflare::token::test_support::{write_state, FakeWrangler, Refresh};
+
+    /// Register the test Cloudflare roots + fake managed install (once).
+    fn test_cloudflare_root() -> std::path::PathBuf {
+        crate::cloudflare_sandbox::init_accounts_root(&std::env::temp_dir().join("devdy-broker-test-app"));
+        crate::cloudflare::wrangler::test_support::registered_fake_install();
+        crate::cloudflare_sandbox::registered_accounts_root().unwrap().to_path_buf()
+    }
+
+    /// Link a Cloudflare account ("CF", Cloudflare account cf-1 "Main") as the
+    /// project's default. `logged_in` writes a session valid for an hour.
+    async fn link_cloudflare(
+        db: &Db,
+        project_id: &str,
+        logged_in: bool,
+        validated: bool,
+    ) -> (std::path::PathBuf, Arc<FakeWrangler>) {
+        let account_id = uuid::Uuid::new_v4().to_string();
+        let dir = test_cloudflare_root().join(&account_id);
+        crate::cloudflare_sandbox::create_account_dir(&dir).unwrap();
+        if logged_in {
+            write_state(&dir, "CF-ACCESS-TOKEN", chrono::Utc::now() + chrono::Duration::hours(1), Some("CF-REFRESH"));
+        }
+        let fake = FakeWrangler::new(Refresh::Fail);
+        crate::cloudflare::token::set_test_runner(&dir, fake.clone());
+        let (cf_id, cf_name) = if validated { (Some("cf-1"), Some("Main")) } else { (None, None) };
+        sqlx::query("INSERT INTO cloudflare_accounts (id, label, cf_account_id, cf_account_name, user_email) VALUES (?, 'CF', ?, ?, 'me@example.com')")
+            .bind(&account_id)
+            .bind(cf_id)
+            .bind(cf_name)
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO projects (id, cloudflare_account_id) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET cloudflare_account_id = excluded.cloudflare_account_id")
+            .bind(project_id)
+            .bind(&account_id)
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO project_cloudflare_accounts (project_id, account_id) VALUES (?, ?)")
+            .bind(project_id)
+            .bind(&account_id)
+            .execute(db)
+            .await
+            .unwrap();
+        (dir, fake)
+    }
+
+    fn wrangler_req(project: &str, argv: &str, extra: &str) -> String {
+        format!(r#"{{"project_id":"{project}","tool":"wrangler","argv":{argv}{extra}}}"#)
+    }
+
+    fn assert_paths(resp: &BrokerResponse) {
+        for (name, v) in [
+            ("wrangler_node", &resp.wrangler_node),
+            ("wrangler_entry", &resp.wrangler_entry),
+            ("dotenv_entry", &resp.dotenv_entry),
+            ("dotenv_expand_entry", &resp.dotenv_expand_entry),
+            ("cloudflare_empty_dir", &resp.cloudflare_empty_dir),
+        ] {
+            let v = v.as_deref().unwrap_or_else(|| panic!("{name} missing"));
+            assert!(std::path::Path::new(v).is_absolute(), "{name}={v}");
+        }
+        assert!(resp.wrangler_entry.as_deref().unwrap().ends_with("node_modules/wrangler/bin/wrangler.js"));
+    }
+
+    /// Approves and records, at approval time, how many token resolves the
+    /// fake wrangler had seen (must be 0: tokens only after approval).
+    struct CountingApprover {
+        fake: Arc<FakeWrangler>,
+        approve: bool,
+        seen: std::sync::Mutex<Vec<(String, usize)>>,
+    }
+
+    #[async_trait]
+    impl Approver for CountingApprover {
+        async fn approve(&self, _req: &BrokerRequest, reason: &str) -> bool {
+            self.seen.lock().unwrap().push((reason.to_string(), self.fake.auth_calls()));
+            self.approve
+        }
+    }
+
+    fn counting(fake: &Arc<FakeWrangler>, approve: bool) -> Arc<CountingApprover> {
+        Arc::new(CountingApprover { fake: fake.clone(), approve, seen: Default::default() })
+    }
+
+    /// Invariants 6 + 13: 4 combinations Allow/Ask(approved) × None/Required,
+    /// plus a rejected Ask; resolve count 0 for None / Deny, 1 for Required, and
+    /// always 0 before the approval.
+    #[tokio::test]
+    async fn wrangler_credential_need_drives_resolution() {
+        let db = mem_db().await;
+        let (dir, fake) = link_cloudflare(&db, "p1", true, true).await;
+
+        // Allow + None (`types`): no token, sentinel kept, no resolve.
+        let resp = round_trip(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["types"]"#, "")).await;
+        assert_eq!(resp.decision, "allow");
+        assert_paths(&resp);
+        assert!(resp.cloudflare_api_token.is_none() && resp.cloudflare_account_id.is_none());
+        assert_eq!(fake.auth_calls(), 0);
+
+        // Ask + None approved (`tunnel quick-start`): no token, no resolve.
+        let ap = counting(&fake, true);
+        let resp = round_trip(db.clone(), ap.clone(), &wrangler_req("p1", r#"["tunnel","quick-start"]"#, "")).await;
+        assert_eq!(resp.decision, "allow");
+        assert!(resp.cloudflare_api_token.is_none());
+        assert_eq!(ap.seen.lock().unwrap().len(), 1);
+        assert!(!ap.seen.lock().unwrap()[0].0.contains("Cloudflare account"), "None: no account in the prompt");
+        assert_eq!(fake.auth_calls(), 0);
+
+        // Allow + Required (`whoami`): one resolve, token + account id.
+        let resp = round_trip(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["whoami"]"#, "")).await;
+        assert_eq!(resp.decision, "allow");
+        assert_paths(&resp);
+        assert_eq!(resp.cloudflare_api_token.as_deref(), Some("CF-ACCESS-TOKEN"));
+        assert_eq!(resp.cloudflare_account_id.as_deref(), Some("cf-1"));
+        assert_eq!(fake.auth_calls(), 1);
+        crate::cloudflare::token::invalidate(dir.file_name().unwrap().to_str().unwrap());
+
+        // Ask + Required (`deploy`) rejected: denied, no resolve.
+        let ap = counting(&fake, false);
+        let resp = round_trip(db.clone(), ap.clone(), &wrangler_req("p1", r#"["deploy"]"#, "")).await;
+        assert_eq!(resp.decision, "deny");
+        assert!(resp.cloudflare_api_token.is_none() && resp.wrangler_node.is_none());
+        assert_eq!(fake.auth_calls(), 1);
+
+        // Ask + Required approved: 0 resolves at approval time, 1 after.
+        let ap = counting(&fake, true);
+        let resp = round_trip(db.clone(), ap.clone(), &wrangler_req("p1", r#"["deploy"]"#, "")).await;
+        assert_eq!(resp.decision, "allow");
+        assert_eq!(resp.cloudflare_api_token.as_deref(), Some("CF-ACCESS-TOKEN"));
+        let seen = ap.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].1, 1, "no resolve before the approval (count unchanged)");
+        assert!(seen[0].0.ends_with("(as Cloudflare account \"CF\" (Main))"), "{seen:?}");
+        assert_eq!(fake.auth_calls(), 2);
+
+        // Deny (`login`): nothing resolved, no paths.
+        let resp = round_trip(db, Arc::new(FixedApprover(true)), &wrangler_req("p1", r#"["login"]"#, "")).await;
+        assert_eq!(resp.decision, "deny");
+        assert!(resp.wrangler_node.is_none() && resp.cloudflare_api_token.is_none());
+        assert_eq!(fake.auth_calls(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Invariant 8: a project without a Cloudflare account still runs local
+    /// commands (sentinel) but a credential command is denied before asking.
+    #[tokio::test]
+    async fn wrangler_project_without_account() {
+        let db = mem_db().await;
+        test_cloudflare_root();
+        sqlx::query("INSERT INTO projects (id) VALUES ('p1')").execute(&db).await.unwrap();
+        let resp = round_trip(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["dev","--local"]"#, "")).await;
+        assert_eq!(resp.decision, "allow");
+        assert_paths(&resp);
+        assert!(resp.cloudflare_api_token.is_none());
+        // Ask + None keeps its Ask.
+        let approver = Arc::new(RecordingApprover::default());
+        let resp = round_trip(db.clone(), approver.clone(), &wrangler_req("p1", r#"["tunnel","quick-start"]"#, "")).await;
+        assert_eq!(resp.decision, "allow");
+        assert_eq!(approver.0.lock().unwrap().len(), 1, "still asked");
+        for argv in [r#"["whoami"]"#, r#"["deploy"]"#] {
+            let approver = Arc::new(RecordingApprover::default());
+            let resp = round_trip(db.clone(), approver.clone(), &wrangler_req("p1", argv, "")).await;
+            assert_eq!(resp.decision, "deny", "{argv}");
+            assert!(resp.reason.unwrap().starts_with(token::NO_CLOUDFLARE_ACCOUNT));
+            assert!(approver.0.lock().unwrap().is_empty(), "denied before asking");
+        }
+    }
+
+    #[tokio::test]
+    async fn wrangler_unvalidated_and_signed_out_are_denied_before_asking() {
+        let db = mem_db().await;
+        let (dir, fake) = link_cloudflare(&db, "p1", true, false).await;
+        let approver = Arc::new(RecordingApprover::default());
+        let resp = round_trip(db.clone(), approver.clone(), &wrangler_req("p1", r#"["deploy"]"#, "")).await;
+        assert_eq!(resp.decision, "deny");
+        assert!(resp.reason.unwrap().starts_with(token::CLOUDFLARE_ACCOUNT_UNVALIDATED));
+        assert!(approver.0.lock().unwrap().is_empty());
+
+        let db = mem_db().await;
+        let (dir2, fake2) = link_cloudflare(&db, "p2", false, true).await;
+        let resp = round_trip(db, approver.clone(), &wrangler_req("p2", r#"["deploy"]"#, "")).await;
+        assert_eq!(resp.decision, "deny");
+        assert!(resp.reason.unwrap().starts_with(token::CLOUDFLARE_LOGIN_REQUIRED));
+        assert!(approver.0.lock().unwrap().is_empty());
+        assert_eq!(fake.auth_calls() + fake2.auth_calls(), 0, "local check only");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(dir2);
+    }
+
+    /// Invariant 8: an unsupported wrangler denies EVERY command.
+    #[tokio::test]
+    async fn wrangler_unsupported_version_denies_everything() {
+        let db = mem_db().await;
+        let (dir, fake) = link_cloudflare(&db, "p-unsupported", true, true).await;
+        unsupported_wrangler_projects().lock().unwrap().insert("p-unsupported".into());
+        for argv in [r#"["types"]"#, r#"["whoami"]"#, r#"["--version"]"#] {
+            let resp = round_trip(db.clone(), Arc::new(FixedApprover(true)), &wrangler_req("p-unsupported", argv, "")).await;
+            assert_eq!(resp.decision, "deny", "{argv}");
+            assert!(resp.reason.unwrap().starts_with(token::CLOUDFLARE_WRANGLER_UNSUPPORTED));
+            assert!(resp.wrangler_node.is_none());
+        }
+        assert_eq!(fake.auth_calls(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn wrangler_env_file_error_is_denied() {
+        let db = mem_db().await;
+        let (dir, fake) = link_cloudflare(&db, "p1", true, true).await;
+        let resp = round_trip(db, Arc::new(FixedApprover(true)), &wrangler_req("p1", r#"["types"]"#, r#","cf_env_file_error":true"#)).await;
+        assert_eq!(resp.decision, "deny");
+        assert!(resp.reason.unwrap().starts_with(token::CLOUDFLARE_ENV_FILE_UNREADABLE));
+        assert_eq!(fake.auth_calls(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A wrangler config naming another Cloudflare account turns an Allow into
+    /// an Ask carrying a warning; the linked account's own id stays Allow.
+    #[tokio::test]
+    async fn wrangler_config_account_guard() {
+        let db = mem_db().await;
+        let (dir, _fake) = link_cloudflare(&db, "p1", true, true).await;
+        let approver = Arc::new(RecordingApprover::default());
+        let resp = round_trip(db.clone(), approver.clone(), &wrangler_req("p1", r#"["whoami"]"#, r#","cf_config_account_id":"cf-other""#)).await;
+        assert_eq!(resp.decision, "allow");
+        let reasons = approver.0.lock().unwrap().clone();
+        assert_eq!(reasons.len(), 1);
+        assert!(reasons[0].contains("cf-other") && reasons[0].contains("warning"), "{reasons:?}");
+        let resp = round_trip(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["whoami"]"#, r#","cf_config_account_id":"CF-1""#)).await;
+        assert_eq!(resp.decision, "allow");
+        // A rejected guard Ask hands out nothing.
+        let resp = round_trip(db, Arc::new(FixedApprover(false)), &wrangler_req("p1", r#"["whoami"]"#, r#","cf_config_account_id":"cf-other""#)).await;
+        assert_eq!(resp.decision, "deny");
+        assert!(resp.cloudflare_api_token.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Invariant 7: a failed resolve is denied with a code only — no token, no
+    /// wrangler output — and an unknown selector is refused before asking.
+    #[tokio::test]
+    async fn wrangler_resolve_errors_carry_codes_only() {
+        let db = mem_db().await;
+        let (dir, fake) = link_cloudflare(&db, "p1", true, true).await;
+        // Expired + refresh rejected.
+        write_state(&dir, "CF-OLD-TOKEN", chrono::Utc::now() - chrono::Duration::minutes(1), Some("CF-REFRESH"));
+        let resp = round_trip(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["whoami"]"#, "")).await;
+        assert_eq!(resp.decision, "deny");
+        let reason = resp.reason.unwrap();
+        assert!(reason.starts_with("cloudflare_token_refresh_failed"), "{reason}");
+        assert!(!reason.contains("CF-OLD-TOKEN") && !reason.contains("CF-REFRESH") && !reason.contains("Not logged in"));
+        assert!(resp.cloudflare_api_token.is_none());
+        assert_eq!(fake.auth_calls(), 1);
+        // Unknown selector.
+        let approver = Arc::new(RecordingApprover::default());
+        let resp = round_trip(db, approver.clone(), &wrangler_req("p1", r#"["deploy"]"#, r#","cloudflare_account":"nobody""#)).await;
+        assert_eq!(resp.decision, "deny");
+        let reason = resp.reason.unwrap();
+        assert!(reason.starts_with(token::UNKNOWN_CLOUD_ACCOUNT), "{reason}");
+        assert!(reason.contains("\"CF\" (Main)") && !reason.contains("me@example.com"), "{reason}");
+        assert!(approver.0.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

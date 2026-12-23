@@ -96,7 +96,9 @@ impl ModalApprover {
 #[async_trait]
 impl Approver for ModalApprover {
     async fn approve(&self, req: &BrokerRequest, reason: &str) -> bool {
-        let cmd_display = format!("{} {}", req.tool, req.argv.join(" "));
+        // Shown in the modal and forwarded to Remote: never the raw secrets.
+        let argv = super::policy::redacted_argv(&req.tool, &req.argv);
+        let cmd_display = format!("{} {}", req.tool, argv.join(" "));
         let cmd_display = cmd_display.trim();
         self.prompt(
             req,

@@ -1,0 +1,25 @@
+{
+  "strip_prefixes": ["CLOUDFLARE_", "CF_", "WRANGLER_", "MINIFLARE_", "SENTRY_"],
+  "strip_exact": [
+    "TUNNEL_TOKEN", "DOTENV_KEY", "CLOUDFLARED_PATH", "DOCKER_HOST",
+    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
+    "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_DEBUG", "DEBUG"
+  ],
+  "pin": {
+    "CLOUDFLARE_API_BASE_URL": "https://api.cloudflare.com/client/v4",
+    "WRANGLER_API_ENVIRONMENT": "production",
+    "CLOUDFLARE_AUTH_USE_KEYRING": "false",
+    "CLOUDFLARE_INCLUDE_PROCESS_ENV": "false",
+    "WRANGLER_WRITE_LOGS": "false",
+    "WRANGLER_LOG_SANITIZE": "true",
+    "WRANGLER_SEND_METRICS": "false",
+    "WRANGLER_SEND_ERROR_REPORTS": "false",
+    "WRANGLER_NO_SKILLS_UPDATE_PROMPTS": "true",
+    "WRANGLER_AUTH_DOMAIN": "dash.cloudflare.com",
+    "WRANGLER_TOKEN_URL": "https://dash.cloudflare.com/oauth2/token",
+    "WRANGLER_AUTH_URL": "https://dash.cloudflare.com/oauth2/auth",
+    "WRANGLER_REVOKE_URL": "https://dash.cloudflare.com/oauth2/revoke",
+    "CLOUDFLARE_COMPLIANCE_REGION": "public"
+  },
+  "sentinel_token": "devdy-blocked:use-the-wrangler-command"
+}

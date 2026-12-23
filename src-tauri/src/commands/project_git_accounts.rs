@@ -1,4 +1,4 @@
-//! Per-project enabled GitHub / GitLab / AWS / Azure accounts (toggled on/off
+//! Per-project enabled GitHub / GitLab / AWS / Azure / Cloudflare accounts (toggled on/off
 //! like servers).
 //!
 //! `project_{github,gitlab,aws,azure}_accounts` hold the enabled set;
@@ -42,6 +42,12 @@ pub const AZURE: Provider = Provider {
     default_column: "azure_account_id",
 };
 
+pub const CLOUDFLARE: Provider = Provider {
+    link_table: "project_cloudflare_accounts",
+    account_table: "cloudflare_accounts",
+    default_column: "cloudflare_account_id",
+};
+
 fn provider(name: &str) -> Result<Provider, String> {
     match name {
         "github" => Ok(GITHUB),
@@ -54,6 +60,7 @@ fn cloud_provider(name: &str) -> Result<Provider, String> {
     match name {
         "aws" => Ok(AWS),
         "azure" => Ok(AZURE),
+        "cloudflare" => Ok(CLOUDFLARE),
         other => Err(format!("unknown cloud provider: {other}")),
     }
 }
@@ -183,8 +190,8 @@ pub async fn set_project_git_account_enabled(
     .await
 }
 
-/// Toggle one AWS (`provider = "aws"`) or Azure (`"azure"`) account for a
-/// project.
+/// Toggle one AWS (`provider = "aws"`), Azure (`"azure"`) or Cloudflare
+/// (`"cloudflare"`) account for a project.
 #[tauri::command]
 pub async fn set_project_cloud_account_enabled(
     app: AppHandle,
@@ -295,5 +302,31 @@ mod tests {
         set_default(&db, GITHUB, "p1", Some("c")).await.unwrap();
         assert_eq!(default_of(&db).await.as_deref(), Some("c"));
         assert_eq!(enabled(&db).await, vec!["c"]);
+    }
+
+    #[tokio::test]
+    async fn cloudflare_provider_repairs_defaults() {
+        let db = mem_db().await;
+        for sql in [
+            "ALTER TABLE projects ADD COLUMN cloudflare_account_id TEXT",
+            "CREATE TABLE cloudflare_accounts (id TEXT PRIMARY KEY, label TEXT)",
+            "CREATE TABLE project_cloudflare_accounts (project_id TEXT, account_id TEXT, created_at TEXT, PRIMARY KEY (project_id, account_id))",
+            "INSERT INTO cloudflare_accounts (id, label) VALUES ('x', 'Zed'), ('y', 'Alpha')",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+        assert!(matches!(cloud_provider("cloudflare"), Ok(p) if p.default_column == "cloudflare_account_id"));
+        set_enabled(&db, CLOUDFLARE, "p1", "x", true).await.unwrap();
+        set_enabled(&db, CLOUDFLARE, "p1", "y", true).await.unwrap();
+        let def = || async {
+            sqlx::query("SELECT cloudflare_account_id FROM projects WHERE id = 'p1'")
+                .fetch_one(&db)
+                .await
+                .unwrap()
+                .get::<Option<String>, _>(0)
+        };
+        assert_eq!(def().await.as_deref(), Some("x"));
+        set_enabled(&db, CLOUDFLARE, "p1", "x", false).await.unwrap();
+        assert_eq!(def().await.as_deref(), Some("y"));
     }
 }
