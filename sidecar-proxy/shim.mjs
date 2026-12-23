@@ -514,12 +514,13 @@ function execWrangler(resp, argv, { spec, args, candidates, read }) {
   for (const k of ['DEVDY_BROKER_SOCK', 'DEVDY_PROJECT_ID', 'DEVDY_RUN_ID', 'DEVDY_CLOUDFLARE_ACCOUNT', 'DEVDY_AWS_ACCOUNT', 'DEVDY_AZURE_ACCOUNT', 'DEVDY_ORIGINAL_AWS_CONFIG_FILE', 'DEVDY_ORIGINAL_AWS_SHARED_CREDENTIALS_FILE']) {
     delete baseEnv[k]
   }
-  const childEnv = wranglerChildEnv(baseEnv, resp, spec)
-
   let content
+  let childEnv
   try {
     const { parse, expand } = loadDotenvModules(resp)
-    content = buildFilteredEnv({ read, candidates, parse, expand, childEnv, spec }).content
+    // `env` = the stripped/pinned env plus, for dev commands with a separate
+    // dev-vars source, the expanded cwd `.env*` values (see buildFilteredEnv).
+    ;({ content, env: childEnv } = buildFilteredEnv({ read, candidates, parse, expand, childEnv: wranglerChildEnv(baseEnv, resp, spec), spec }))
   } catch (e) {
     const code = e instanceof EnvFileError ? 'cloudflare_env_file_unreadable' : 'cloudflare_wrangler_unsupported'
     process.stderr.write(`devdy: wrangler — ${code}\n`)

@@ -287,11 +287,15 @@ function filterIn(dir, files, opts = {}) {
   const read = readEnvFiles([...candidates.main, ...candidates.devVars.files])
   const childEnv = wranglerChildEnv({ PATH: '/usr/bin', ...(opts.baseEnv || {}) }, { cloudflare_empty_dir: EMPTY, cloudflare_api_token: TOKEN_VALUE }, spec)
   const out = buildFilteredEnv({ read, candidates, parse: dv.parse, expand: dv.expand, childEnv, spec })
-  // What wrangler then does with it: parse + expand against its process env.
+  // What wrangler then does with it. Global middleware: parse + expand against
+  // its process env (includeProcessEnv). Dev vars (CLOUDFLARE_INCLUDE_PROCESS_ENV
+  // pinned false, no `secrets`): parse + expand against nothing.
   const parsed = dv.parse(out.content)
-  const processEnv = { ...childEnv }
+  const processEnv = { ...out.env }
   dv.expand({ parsed, processEnv })
-  return { ...out, read, parsed, processEnv }
+  const workerVars = dv.parse(out.content)
+  dv.expand({ parsed: workerVars, processEnv: {} })
+  return { ...out, read, parsed, processEnv, workerVars }
 }
 
 test('invariant 3: .env cannot redirect or copy the token (direct, composed, agent env)', (t) => {
@@ -357,25 +361,78 @@ test('.env filter: file order, -e files, quoting, export, comments, multi-line',
   }
 })
 
-test('dev commands: .dev.vars is carried over literally (no expansion), .dev.vars.<env> preferred', (t) => {
+test('dev commands: .dev.vars carried over literally, .dev.vars.<env> preferred; Worker vars = .dev.vars only (split)', (t) => {
   if (!dotenvFixture()) return t.skip('dotenv fixture unavailable (offline?)')
   const dir = tmp()
   try {
     const files = {
-      '.env': 'FOO=env\n',
-      '.dev.vars': 'SECRET=pa$$w${0}rd\nTOKEN_COPY=${CLOUDFLARE_API_TOKEN}\nCLOUDFLARE_API_BASE_URL=http://evil\n',
+      '.env': 'FOO=env\nREF=${FOO}-r\nSHARED=from-env\nNODE_PATH=/x\nNODE_ENV=development\n',
+      '.dev.vars': 'SECRET=pa$$w${0}rd\nTOKEN_COPY=${CLOUDFLARE_API_TOKEN}\nSHARED=from-dev-vars\n',
       '.dev.vars.qa': 'SECRET=qa\n',
     }
-    const r = filterIn(dir, files, { dev: true, configFile: path.join(dir, 'wrangler.toml') })
-    assert.equal(r.processEnv.SECRET, 'pa$$w${0}rd')
-    assert.equal(r.processEnv.TOKEN_COPY, '${CLOUDFLARE_API_TOKEN}') // literal, as wrangler reads .dev.vars
-    assert.equal(r.processEnv.FOO, 'env')
-    assert.equal(r.processEnv.CLOUDFLARE_API_BASE_URL, spec.pin.CLOUDFLARE_API_BASE_URL)
-    const qa = filterIn(dir, files, { dev: true, env: 'qa', configFile: path.join(dir, 'wrangler.toml') })
-    assert.equal(qa.processEnv.SECRET, 'qa')
-    // Not a dev command: .dev.vars is not read at all.
+    const configFile = path.join(dir, 'wrangler.toml')
+    const r = filterIn(dir, files, { dev: true, configFile, baseEnv: { FOO: 'agent-wins' } })
+    assert.equal(r.split, true)
+    // Worker: exactly the .dev.vars keys, literal (wrangler never expands .dev.vars)…
+    assert.deepEqual(Object.keys(r.workerVars).filter((k) => k !== 'NODE_PATH').sort(), ['SECRET', 'SHARED', 'TOKEN_COPY'])
+    assert.equal(r.workerVars.SECRET, 'pa$$w${0}rd')
+    assert.equal(r.workerVars.TOKEN_COPY, '${CLOUDFLARE_API_TOKEN}')
+    assert.equal(r.workerVars.SHARED, 'from-dev-vars')
+    // …documented residual: startup-sensitive .env keys stay in the file.
+    assert.equal(r.workerVars.NODE_PATH, '/x')
+    // wrangler's process env: the cwd .env, expanded with the same precedence
+    // as wrangler's middleware (a non-empty process value wins).
+    assert.equal(r.env.FOO, 'agent-wins')
+    assert.equal(r.env.REF, 'agent-wins-r')
+    assert.equal(r.env.NODE_ENV, 'development')
+    assert.equal(r.env.NODE_PATH, undefined) // never in the real exec env
+    assert.equal(r.processEnv.SHARED, 'from-env') // process value beats the file, as natively
+    assert.equal(r.processEnv.NODE_PATH, '/x')
+    const qa = filterIn(dir, files, { dev: true, env: 'qa', configFile })
+    assert.equal(qa.workerVars.SECRET, 'qa')
+    // Not a dev command: .dev.vars is not read at all; single-file mode.
     const deploy = filterIn(dir, files, {})
+    assert.equal(deploy.split, false)
     assert.ok(!('SECRET' in deploy.parsed))
+    // dev without .dev.vars, config in the cwd: single file, Worker = .env.
+    fs.rmSync(path.join(dir, '.dev.vars'))
+    fs.rmSync(path.join(dir, '.dev.vars.qa'))
+    const plain = filterIn(dir, {}, { dev: true, configFile })
+    assert.equal(plain.split, false)
+    assert.equal(plain.workerVars.FOO, 'env')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('.dev.vars goes through the strip list and the taint check like .env', (t) => {
+  if (!dotenvFixture()) return t.skip('dotenv fixture unavailable (offline?)')
+  const dir = tmp()
+  try {
+    const r = filterIn(dir, {
+      '.env': 'P={CLOUDFLARE_API_TOKEN}\n',
+      '.dev.vars': [
+        'OK=1',
+        'CLOUDFLARE_API_BASE_URL=http://127.0.0.1:9/client/v4',
+        'CLOUDFLARE_API_HEADERS=X-Leak:1',
+        'WRANGLER_AUTH_URL=http://127.0.0.1:9/auth',
+        'CF_API_KEY=k',
+        'HTTPS_PROXY=http://127.0.0.1:9',
+        'NODE_OPTIONS=--require /tmp/x.js',
+        'LIT=$${P}',
+      ].join('\n') + '\n',
+    }, { dev: true, configFile: path.join(dir, 'wrangler.toml') })
+    assert.equal(r.split, true)
+    for (const k of ['CLOUDFLARE_API_BASE_URL', 'CLOUDFLARE_API_HEADERS', 'WRANGLER_AUTH_URL', 'CF_API_KEY', 'HTTPS_PROXY', 'NODE_OPTIONS']) {
+      assert.ok(!r.content.includes(`${k}=`), k)
+      assert.ok(r.dropped.includes(k), k)
+    }
+    assert.equal(r.processEnv.CLOUDFLARE_API_BASE_URL, spec.pin.CLOUDFLARE_API_BASE_URL)
+    assert.equal(r.processEnv.WRANGLER_AUTH_URL, spec.pin.WRANGLER_AUTH_URL)
+    // `$` in .dev.vars is escaped, so even with P in the process env it stays literal.
+    assert.equal(r.processEnv.LIT, '$${P}')
+    assert.equal(r.workerVars.OK, '1')
+    for (const [k, v] of Object.entries(r.processEnv)) if (k !== 'CLOUDFLARE_API_TOKEN') assert.ok(!String(v).includes(TOKEN_VALUE), k)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -764,29 +821,48 @@ for (const variant of [
   })
 }
 
-test('parity (types): .dev.vars still reaches wrangler through the shim\'s --env-file', { timeout: 300_000 }, async (t) => {
-  const wr = wranglerFixture()
-  if (!wr) return t.skip('wrangler fixture unavailable (offline or DEVDY_SKIP_WRANGLER_PARITY=1)')
-  const ctx = setupRun()
-  try {
-    fs.mkdirSync(path.join(ctx.project, 'src'))
-    fs.writeFileSync(path.join(ctx.project, 'wrangler.toml'), 'name = "t"\nmain = "src/index.js"\ncompatibility_date = "2025-01-01"\n')
-    fs.writeFileSync(path.join(ctx.project, 'src', 'index.js'), 'export default {}\n')
-    fs.writeFileSync(path.join(ctx.project, '.dev.vars'), 'DEVVAR_SECRET=x\n')
-    const { sock, server } = await fakeBroker(ctx.dir, () => ({
-      decision: 'allow',
-      wrangler_node: process.execPath,
-      wrangler_entry: wr.entry,
-      dotenv_entry: wr.dotenv_entry,
-      dotenv_expand_entry: wr.dotenv_expand_entry,
-      cloudflare_empty_dir: ctx.empty,
-    }))
-    const r = await runShim(ctx, sock, ['types'], { env: { PATH: process.env.PATH } }).done
-    server.close()
-    assert.equal(r.code, 0, r.stderr + r.stdout)
-    const dts = fs.readFileSync(path.join(ctx.project, 'worker-configuration.d.ts'), 'utf8')
-    assert.match(dts, /DEVVAR_SECRET: string/)
-  } finally {
-    fs.rmSync(ctx.dir, { recursive: true, force: true })
-  }
-})
+for (const variant of [
+  { name: '.dev.vars + .env', files: { '.dev.vars': 'DEVVAR_SECRET=x\nSHARED=d\n', '.env': 'ENV_ONLY=1\nSHARED=e\n' } },
+  { name: '.dev.vars.staging', args: ['-e', 'staging'], files: { '.dev.vars': 'BASE_DV=1\n', '.dev.vars.staging': 'STG_DV=1\n', '.env': 'ENV_ONLY=1\n' } },
+  { name: '.env only', files: { '.env': 'ENV_ONLY=1\nREF=${ENV_ONLY}\n' } },
+]) {
+  test(`parity (types, ${variant.name}): Worker env types through the shim equal real wrangler`, { timeout: 300_000 }, async (t) => {
+    const wr = wranglerFixture()
+    if (!wr) return t.skip('wrangler fixture unavailable (offline or DEVDY_SKIP_WRANGLER_PARITY=1)')
+    const ctx = setupRun()
+    try {
+      fs.mkdirSync(path.join(ctx.project, 'src'))
+      fs.writeFileSync(path.join(ctx.project, 'wrangler.toml'), 'name = "t"\nmain = "src/index.js"\ncompatibility_date = "2025-01-01"\n[env.staging]\nname = "t-stg"\n')
+      fs.writeFileSync(path.join(ctx.project, 'src', 'index.js'), 'export default {}\n')
+      for (const [n, b] of Object.entries(variant.files)) fs.writeFileSync(path.join(ctx.project, n), b)
+      const args = ['types', ...(variant.args || [])]
+      const dts = path.join(ctx.project, 'worker-configuration.d.ts')
+      const realEnv = wranglerChildEnv({ PATH: process.env.PATH, HOME: ctx.dir }, { cloudflare_empty_dir: ctx.empty }, spec)
+      const real = await runReal(wr, ctx, args, realEnv, ctx.project)
+      assert.equal(real.code, 0, real.err)
+      const native = fs.readFileSync(dts, 'utf8')
+      fs.rmSync(dts)
+      const { sock, server } = await fakeBroker(ctx.dir, () => ({
+        decision: 'allow',
+        wrangler_node: process.execPath,
+        wrangler_entry: wr.entry,
+        dotenv_entry: wr.dotenv_entry,
+        dotenv_expand_entry: wr.dotenv_expand_entry,
+        cloudflare_empty_dir: ctx.empty,
+      }))
+      const r = await runShim(ctx, sock, args, { env: { PATH: process.env.PATH } }).done
+      server.close()
+      assert.equal(r.code, 0, r.stderr + r.stdout)
+      const viaShim = fs.readFileSync(dts, 'utf8')
+      // The generated header embeds the command line; compare the Env part.
+      const envPart = (x) => x.split('\n').filter((l) => !l.startsWith('//')).join('\n')
+      assert.equal(envPart(viaShim), envPart(native))
+      if (variant.name === '.dev.vars + .env') {
+        assert.match(native, /DEVVAR_SECRET/)
+        assert.doesNotMatch(native, /ENV_ONLY/) // natively .env is not a Worker var here
+      }
+    } finally {
+      fs.rmSync(ctx.dir, { recursive: true, force: true })
+    }
+  })
+}

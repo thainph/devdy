@@ -500,8 +500,34 @@ export function serializeEntry(key, value) {
 
 export class EnvFileError extends Error {}
 
+// Startup-time env of the wrangler node process itself (loader, dynamic
+// linker, libuv, OpenSSL). Native wrangler only sees `.env` values at runtime,
+// so these never move from the env file into the real exec env.
+const STARTUP_SENSITIVE = /^(?:NODE_(?!ENV$)|DYLD_|LD_|UV_|OPENSSL_|SSL_CERT_)/
+
 /**
- * Build the filtered env file content.
+ * Build the filtered env file (and, for dev commands with a separate dev-vars
+ * source, the env additions) for the real wrangler.
+ *
+ * Two modes, matching what wrangler would read without the shim:
+ *   - single file (default): the cwd `.env*` set, filtered → `--env-file`.
+ *     wrangler's process env and (dev) Worker vars come from it exactly as from
+ *     the original files.
+ *   - split (`dev` / `pages dev` / `types` whose dev vars come from
+ *     `.dev.vars[.<env>]`, or from `.env*` in a config dir other than the cwd):
+ *     natively wrangler's process env gets the cwd `.env*` while the Worker gets
+ *     only the dev-vars source. One `--env-file` feeds both, so the cwd `.env*`
+ *     values are expanded here (same dotenv-expand, same precedence: a non-empty
+ *     process value wins) and put into the child's real env, and the file holds
+ *     only the dev-vars source → the Worker sees exactly its native vars.
+ *     Residual deviations: wrangler's own process env additionally holds the
+ *     (filtered) dev-vars keys; cwd `.env` keys matching STARTUP_SENSITIVE stay in
+ *     the file (so they also become Worker vars); with `secrets.required` in the
+ *     config wrangler fills missing required keys from process env, which now
+ *     includes the cwd `.env` values.
+ *
+ * Every source — `.env*` and `.dev.vars*` alike — goes through the strip list
+ * and the expansion taint check.
  * @param {object} o
  * @param {{texts: Map<string,string>}} o.read  files read up front
  * @param {{main: string[], devVars: {files: string[], literal: boolean}}} o.candidates
@@ -509,67 +535,104 @@ export class EnvFileError extends Error {}
  * @param {(opts: {parsed: Record<string,string>, processEnv: Record<string,string>}) => unknown} o.expand  dotenv-expand expand
  * @param {Record<string,string|undefined>} o.childEnv  the env wrangler will run with
  * @param {object} o.spec   cloudflare-env.json
- * @returns {{content: string, dropped: string[]}}  dropped = key names only (never values)
+ * @returns {{content: string, env: Record<string,string|undefined>, split: boolean, dropped: string[]}}
+ *   env = childEnv plus the split-mode additions; dropped = key names only (never values)
  */
 export function buildFilteredEnv({ read, candidates, parse, expand, childEnv, spec }) {
-  /** @type {[string, string][]} */
-  const entries = []
   const dropped = new Set()
-  const add = (file, literal) => {
-    const text = read.texts.get(file)
-    if (text === undefined) return
-    let parsed
-    try {
-      parsed = parse(text)
-    } catch {
-      throw new EnvFileError('unparsable env file')
-    }
-    for (const [k, v0] of Object.entries(parsed)) {
-      const v = String(v0)
-      if (isCloudflareStripped(k, spec) || (!literal && referencesStripped(v, spec))) {
-        dropped.add(k)
-        continue
+  /** @returns {[string, string][]} */
+  const collect = (files, literal) => {
+    const entries = []
+    for (const file of files) {
+      const text = read.texts.get(file)
+      if (text === undefined) continue
+      let parsed
+      try {
+        parsed = parse(text)
+      } catch {
+        throw new EnvFileError('unparsable env file')
       }
-      // `.dev.vars` is never expanded by wrangler: escape every `$`
-      // (dotenv-expand turns `\$` back into `$`).
-      entries.push([k, literal ? v.replace(/\$/g, '\\$') : v])
+      for (const [k, v0] of Object.entries(parsed)) {
+        const v = String(v0)
+        if (isCloudflareStripped(k, spec) || (!literal && referencesStripped(v, spec))) {
+          dropped.add(k)
+          continue
+        }
+        // `.dev.vars` is never expanded by wrangler: escape every `$`
+        // (dotenv-expand turns `\$` back into `$`).
+        entries.push([k, literal ? escapeDollars(v) : v])
+      }
+    }
+    return entries
+  }
+
+  const split = candidates.devVars.files.length > 0
+  if (!split) {
+    const entries = taintFree(collect(candidates.main, false), childEnv, { parse, expand, spec, dropped })
+    return { content: render(entries), env: { ...childEnv }, split, dropped: [...dropped] }
+  }
+
+  // Split: cwd `.env*` → real env (expanded like wrangler's global middleware).
+  const mainEntries = taintFree(collect(candidates.main, false), childEnv, { parse, expand, spec, dropped })
+  const parsed = parse(render(mainEntries))
+  const processEnv = { ...childEnv }
+  expand({ parsed, processEnv })
+  const env = { ...childEnv }
+  const fileEntries = []
+  for (const k of Object.keys(parsed)) {
+    const v = String(processEnv[k] ?? '')
+    if (STARTUP_SENSITIVE.test(k)) fileEntries.push([k, escapeDollars(v)])
+    else env[k] = v
+  }
+  // Defence in depth: nothing tainted may have reached the real env.
+  const token = childEnv.CLOUDFLARE_API_TOKEN
+  if (token && token !== spec.sentinel_token) {
+    for (const [k, v] of Object.entries(env)) {
+      if (k !== 'CLOUDFLARE_API_TOKEN' && String(v).includes(token)) throw new EnvFileError('token copied into env')
     }
   }
-  for (const f of candidates.main) add(f, false)
-  for (const f of candidates.devVars.files) add(f, candidates.devVars.literal)
+  fileEntries.push(...collect(candidates.devVars.files, candidates.devVars.literal))
+  const entries = taintFree(fileEntries, env, { parse, expand, spec, dropped })
+  return { content: render(entries), env, split, dropped: [...dropped] }
+}
 
-  // Expansion can assemble a reference from pieces (`P={CLOUDFLARE_API_TOKEN}`,
-  // `B=$${P}`) or pull one from the agent's own env. Replay wrangler's expansion
-  // with a marker in place of every strip-listed variable the child will have,
-  // and drop any key whose expanded value carries a marker; repeat until stable.
-  const markers = new Map()
+function escapeDollars(v) {
+  return v.replace(/\$/g, '\\$')
+}
+
+/**
+ * Expansion can assemble a reference from pieces (`P={CLOUDFLARE_API_TOKEN}`,
+ * `B=$${P}`) or pull one from the agent's own env. Replay wrangler's expansion
+ * with a marker in place of every strip-listed variable the child will have,
+ * and drop any key whose expanded value carries a marker; repeat until stable.
+ * Also checks that the rendered file parses back to exactly `entries`.
+ */
+function taintFree(entries, env, { parse, expand, spec, dropped }) {
+  const markers = []
   const markedEnv = {}
-  for (const [k, v] of Object.entries(childEnv)) {
+  for (const [k, v] of Object.entries(env)) {
     if (v === undefined) continue
     if (isCloudflareStripped(k, spec)) {
-      const mk = `\u0001devdy-marker-${markers.size}\u0001`
-      markers.set(mk, k)
+      const mk = `\u0001devdy-marker-${markers.length}\u0001`
+      markers.push(mk)
       markedEnv[k] = mk
     } else {
       markedEnv[k] = v
     }
   }
   let content = render(entries)
-  // Self-check: the rendered file must parse back to exactly the kept entries.
   const want = {}
   for (const [k, v] of entries) want[k] = v
-  const back = parse(content)
-  if (JSON.stringify(Object.entries(back)) !== JSON.stringify(Object.entries(want))) {
+  if (JSON.stringify(Object.entries(parse(content))) !== JSON.stringify(Object.entries(want))) {
     throw new EnvFileError('env file round-trip mismatch')
   }
   for (let round = 0; round < 64; round++) {
     const parsed = parse(content)
-    const processEnv = { ...markedEnv }
-    expand({ parsed, processEnv })
-    const tainted = Object.keys(parsed).filter((k) => [...markers.keys()].some((mk) => String(parsed[k]).includes(mk)))
-    if (tainted.length === 0) return { content, dropped: [...dropped] }
+    expand({ parsed, processEnv: { ...markedEnv } })
+    const tainted = Object.keys(parsed).filter((k) => markers.some((mk) => String(parsed[k]).includes(mk)))
+    if (tainted.length === 0) return entries
     for (const k of tainted) dropped.add(k)
-    for (let j = entries.length - 1; j >= 0; j--) if (tainted.includes(entries[j][0])) entries.splice(j, 1)
+    entries = entries.filter(([k]) => !tainted.includes(k))
     content = render(entries)
   }
   throw new EnvFileError('env file expansion did not settle')
