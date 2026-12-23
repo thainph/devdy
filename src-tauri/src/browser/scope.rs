@@ -105,6 +105,11 @@ pub struct Scope {
     frames: HashMap<String, String>,
     /// Downloads started in this run's frames (guid).
     downloads: HashSet<String>,
+    /// Windows of this run's targets (from `Browser.getWindowForTarget`),
+    /// the only ones whose bounds it may read or set.
+    windows: HashSet<u64>,
+    /// `Browser.getWindowForTarget` requests in flight (session, id).
+    window_requests: HashSet<(String, u64)>,
     initial: Option<(u64, Instant)>,
     initialized: bool,
     buffer: Vec<Value>,
@@ -168,6 +173,8 @@ impl Scope {
             client_attaches: HashMap::new(),
             frames: HashMap::new(),
             downloads: HashSet::new(),
+            windows: HashSet::new(),
+            window_requests: HashSet::new(),
             initial: None,
             initialized: false,
             buffer: Vec::new(),
@@ -278,6 +285,7 @@ impl Scope {
             | "Browser.resetPermissions"
             | "Storage.setCookies"
             | "Storage.getCookies" => true,
+            "Browser.cancelDownload" => self.downloads.contains(string(params, "guid")),
             "Target.disposeBrowserContext" => {
                 self.contexts.contains(string(params, "browserContextId"))
             }
@@ -301,10 +309,12 @@ impl Scope {
             m if m.starts_with("Target.") => false,
             // What playwright sends on page sessions: window bounds (viewport /
             // resize) and the same shared-identity helpers as at browser level.
+            "Browser.getWindowBounds" | "Browser.setWindowBounds" => params["windowId"]
+                .as_u64()
+                .is_some_and(|w| self.windows.contains(&w)),
+            "Browser.cancelDownload" => self.downloads.contains(string(params, "guid")),
             "Browser.getVersion"
             | "Browser.getWindowForTarget"
-            | "Browser.getWindowBounds"
-            | "Browser.setWindowBounds"
             | "Browser.setDownloadBehavior"
             | "Browser.grantPermissions"
             | "Browser.resetPermissions" => true,
@@ -373,6 +383,10 @@ impl Scope {
                 own.touch(&self.sessions[root].target, now);
             }
         }
+        if let (Some(session), "Browser.getWindowForTarget") = (session, method.as_str()) {
+            // Its target is this run's (visible session, owned targetId).
+            self.window_requests.insert((session.to_owned(), id));
+        }
         let steal_focus = self.cfg.steal_focus();
         if method == "Page.bringToFront" && !steal_focus {
             return vec![Action::ToClient(reply(&frame, json!({})))];
@@ -420,6 +434,7 @@ impl Scope {
         }
         self.sessions.remove(session);
         self.frames.retain(|_, owner| owner != session);
+        self.window_requests.retain(|(owner, _)| owner != session);
     }
 
     fn take_client_attach(&mut self, target: &str) -> bool {
@@ -652,6 +667,13 @@ impl Scope {
         }
         if let Some(session) = frame["sessionId"].as_str().map(str::to_owned) {
             self.track_frames(&session, &method, &frame["params"]);
+            if let Some(id) = frame["id"].as_u64() {
+                if self.window_requests.remove(&(session.clone(), id)) {
+                    if let Some(window) = frame["result"]["windowId"].as_u64() {
+                        self.windows.insert(window);
+                    }
+                }
+            }
             return vec![Action::ToClient(frame)];
         }
         if let Some(id) = frame["id"].as_u64() {
@@ -1430,7 +1452,6 @@ mod tests {
             ("Target.activateTarget", json!({"targetId":"t"})),
             ("Runtime.runIfWaitingForDebugger", json!({})),
             ("Browser.getWindowForTarget", json!({})),
-            ("Browser.setWindowBounds", json!({"windowId":1,"bounds":{}})),
             ("Network.setCacheDisabled", json!({"cacheDisabled":true})),
             ("Storage.getCookies", json!({})),
             ("Page.navigate", json!({"url":"about:blank"})),
@@ -1577,6 +1598,58 @@ mod tests {
         let detached = json!({"sessionId":"s","method":"Page.frameDetached","params":{"frameId":"sub"}});
         s.on_upstream(detached, &mut own, now);
         assert!(s.on_upstream(begin("sub", "g4"), &mut own, now).is_empty());
+    }
+
+    #[test]
+    fn window_bounds_only_for_windows_of_this_runs_targets() {
+        let (mut s, mut own, now) = (scope("a"), Registry::default(), Instant::now());
+        owned_session(&mut s, &mut own, now, "t", "s");
+        own.claim("foreign", "b");
+        let bounds = |id: u64, window: u64| {
+            on_session(id, "s", "Browser.setWindowBounds", json!({"windowId":window,"bounds":{"width":800}}))
+        };
+        for f in [bounds(1, 5), on_session(2, "s", "Browser.getWindowBounds", json!({"windowId":5}))] {
+            assert_eq!(s.on_client(f.clone(), &mut own, now), vec![error(&f, DENIED)]);
+        }
+        let foreign = on_session(3, "s", "Browser.getWindowForTarget", json!({"targetId":"foreign"}));
+        assert_eq!(s.on_client(foreign.clone(), &mut own, now), vec![error(&foreign, DENIED)]);
+        let get = on_session(4, "s", "Browser.getWindowForTarget", json!({}));
+        assert_eq!(s.on_client(get.clone(), &mut own, now), vec![Action::ToUpstream(get)]);
+        let reply = json!({"id":4,"sessionId":"s","result":{"windowId":5,"bounds":{}}});
+        assert_eq!(s.on_upstream(reply.clone(), &mut own, now), vec![Action::ToClient(reply)]);
+        let f = bounds(5, 5);
+        assert_eq!(s.on_client(f.clone(), &mut own, now), vec![Action::ToUpstream(f)]);
+        let f = bounds(6, 6);
+        assert_eq!(s.on_client(f.clone(), &mut own, now), vec![error(&f, DENIED)]);
+        // A same-id reply to some other request doesn't grant a window.
+        s.on_client(on_session(7, "s", "Runtime.evaluate", json!({})), &mut own, now);
+        s.on_upstream(json!({"id":7,"sessionId":"s","result":{"windowId":9}}), &mut own, now);
+        assert!(!s.windows.contains(&9));
+    }
+
+    #[test]
+    fn cancel_download_only_for_this_runs_downloads() {
+        let (mut s, mut own, now) = (scope("a"), Registry::default(), Instant::now());
+        owned_session(&mut s, &mut own, now, "t", "s");
+        s.on_upstream(
+            json!({"method":"Browser.downloadWillBegin","params":{"frameId":"t","guid":"mine"}}),
+            &mut own,
+            now,
+        );
+        s.on_upstream(
+            json!({"method":"Browser.downloadWillBegin","params":{"frameId":"foreign","guid":"theirs"}}),
+            &mut own,
+            now,
+        );
+        let cancel = |id: u64, guid: &str| json!({"id":id,"method":"Browser.cancelDownload","params":{"guid":guid}});
+        let f = cancel(1, "mine");
+        assert_eq!(s.on_client(f.clone(), &mut own, now), vec![Action::ToUpstream(f)]);
+        for (id, guid) in [(2, "theirs"), (3, "unknown")] {
+            let f = cancel(id, guid);
+            assert_eq!(s.on_client(f.clone(), &mut own, now), vec![error(&f, DENIED)]);
+        }
+        let f = on_session(4, "s", "Browser.cancelDownload", json!({"guid":"theirs"}));
+        assert_eq!(s.on_client(f.clone(), &mut own, now), vec![error(&f, DENIED)]);
     }
 
     #[test]
