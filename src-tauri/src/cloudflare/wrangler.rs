@@ -451,6 +451,19 @@ pub(crate) mod test_support {
     use super::*;
 
     /// Lay out a fake managed install (pinned versions) in `dir`.
+    /// Write `contents` to `path` atomically (temp file + rename), so a reader
+    /// running in parallel — another test, another test process sharing the
+    /// temp dir — sees the old file or the new one, never an empty one.
+    fn write_atomic(path: &Path, contents: &str) {
+        let tmp = path.with_file_name(format!(
+            ".{}.{}.tmp",
+            path.file_name().unwrap().to_string_lossy(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&tmp, contents).unwrap();
+        std::fs::rename(&tmp, path).unwrap();
+    }
+
     pub fn fake_install(dir: &Path, wrangler_version: &str) {
         let nm = dir.join("node_modules");
         for (pkg, version, main) in [
@@ -460,26 +473,28 @@ pub(crate) mod test_support {
         ] {
             let p = nm.join(pkg);
             std::fs::create_dir_all(p.join("lib")).unwrap();
-            std::fs::write(
-                p.join("package.json"),
-                format!(r#"{{"name":"{pkg}","version":"{version}","main":"{main}"}}"#),
-            )
-            .unwrap();
+            write_atomic(
+                &p.join("package.json"),
+                &format!(r#"{{"name":"{pkg}","version":"{version}","main":"{main}"}}"#),
+            );
             if pkg != "wrangler" {
-                std::fs::write(p.join(main), "module.exports = {}").unwrap();
+                write_atomic(&p.join(main), "module.exports = {}");
             }
         }
         std::fs::create_dir_all(nm.join("wrangler").join("bin")).unwrap();
-        std::fs::write(nm.join("wrangler").join("bin").join("wrangler.js"), "").unwrap();
+        write_atomic(&nm.join("wrangler").join("bin").join("wrangler.js"), "");
     }
 
     /// The process-wide test install: `<tmp>/devdy-cf-test-app/tools/wrangler`
-    /// at the pinned version, registered once.
+    /// at the pinned version, laid out and registered once per process (tests
+    /// calling this in parallel must not rewrite files others are reading).
     pub fn registered_fake_install() -> PathBuf {
-        let app = std::env::temp_dir().join("devdy-cf-test-app");
-        let dir = tools_dir(&app);
-        fake_install(&dir, WRANGLER_PIN);
-        init_tools_dir(&app);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let app = std::env::temp_dir().join("devdy-cf-test-app");
+            fake_install(&tools_dir(&app), WRANGLER_PIN);
+            init_tools_dir(&app);
+        });
         registered_tools_dir().unwrap().to_path_buf()
     }
 }
