@@ -10,11 +10,13 @@ import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { db, tx, normIds, nowRfc3339, findProject } from './store.mjs';
 
-// Credential stores under HOME (src-tauri/src/remote/guard.rs SECRET_HOME_DIRS):
-// a registered project becomes a root the remote desktop may browse.
+// Credential stores under HOME: a registered project becomes a root the remote
+// desktop may browse. `Library/Application Support` holds app data dirs — Devdy's
+// own included (per-account wrangler / Azure / Codex config dirs).
 const SECRET_HOME_DIRS = [
   '.devdy', '.ssh', '.aws', '.azure', '.codex', '.gnupg', '.kube', '.docker',
   '.password-store', '.config/gh', '.config/glab-cli', '.config/gcloud', 'Library/Keychains',
+  '.wrangler', '.config/.wrangler', 'Library/Preferences/.wrangler', 'Library/Application Support',
 ];
 
 const inside = (child, parent) => {

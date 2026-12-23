@@ -1,6 +1,8 @@
 pub mod sync_freeze;
 mod aws_sandbox;
 mod azure_sandbox;
+mod cloudflare;
+mod cloudflare_sandbox;
 mod blocking;
 mod commands;
 mod conductor;
@@ -33,6 +35,11 @@ use commands::aws_accounts::{
     set_project_aws_account, update_aws_account, validate_aws_account,
 };
 use commands::aws_sso::{aws_sso_login_profile, list_aws_profiles};
+use commands::cloudflare_accounts::{
+    cloudflare_login, cloudflare_logout, create_cloudflare_account, delete_cloudflare_account,
+    install_managed_wrangler, list_cloudflare_accounts, managed_wrangler_status,
+    set_project_cloudflare_account, update_cloudflare_account, validate_cloudflare_account,
+};
 use commands::azure_accounts::{
     azure_login, create_azure_account, delete_azure_account, list_azure_accounts,
     list_azure_subscriptions, set_project_azure_account, update_azure_account,
@@ -334,6 +341,10 @@ pub fn run() {
             // Azure: record the account-dir root for the broker and reset the
             // shared empty AZURE_CONFIG_DIR every run's sidecar points at.
             azure_sandbox::sync_all(&app_data_dir);
+            // Cloudflare: record the account-dir root and the managed wrangler
+            // dir for the broker, and reset the shared empty wrangler config dir
+            // the shim's wrangler child gets.
+            cloudflare::sync_all(&app_data_dir);
 
             // App-wide singleton credential broker (GĐ7). One Unix socket serves
             // every run for the whole app lifetime, so runs never race a per-run
@@ -711,6 +722,16 @@ pub fn run() {
             azure_login,
             list_azure_subscriptions,
             set_project_azure_account,
+            list_cloudflare_accounts,
+            create_cloudflare_account,
+            update_cloudflare_account,
+            delete_cloudflare_account,
+            cloudflare_login,
+            cloudflare_logout,
+            validate_cloudflare_account,
+            set_project_cloudflare_account,
+            managed_wrangler_status,
+            install_managed_wrangler,
             get_applied_skills,
             apply_skill,
             apply_skill_to_all_projects,

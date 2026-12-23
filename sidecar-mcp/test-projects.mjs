@@ -114,6 +114,24 @@ const bare = db.prepare('SELECT id, name FROM projects WHERE path = ?').get(plai
 check(bare?.name === 'plain' && reposOf(bare.id).length === 0 && out.bare.includes('No repos linked'), 'projects_create: default name, detect_repos=false');
 check(out.missing.includes('does not exist') && out.relative.includes('must be absolute'), 'projects_create: bad paths rejected');
 
+// Credential stores under HOME (wrangler config dirs, app data dirs holding
+// Devdy's per-account Cloudflare dirs) cannot be registered as projects.
+const fakeHome = join(tmp, 'home');
+const secretDirs = {
+  cfAccount: join(fakeHome, 'Library', 'Application Support', 'vn.papay.devdy', 'cloudflare-accounts', 'acc-1'),
+  legacy: join(fakeHome, '.wrangler'),
+  dotconfig: join(fakeHome, '.config', '.wrangler'),
+  libpref: join(fakeHome, 'Library', 'Preferences', '.wrangler'),
+};
+for (const d of Object.values(secretDirs)) mkdirSync(d, { recursive: true });
+out = await drive(
+  Object.entries(secretDirs).map(([label, path]) => [label, 'projects_create', { path }]),
+  { HOME: fakeHome },
+);
+for (const label of Object.keys(secretDirs)) {
+  check(out[label].includes('not allowed'), `projects_create: refuses credential dir (${label})`);
+}
+
 out = await drive([
   ['current', 'repos_add', { path: lone }],
   ['again', 'repos_add', { path: lone }],
