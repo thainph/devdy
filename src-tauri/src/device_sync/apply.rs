@@ -21,7 +21,7 @@ use crate::commands::settings_backup::{
     ServerSecretEntry, SkillEntry, SlackThreadEntry, TodoEntry, Upsert, VpsEntry,
 };
 use crate::commands::{
-    aws_accounts, azure_accounts, claude_accounts, codex_accounts, github_accounts,
+    aws_accounts, azure_accounts, claude_accounts, cloudflare_accounts, codex_accounts, github_accounts,
     gitlab_accounts, google, mcp, notes, rules, skills, todos, vps_servers,
 };
 use crate::db::Db;
@@ -189,6 +189,7 @@ pub(crate) async fn local_id(db: &Db, kind: &str, key: &str) -> Result<Option<St
         "codexAccounts" => ("codex_accounts", "label"),
         "awsAccounts" => ("aws_accounts", "label"),
         "azureAccounts" => ("azure_accounts", "label"),
+        "cloudflareAccounts" => ("cloudflare_accounts", "label"),
         "projects" => ("projects", "name"),
         "slackThreads" => {
             return Ok(match key.strip_prefix("id:") {
@@ -297,6 +298,11 @@ fn deps_of(kind: &str) -> &'static [Dep] {
             "SELECT p.name FROM project_azure_accounts x JOIN projects p ON p.id = x.project_id WHERE x.account_id = ?", Rows),
         dep("projects", "azure_account_id", "project", "SELECT name FROM projects WHERE azure_account_id = ?", Column),
     ];
+    const CLOUDFLARE: &[Dep] = &[
+        dep("project_cloudflare_accounts", "account_id", "project",
+            "SELECT p.name FROM project_cloudflare_accounts x JOIN projects p ON p.id = x.project_id WHERE x.account_id = ?", Rows),
+        dep("projects", "cloudflare_account_id", "project", "SELECT name FROM projects WHERE cloudflare_account_id = ?", Column),
+    ];
     const CLAUDE: &[Dep] = &[
         dep("projects", "claude_account_id", "project", "SELECT name FROM projects WHERE claude_account_id = ?", Column),
         dep("runs", "claude_account_id", "sessions",
@@ -324,6 +330,7 @@ fn deps_of(kind: &str) -> &'static [Dep] {
         "gitlabAccounts" => GITLAB,
         "awsAccounts" => AWS,
         "azureAccounts" => AZURE,
+        "cloudflareAccounts" => CLOUDFLARE,
         "claudeAccounts" => CLAUDE,
         "codexAccounts" => CODEX,
         "todos" => TODOS,
@@ -582,6 +589,8 @@ pub(crate) enum Cleanup {
     },
     /// Remove the Azure account's config dir if its row is gone.
     AzureDir(String),
+    /// Remove the Cloudflare account's dir (wrangler session, refresh token) if its row is gone.
+    CloudflareDir(String),
     /// A deleted skill's / rule's files (library folder → legacy backups, project artifacts):
     /// moved only once its row is really gone, so a rolled-back item keeps working files.
     SkillFiles(String, skills::SkillFiles),
@@ -654,6 +663,13 @@ pub(crate) async fn run_cleanup(env: &ApplyEnv<'_>, db: &Db, ctx: &mut WriteCtx)
                 if let (true, Some(root)) = (gone, env.app_data.as_deref()) {
                     if let Some(dir) = crate::azure_sandbox::account_dir(root, &id) {
                         crate::azure_sandbox::remove_account_dir(&dir);
+                    }
+                }
+            }
+            Cleanup::CloudflareDir(id) => {
+                if let (true, Some(root)) = (row_gone(db, "cloudflare_accounts", &id).await, env.app_data.as_deref()) {
+                    if let Some(dir) = crate::cloudflare_sandbox::account_dir(root, &id) {
+                        crate::cloudflare_sandbox::remove_account_dir(&dir);
                     }
                 }
             }
@@ -842,6 +858,14 @@ async fn write_item(
             let r = backup::import_azure(app_data, db, &e).await;
             if matches!(r, Ok(Upsert::Created)) {
                 login_needed(db, ctx, "azure_login_needed", "azure_accounts", &e.label).await;
+            }
+            done(r)
+        }
+        "cloudflareAccounts" => {
+            let e: backup::CloudflareEntry = de(entry)?;
+            let r = backup::import_cloudflare(app_data, db, &e).await;
+            if matches!(r, Ok(Upsert::Created)) {
+                login_needed(db, ctx, "cloudflare_login_needed", "cloudflare_accounts", &e.label).await;
             }
             done(r)
         }
@@ -1213,6 +1237,12 @@ async fn delete_item(
         "azureAccounts" => {
             ctx.cleanup.push(Cleanup::AzureDir(id.to_string()));
             azure_accounts::delete_azure_account_rows(db, id).await
+        }
+        // The rows only (they drop the cached token): the account dir, which holds the
+        // wrangler refresh token, goes once the transaction committed.
+        "cloudflareAccounts" => {
+            ctx.cleanup.push(Cleanup::CloudflareDir(id.to_string()));
+            cloudflare_accounts::delete_cloudflare_account_rows(db, id).await
         }
         "secretNotes" if env.secrets => {
             let (id, want) = (id.to_string(), expected.and_then(|e| e.secret.clone()));
@@ -1922,7 +1952,7 @@ async fn base_only(
 }
 
 /// Kinds whose change also touches the Keychain or files (not covered by the SQLite
-/// transaction). Projects / Azure / Claude also write files (project folders, config dirs) but
+/// transaction). Projects / Azure / Cloudflare / Claude also write files (project folders, config dirs) but
 /// those are derived from the SQLite rows and hold no user content of their own.
 const SIDE_KINDS: [&str; 10] = [
     "skills",

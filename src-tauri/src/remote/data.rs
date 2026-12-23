@@ -250,6 +250,7 @@ pub enum ToggleKind {
     GitlabAccount,
     AwsAccount,
     AzureAccount,
+    CloudflareAccount,
 }
 
 impl ToggleKind {
@@ -265,6 +266,7 @@ impl ToggleKind {
             Some("gitlab_account") => Ok(ToggleKind::GitlabAccount),
             Some("aws_account") => Ok(ToggleKind::AwsAccount),
             Some("azure_account") => Ok(ToggleKind::AzureAccount),
+            Some("cloudflare_account") => Ok(ToggleKind::CloudflareAccount),
             _ => Err(RejectReason::Malformed),
         }
     }
@@ -427,6 +429,7 @@ pub async fn project_toggles(db: &Db, project_id: &str) -> Result<StreamPayload,
         gitlab_accounts: account_rows(db, "gitlab_accounts", "project_gitlab_accounts", "gitlab_account_id", project_id).await?,
         aws_accounts: account_rows(db, "aws_accounts", "project_aws_accounts", "aws_account_id", project_id).await?,
         azure_accounts: account_rows(db, "azure_accounts", "project_azure_accounts", "azure_account_id", project_id).await?,
+        cloudflare_accounts: account_rows(db, "cloudflare_accounts", "project_cloudflare_accounts", "cloudflare_account_id", project_id).await?,
     })
 }
 
@@ -853,13 +856,15 @@ async fn toggle_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
         ToggleKind::GithubAccount
         | ToggleKind::GitlabAccount
         | ToggleKind::AwsAccount
-        | ToggleKind::AzureAccount => {
+        | ToggleKind::AzureAccount
+        | ToggleKind::CloudflareAccount => {
             let id = valid_id(cmd.item_id.as_deref())?;
             let (table, provider): (&str, Provider) = match kind {
                 ToggleKind::GithubAccount => ("github_accounts", git_accounts::GITHUB),
                 ToggleKind::GitlabAccount => ("gitlab_accounts", git_accounts::GITLAB),
                 ToggleKind::AwsAccount => ("aws_accounts", git_accounts::AWS),
-                _ => ("azure_accounts", git_accounts::AZURE),
+                ToggleKind::AzureAccount => ("azure_accounts", git_accounts::AZURE),
+                _ => ("cloudflare_accounts", git_accounts::CLOUDFLARE),
             };
             if !exists(db, table, &id).await {
                 return Err(RejectReason::NotFound.into());
@@ -1118,6 +1123,7 @@ mod tests {
         assert_eq!(ToggleKind::parse(Some("gitlab_account")), Ok(ToggleKind::GitlabAccount));
         assert_eq!(ToggleKind::parse(Some("aws_account")), Ok(ToggleKind::AwsAccount));
         assert_eq!(ToggleKind::parse(Some("azure_account")), Ok(ToggleKind::AzureAccount));
+        assert_eq!(ToggleKind::parse(Some("cloudflare_account")), Ok(ToggleKind::CloudflareAccount));
         // The Claude account follows Settings: no per-project switch.
         assert_eq!(ToggleKind::parse(Some("claude_account")), Err(RejectReason::Malformed));
         for bad in [None, Some(""), Some("account"), Some("MCP")] {
@@ -1272,6 +1278,10 @@ mod tests {
             "UPDATE projects SET github_account_id = 'g1' WHERE id = 'p1'",
             "INSERT INTO aws_accounts (id, label, auth_method, profile_name, region, created_at) \
              VALUES ('aw1', 'aws-dev', 'profile', 'profile-SECRET', 'region-SECRET', 'c')",
+            "INSERT INTO cloudflare_accounts (id, label, cf_account_id, cf_account_name, user_email, scopes, created_at) \
+             VALUES ('cf1', 'cf-prod', 'cfid-SECRET', 'Acme', 'me-SECRET@example.com', '[\"account:read\"]', 'c')",
+            "INSERT INTO project_cloudflare_accounts (project_id, account_id, created_at) VALUES ('p1', 'cf1', 'c')",
+            "UPDATE projects SET cloudflare_account_id = 'cf1' WHERE id = 'p1'",
         ] {
             sqlx::query(sql).execute(&db).await.unwrap();
         }
@@ -1292,13 +1302,14 @@ mod tests {
         assert_eq!(v["gitlab_accounts"], json!([]));
         assert_eq!(v["aws_accounts"], json!([{ "id": "aw1", "name": "aws-dev", "enabled": false, "is_default": false }]));
         assert_eq!(v["azure_accounts"], json!([]));
+        assert_eq!(v["cloudflare_accounts"], json!([{ "id": "cf1", "name": "cf-prod", "enabled": true, "is_default": true }]));
 
         let mut seen = std::collections::BTreeSet::new();
         keys(&v, &mut seen);
         let allowed = [
             "kind", "project_id", "mcp_servers", "skills", "rules", "builtin_devdy", "builtin_google",
             "id", "name", "enabled", "global", "servers", "github_accounts", "gitlab_accounts",
-            "aws_accounts", "azure_accounts", "is_default",
+            "aws_accounts", "azure_accounts", "cloudflare_accounts", "is_default",
         ];
         for k in &seen {
             assert!(allowed.contains(&k.as_str()), "unexpected field `{k}` in project_toggles");
