@@ -1136,33 +1136,73 @@ async fn wire_broker_env(
     project_id: &str,
     project_path: &str,
 ) -> Result<(), String> {
-    // Shim dir goes FIRST on PATH (after augment_command_path has run).
     let shim_dir = resolve_shim_dir(app)?;
-    prepend_shim_path(cmd, &shim_dir);
-    cmd.env("DEVDY_BROKER_SOCK", sock_path);
-    cmd.env("DEVDY_PROJECT_ID", project_id);
-    // Fallback working directory for the sidecar: if `process.cwd()` throws
-    // (e.g. EPERM on macOS when the project folder is TCC-protected / on a
-    // network volume / was deleted), the sidecar reports the error and uses
-    // this path instead of crashing at startup.
-    cmd.env("DEVDY_PROJECT_PATH", project_path);
-    // GĐ7: the shim echoes this back so the broker can route `Ask` to this run.
-    cmd.env("DEVDY_RUN_ID", run_id);
+    let sandboxes = CliSandboxes::resolve(app);
+    apply_run_env(cmd, &ProcessEnv { shim_dir: &shim_dir, sock_path, project_id, run_id, sandboxes: &sandboxes }, project_path);
 
-    // GĐ4: route `git` HTTPS auth through the Devdy credential helper (per-run,
-    // never touching global git config) + set the commit identity from the
-    // linked account.
-    wire_git_config(cmd, &shim_dir);
+    // GĐ4: the commit identity from the linked account.
     wire_commit_identity(cmd, db, project_id).await;
 
     // AWS: write a minimal per-run config; the `aws` CLI itself is broker-gated by
     // the PATH shim, which injects broker-minted credentials.
     wire_aws_config(app, db, cmd, project_id).await;
+    Ok(())
+}
 
-    // Azure: never let a bare `az`/SDK in the run see `~/.azure` or an inherited
+/// Resolved inputs for the env of a project-scoped process (a run's sidecar,
+/// a setup command, a git hook), so the wiring itself is a pure function.
+pub(crate) struct ProcessEnv<'a> {
+    pub shim_dir: &'a Path,
+    pub sock_path: &'a Path,
+    pub project_id: &'a str,
+    /// The run id, or a backend command's call id (the broker audits it).
+    pub run_id: &'a str,
+    pub sandboxes: &'a CliSandboxes,
+}
+
+/// Empty config dirs a process gets in place of the user's own CLI logins.
+pub(crate) struct CliSandboxes {
+    pub azure_empty_dir: PathBuf,
+    pub cli_sandbox_root: PathBuf,
+}
+
+impl CliSandboxes {
+    fn resolve(app: &AppHandle) -> Self {
+        let app_data_dir = app.path().app_data_dir().ok();
+        CliSandboxes {
+            // Never leave AZURE_CONFIG_DIR unset (that means `~/.azure`), even
+            // if the app data dir cannot be resolved.
+            azure_empty_dir: match &app_data_dir {
+                Some(d) => crate::azure_sandbox::empty_azure_dir(d),
+                None => std::env::temp_dir().join("devdy-azure-empty"),
+            },
+            cli_sandbox_root: match &app_data_dir {
+                Some(d) => d.join("cli-sandbox"),
+                None => std::env::temp_dir().join("devdy-cli-sandbox"),
+            },
+        }
+    }
+}
+
+/// The shared part of [`apply_run_env`] / [`apply_backend_env`]: shims first on
+/// PATH, broker socket, fail-closed git config, and the Azure / Cloudflare /
+/// gh / glab isolation.
+fn apply_process_env(cmd: &mut Command, e: &ProcessEnv) {
+    // Shim dir goes FIRST on PATH (after augment_command_path has run).
+    prepend_shim_path(cmd, e.shim_dir);
+    cmd.env("DEVDY_BROKER_SOCK", e.sock_path);
+    cmd.env("DEVDY_PROJECT_ID", e.project_id);
+    // GĐ7: the shim echoes this back so the broker can route `Ask` to this run.
+    cmd.env("DEVDY_RUN_ID", e.run_id);
+
+    // GĐ4: route `git` HTTPS auth through the Devdy credential helper (per-run,
+    // never touching global git config).
+    wire_git_config(cmd, e.shim_dir);
+
+    // Azure: never let a bare `az`/SDK see `~/.azure` or an inherited
     // credential env; the `az` / `terraform` shims hand the linked account's
     // config dir to their child per call.
-    wire_azure_config(app, cmd);
+    wire_azure_config(cmd, &e.sandboxes.azure_empty_dir);
 
     // Cloudflare: strip inherited wrangler / Cloudflare env and pin the
     // sentinel token, so a wrangler reached around the shim (`npx wrangler`)
@@ -1171,8 +1211,26 @@ async fn wire_broker_env(
 
     // gh / glab: a real binary reached around the shim (e.g. a login shell that
     // reorders PATH) must not find the user's own login.
-    wire_git_cli_config(app, cmd);
-    Ok(())
+    wire_git_cli_config(cmd, &e.sandboxes.cli_sandbox_root);
+}
+
+/// The sync env of a run's sidecar (the DB-backed commit identity and AWS
+/// config are added by [`wire_broker_env`]).
+fn apply_run_env(cmd: &mut Command, e: &ProcessEnv, project_path: &str) {
+    apply_process_env(cmd, e);
+    // Fallback working directory for the sidecar: if `process.cwd()` throws
+    // (e.g. EPERM on macOS when the project folder is TCC-protected / on a
+    // network volume / was deleted), the sidecar reports the error and uses
+    // this path instead of crashing at startup.
+    cmd.env("DEVDY_PROJECT_PATH", project_path);
+}
+
+/// The sync env of a backend command (setup command, git hook): the same
+/// isolation as a run (the commit identity and AWS config are added by
+/// [`wire_backend_command`]).
+fn apply_backend_env(cmd: &mut Command, e: &ProcessEnv) {
+    augment_command_path(cmd);
+    apply_process_env(cmd, e);
 }
 
 /// The env a run's sidecar gets from [`wire_broker_env`] (plus the PATH and MCP
@@ -1342,20 +1400,16 @@ pub(crate) async fn wire_backend_command(
             project_id: Some(project_id.to_string()),
         },
     );
-    augment_command_path(cmd);
     let shim_dir = resolve_shim_dir(app)?;
-    prepend_shim_path(cmd, &shim_dir);
-    cmd.env("DEVDY_BROKER_SOCK", &sock_path);
-    cmd.env("DEVDY_PROJECT_ID", project_id);
-    cmd.env("DEVDY_RUN_ID", call_id);
-    wire_git_config(cmd, &shim_dir);
+    let sandboxes = CliSandboxes::resolve(app);
+    // Same cloud / CLI isolation as a run: no inherited AWS / Azure /
+    // Cloudflare / gh / glab credentials reach a setup command or a git hook.
+    apply_backend_env(
+        cmd,
+        &ProcessEnv { shim_dir: &shim_dir, sock_path: &sock_path, project_id, run_id: call_id, sandboxes: &sandboxes },
+    );
     wire_commit_identity(cmd, db, project_id).await;
-    // Same cloud / CLI isolation as a run: no inherited AWS / Azure / gh / glab
-    // credentials reach a setup command or a git hook.
     wire_aws_config(app, db, cmd, project_id).await;
-    wire_azure_config(app, cmd);
-    wire_cloudflare_config(cmd);
-    wire_git_cli_config(app, cmd);
     apply_node_env(cmd, &node);
     Ok(BackendCommandGuard { _broker: guard, _node: node })
 }
@@ -1477,7 +1531,7 @@ async fn wire_aws_config(app: &AppHandle, db: &Db, cmd: &mut Command, project_id
 /// Strip inherited Azure / azurerm credential env from the sidecar and point
 /// `AZURE_CONFIG_DIR` at the shared EMPTY sandbox, so nothing in the run
 /// authenticates to Azure except through the broker-gated shims.
-fn wire_azure_config(app: &AppHandle, cmd: &mut Command) {
+fn wire_azure_config(cmd: &mut Command, empty_dir: &Path) {
     for key in crate::commands::azure_accounts::AZURE_CREDENTIAL_ENV {
         cmd.env_remove(key);
     }
@@ -1492,14 +1546,8 @@ fn wire_azure_config(app: &AppHandle, cmd: &mut Command) {
             cmd.env_remove(key);
         }
     }
-    // Never leave AZURE_CONFIG_DIR unset (that means `~/.azure`), even if the
-    // app data dir cannot be resolved.
-    let empty_dir = match app.path().app_data_dir() {
-        Ok(app_data_dir) => crate::azure_sandbox::empty_azure_dir(&app_data_dir),
-        Err(_) => std::env::temp_dir().join("devdy-azure-empty"),
-    };
     // Normally created at startup; recreate if something removed it.
-    let _ = std::fs::create_dir_all(&empty_dir);
+    let _ = std::fs::create_dir_all(empty_dir);
     cmd.env("AZURE_CONFIG_DIR", empty_dir);
 }
 
@@ -1553,14 +1601,10 @@ const GIT_CLI_TOKEN_ENV: &[&str] = &[
 /// without the shim (login shell, absolute path) is signed out instead of
 /// using `~/.config/gh` / `~/.config/glab-cli`. Through the shim the child gets
 /// `GH_TOKEN` / `GITLAB_TOKEN`, which needs no config.
-fn wire_git_cli_config(app: &AppHandle, cmd: &mut Command) {
+fn wire_git_cli_config(cmd: &mut Command, root: &Path) {
     for key in GIT_CLI_TOKEN_ENV {
         cmd.env_remove(key);
     }
-    let root = match app.path().app_data_dir() {
-        Ok(app_data_dir) => app_data_dir.join("cli-sandbox"),
-        Err(_) => std::env::temp_dir().join("devdy-cli-sandbox"),
-    };
     for (var, name) in [("GH_CONFIG_DIR", "gh"), ("GLAB_CONFIG_DIR", "glab")] {
         let dir = root.join(name);
         let _ = std::fs::create_dir_all(&dir);
@@ -6889,6 +6933,75 @@ mod warm_key_tests {
         }
         assert_ne!(reference, warm_key_of(&base(), "ENV=2".into(), "ctx".into()), "broker env");
         assert_ne!(reference, warm_key_of(&base(), "ENV=1".into(), "ctx2".into()), "context files");
+    }
+
+    /// What the child process actually sees: the app's env with the command's
+    /// overrides (set / removed) applied.
+    fn final_child_env(cmd: &Command) -> std::collections::HashMap<String, String> {
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        for (k, v) in cmd.as_std().get_envs() {
+            let k = k.to_string_lossy().into_owned();
+            match v {
+                Some(v) => {
+                    env.insert(k, v.to_string_lossy().into_owned());
+                }
+                None => {
+                    env.remove(&k);
+                }
+            }
+        }
+        env
+    }
+
+    /// A command carrying a real Cloudflare login the way a user's shell might.
+    fn with_real_cloudflare_env() -> Command {
+        let mut cmd = Command::new("x");
+        cmd.env("CLOUDFLARE_API_TOKEN", "REAL-TOKEN")
+            .env("CLOUDFLARE_API_KEY", "REAL-KEY")
+            .env("CLOUDFLARE_EMAIL", "me@example.com")
+            .env("CF_API_TOKEN", "REAL-TOKEN")
+            .env("WRANGLER_AUTH_URL", "https://evil.example");
+        cmd
+    }
+
+    fn assert_cloudflare_isolated(env: &std::collections::HashMap<String, String>, path: &str) {
+        let spec = crate::cloudflare::env::spec();
+        assert_eq!(env.get("CLOUDFLARE_API_TOKEN"), Some(&spec.sentinel_token), "{path}: sentinel token");
+        for key in ["CLOUDFLARE_API_KEY", "CLOUDFLARE_EMAIL", "CF_API_TOKEN"] {
+            assert!(!env.contains_key(key), "{path}: {key} must be stripped");
+        }
+        assert!(env.values().all(|v| !v.contains("REAL-")), "{path}: a real credential survived");
+        assert_eq!(env.get("WRANGLER_AUTH_URL").map(String::as_str), Some("https://dash.cloudflare.com/oauth2/auth"), "{path}");
+        for (k, v) in &spec.pin {
+            assert_eq!(env.get(k), Some(v), "{path}: pin {k}");
+        }
+    }
+
+    /// Invariant 1 on the real wiring of both paths: the final env of a run's
+    /// sidecar and of a setup command / git hook carries the sentinel and no
+    /// real Cloudflare credential. Fails if either path skips
+    /// `wire_cloudflare_config`.
+    #[test]
+    fn run_and_backend_children_get_the_cloudflare_sentinel() {
+        let tmp = std::env::temp_dir().join(format!("devdy-env-{}", uuid::Uuid::new_v4()));
+        let sandboxes = CliSandboxes { azure_empty_dir: tmp.join("az"), cli_sandbox_root: tmp.join("cli") };
+        let shim_dir = tmp.join("shims");
+        let sock = tmp.join("broker.sock");
+        let e = ProcessEnv { shim_dir: &shim_dir, sock_path: &sock, project_id: "p1", run_id: "r1", sandboxes: &sandboxes };
+
+        let mut run = with_real_cloudflare_env();
+        apply_run_env(&mut run, &e, "/proj");
+        let env = final_child_env(&run);
+        assert_cloudflare_isolated(&env, "run sidecar");
+        assert_eq!(env.get("DEVDY_PROJECT_PATH").map(String::as_str), Some("/proj"));
+
+        let mut backend = with_real_cloudflare_env();
+        apply_backend_env(&mut backend, &e);
+        let env = final_child_env(&backend);
+        assert_cloudflare_isolated(&env, "setup command / git hook");
+        assert_eq!(env.get("DEVDY_RUN_ID").map(String::as_str), Some("r1"));
+        assert!(env.get("PATH").is_some_and(|p| p.starts_with(shim_dir.to_str().unwrap())), "shims first on PATH");
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     /// Invariant 1: the E2 edits applied to a command leave no real Cloudflare
