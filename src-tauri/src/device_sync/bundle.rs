@@ -5,7 +5,8 @@
 //! XChaCha20-Poly1305 under a 32-byte key the transport derives from the master password. Secrets
 //! (PATs, MCP env/header values, Google tokens, SSH passphrases, managed keys) travel raw inside
 //! the sealed bundle; the secret notes vault stays sealed under its own vault password. Claude,
-//! AWS and Azure accounts carry metadata only.
+//! AWS, Azure and Cloudflare accounts carry metadata only (a Cloudflare account dir, which holds
+//! the wrangler refresh token, never enters the bundle).
 //!
 //! The puller compares it item by item with its own data and the last sync's base, then writes
 //! only what changed (`device_sync::plan`). Projects are never created: only a project the
@@ -71,7 +72,8 @@ pub struct SyncCategories {
 /// - `aws_keys_added` {profile, account}: access-key profile + keys written to ~/.aws, ready
 /// - `aws_profile_conflict` {profile, section}: a same-named section differs, left unchanged
 /// - `aws_profile_failed` {profile, error}
-/// - `azure_login_needed` / `claude_login_needed` {account, id}: new account, logged out here
+/// - `azure_login_needed` / `cloudflare_login_needed` / `claude_login_needed` {account, id}: new
+///   account, logged out here
 /// - `other` {message}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SyncWarning {

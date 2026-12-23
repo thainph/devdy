@@ -22,6 +22,7 @@ import { useGithubAccountsStore } from '@/stores/githubAccounts'
 import { useGitlabAccountsStore } from '@/stores/gitlabAccounts'
 import { useAwsAccountsStore } from '@/stores/awsAccounts'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
+import { useCloudflareAccountsStore } from '@/stores/cloudflareAccounts'
 import { useClaudeAccountsStore } from '@/stores/claudeAccounts'
 import { useGoogleCalendarStore } from '@/stores/googleCalendar'
 
@@ -42,6 +43,7 @@ export function useDeviceSyncRefresh() {
   const gitlab = useGitlabAccountsStore()
   const aws = useAwsAccountsStore()
   const azure = useAzureAccountsStore()
+  const cloudflare = useCloudflareAccountsStore()
   const claude = useClaudeAccountsStore()
   const google = useGoogleCalendarStore()
 
@@ -69,7 +71,7 @@ export function useDeviceSyncRefresh() {
     if (c.mcpServers) jobs.push(mcp.fetchServers())
     if (c.vpsServers) jobs.push(servers.fetchServers())
     if (c.accounts) {
-      jobs.push(github.fetch(), gitlab.fetch(), aws.fetch(), azure.fetch(), claude.fetch(), google.fetchAccounts())
+      jobs.push(github.fetch(), gitlab.fetch(), aws.fetch(), azure.fetch(), cloudflare.fetch(), claude.fetch(), google.fetchAccounts())
     }
     for (const [name, payload] of events) jobs.push(emit(name, payload))
     await Promise.allSettled(jobs)

@@ -22,7 +22,7 @@ export interface ImportReport {
 
 export const BACKUP_SECTION_KEYS = [
   'settings', 'skills', 'rules', 'skillGroups', 'ruleGroups', 'mcpServers', 'vpsServers',
-  'githubAccounts', 'gitlabAccounts', 'awsAccounts', 'azureAccounts', 'googleAccounts',
+  'githubAccounts', 'gitlabAccounts', 'awsAccounts', 'azureAccounts', 'cloudflareAccounts', 'googleAccounts',
   'claudeAccounts', 'notes', 'secretNotes', 'todos', 'slackThreads', 'projects',
 ] as const
 

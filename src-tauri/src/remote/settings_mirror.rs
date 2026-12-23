@@ -111,6 +111,10 @@ pub struct SettingsSnapshot {
     pub gitlab_accounts: Vec<AccountInfo>,
     pub aws_accounts: Vec<AccountInfo>,
     pub azure_accounts: Vec<AccountInfo>,
+    /// Cloudflare accounts (label only). There is no app-wide default: a
+    /// project picks its own, so `is_default` is always false (as AWS).
+    #[serde(default)]
+    pub cloudflare_accounts: Vec<AccountInfo>,
     pub google_accounts: Vec<AccountInfo>,
     pub claude_accounts: Vec<ClaudeAccountInfo>,
     pub claude_auto_balance: bool,
@@ -173,8 +177,15 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
     })
     .collect();
 
-    // AWS accounts — no credentials exposed.
-    let aws_accounts = sqlx::query("SELECT id, label FROM aws_accounts ORDER BY label")
+    // AWS / Azure accounts — no credentials exposed. Neither has a global
+    // default: the default is per project (`projects.aws_account_id` /
+    // `projects.azure_account_id`), so `is_default` is always false here.
+    let aws_accounts = cloud_account_infos(db, "aws_accounts").await?;
+    let azure_accounts = cloud_account_infos(db, "azure_accounts").await?;
+
+    // Cloudflare accounts — label only: no session, signed-in email, scopes or
+    // Cloudflare account id. No `is_default` column (the default is per project).
+    let cloudflare_accounts = sqlx::query("SELECT id, label FROM cloudflare_accounts ORDER BY label")
         .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?
@@ -186,22 +197,6 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
             is_default: false,
         })
         .collect();
-
-    // Azure accounts — no credentials exposed; `is_default` from the row.
-    let azure_accounts = sqlx::query(
-        "SELECT id, label, is_default FROM azure_accounts ORDER BY label",
-    )
-    .fetch_all(db)
-    .await
-    .map_err(|e| e.to_string())?
-    .into_iter()
-    .map(|r| AccountInfo {
-        id: r.get("id"),
-        label: r.get("label"),
-        detail: None,
-        is_default: r.get::<i64, _>("is_default") != 0,
-    })
-    .collect();
 
     // Google accounts — no OAuth token exposed; the email only where the
     // labels alone cannot tell two accounts apart (see `google_details`).
@@ -277,6 +272,7 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         gitlab_accounts,
         aws_accounts,
         azure_accounts,
+        cloudflare_accounts,
         google_accounts,
         claude_accounts,
         claude_auto_balance,
@@ -289,6 +285,20 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         slack_customers: CountSummary { count: slack_count },
         slack_accounts,
     })
+}
+
+/// Cloud (AWS / Azure) accounts for the snapshot: id and label only. These
+/// tables have no `is_default` column — a default exists only per project — so
+/// every entry reports `is_default: false`.
+async fn cloud_account_infos(db: &sqlx::SqlitePool, table: &'static str) -> Result<Vec<AccountInfo>, String> {
+    debug_assert!(matches!(table, "aws_accounts" | "azure_accounts"));
+    Ok(sqlx::query(&format!("SELECT id, label FROM {table} ORDER BY label"))
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|r| AccountInfo { id: r.get("id"), label: r.get("label"), detail: None, is_default: false })
+        .collect())
 }
 
 /// Codex accounts for the snapshot: label, default, usage, status, email and
@@ -538,6 +548,33 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn cloud_accounts_list_without_a_global_default() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        // The old query selected a non-existent `azure_accounts.is_default`.
+        assert!(sqlx::query("SELECT id, label, is_default FROM azure_accounts").fetch_all(&db).await.is_err());
+        sqlx::query(
+            "INSERT INTO azure_accounts (id, label, created_at) VALUES ('z2', 'Prod', 'c'), ('z1', 'Dev', 'c')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO aws_accounts (id, label, auth_method, region, created_at) VALUES ('a1', 'Main', 'keys', 'us-east-1', 'c')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let azure = cloud_account_infos(&db, "azure_accounts").await.unwrap();
+        assert_eq!(azure.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["z1", "z2"]);
+        assert!(azure.iter().all(|a| !a.is_default && a.detail.is_none()));
+        let aws = cloud_account_infos(&db, "aws_accounts").await.unwrap();
+        assert_eq!((aws.len(), aws[0].label.as_str(), aws[0].is_default), (1, "Main", false));
+    }
+
+    #[tokio::test]
     async fn codex_accounts_carry_status_email_and_plan_but_no_home() {
         let db = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
@@ -601,6 +638,7 @@ mod tests {
             gitlab_accounts: vec![],
             aws_accounts: vec![],
             azure_accounts: vec![],
+            cloudflare_accounts: vec![],
             google_accounts: vec![],
             claude_accounts: vec![ClaudeAccountInfo {
                 id: "c1".into(),
@@ -665,6 +703,7 @@ mod tests {
                 is_default: false,
             }],
             azure_accounts: vec![],
+            cloudflare_accounts: vec![],
             google_accounts: vec![AccountInfo {
                 id: "go1".into(),
                 label: "Work".into(),
@@ -710,6 +749,7 @@ mod tests {
             gitlab_accounts: vec![],
             aws_accounts: vec![AccountInfo { id: "a1".into(), label: "prod".into(), detail: None, is_default: false }],
             azure_accounts: vec![],
+            cloudflare_accounts: vec![AccountInfo { id: "cf1".into(), label: "edge".into(), detail: None, is_default: false }],
             google_accounts: vec![],
             claude_accounts: vec![
                 ClaudeAccountInfo { id: "c1".into(), label: "Personal".into(), is_default: true, usage_pct: Some(42.5) },
@@ -744,6 +784,7 @@ mod tests {
                 "gitlab_accounts": [],
                 "aws_accounts": [{ "id": "a1", "label": "prod", "is_default": false }],
                 "azure_accounts": [],
+                "cloudflare_accounts": [{ "id": "cf1", "label": "edge", "is_default": false }],
                 "google_accounts": [],
                 "claude_accounts": [
                     { "id": "c1", "label": "Personal", "is_default": true, "usage_pct": 42.5 },

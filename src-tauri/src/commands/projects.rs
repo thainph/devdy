@@ -45,6 +45,12 @@ pub struct Project {
     pub aws_account_ids: Vec<String>,
     #[serde(default)]
     pub azure_account_ids: Vec<String>,
+    /// Default Cloudflare account (isolated wrangler config dir managed by
+    /// Devdy) and the enabled set, like Azure.
+    #[serde(default)]
+    pub cloudflare_account_id: Option<String>,
+    #[serde(default)]
+    pub cloudflare_account_ids: Vec<String>,
     /// Linked Claude account (isolated by CLAUDE_CONFIG_DIR). `None` = use the
     /// default Claude account, or the global profile when none exists.
     #[serde(default)]
@@ -654,6 +660,8 @@ pub async fn list_projects(db: State<'_, Db>) -> Result<Vec<Project>, String> {
                 (SELECT GROUP_CONCAT(account_id) FROM project_gitlab_accounts WHERE project_id = p.id) AS gitlab_account_ids, p.aws_account_id, p.azure_account_id, p.claude_account_id, \
                 (SELECT GROUP_CONCAT(account_id) FROM project_aws_accounts WHERE project_id = p.id) AS aws_account_ids, \
                 (SELECT GROUP_CONCAT(account_id) FROM project_azure_accounts WHERE project_id = p.id) AS azure_account_ids, \
+                p.cloudflare_account_id, \
+                (SELECT GROUP_CONCAT(account_id) FROM project_cloudflare_accounts WHERE project_id = p.id) AS cloudflare_account_ids, \
                 p.github_board_id, b.url AS github_project_board_url, b.field_mappings AS github_project_field_mappings, p.position, \
                 COUNT(r.id) AS run_count, MAX(r.created_at) AS last_used_at \
          FROM projects p \
@@ -683,6 +691,8 @@ pub async fn list_projects(db: State<'_, Db>) -> Result<Vec<Project>, String> {
             azure_account_id: row.get("azure_account_id"),
             aws_account_ids: split_ids(row.get("aws_account_ids")),
             azure_account_ids: split_ids(row.get("azure_account_ids")),
+            cloudflare_account_id: row.get("cloudflare_account_id"),
+            cloudflare_account_ids: split_ids(row.get("cloudflare_account_ids")),
             claude_account_id: row.get("claude_account_id"),
             github_board_id: row.get("github_board_id"),
             github_project_board_url: row.get("github_project_board_url"),
@@ -782,6 +792,8 @@ pub(crate) async fn add_project_inner(app: &AppHandle, db: &Db, payload: AddProj
         azure_account_id: None,
         aws_account_ids: Vec::new(),
         azure_account_ids: Vec::new(),
+        cloudflare_account_id: None,
+        cloudflare_account_ids: Vec::new(),
         claude_account_id: None,
         github_board_id: None,
         github_project_board_url: None,
@@ -847,6 +859,8 @@ pub async fn update_project(
                 (SELECT GROUP_CONCAT(account_id) FROM project_gitlab_accounts WHERE project_id = p.id) AS gitlab_account_ids, p.aws_account_id, p.azure_account_id, p.claude_account_id, \
                 (SELECT GROUP_CONCAT(account_id) FROM project_aws_accounts WHERE project_id = p.id) AS aws_account_ids, \
                 (SELECT GROUP_CONCAT(account_id) FROM project_azure_accounts WHERE project_id = p.id) AS azure_account_ids, \
+                p.cloudflare_account_id, \
+                (SELECT GROUP_CONCAT(account_id) FROM project_cloudflare_accounts WHERE project_id = p.id) AS cloudflare_account_ids, \
                 p.github_board_id, b.url AS github_project_board_url, b.field_mappings AS github_project_field_mappings, p.position, \
                 COUNT(r.id) AS run_count, MAX(r.created_at) AS last_used_at \
          FROM projects p LEFT JOIN github_boards b ON b.id = p.github_board_id \
@@ -872,6 +886,8 @@ pub async fn update_project(
         azure_account_id: row.get("azure_account_id"),
         aws_account_ids: split_ids(row.get("aws_account_ids")),
         azure_account_ids: split_ids(row.get("azure_account_ids")),
+        cloudflare_account_id: row.get("cloudflare_account_id"),
+        cloudflare_account_ids: split_ids(row.get("cloudflare_account_ids")),
         claude_account_id: row.get("claude_account_id"),
         github_board_id: row.get("github_board_id"),
         github_project_board_url: row.get("github_project_board_url"),

@@ -225,6 +225,7 @@ test('needsRelogin only when a Claude / AWS / Azure account came in', () => {
   assert.equal(needsRelogin({ counts: { claudeAccounts: { ...z, unchanged: 2 } }, warnings: [] }), false)
   assert.equal(needsRelogin({ counts: { awsAccounts: { ...z, updated: 1 } }, warnings: [] }), true)
   assert.equal(needsRelogin({ counts: { azureAccounts: { resolvedA: 1 } }, warnings: [] }), true)
+  assert.equal(needsRelogin({ counts: { cloudflareAccounts: { ...z, created: 1 } }, warnings: [] }), true)
 })
 
 test('syncDay buckets a time relative to now', () => {
@@ -242,13 +243,20 @@ test('loginFor maps each signed-out account to its login command', () => {
     { key: 'azure:z1', command: 'azure_login', args: { id: 'z1' } })
   assert.deepEqual(loginFor({ code: 'claude_login_needed', params: { account: 'Work', id: 'c1' } }),
     { key: 'claude:c1', command: 'login_claude_account', args: { id: 'c1' } })
+  assert.deepEqual(loginFor({ code: 'cloudflare_login_needed', params: { account: 'Edge', id: 'f1' } }),
+    { key: 'cloudflare:f1', command: 'cloudflare_login', args: { id: 'f1', scopePreset: 'read' } })
+  // Always the narrowest preset: the report carries no scope.
+  assert.deepEqual(loginFor({ code: 'cloudflare_login_needed', params: { account: 'Edge', id: 'f1', preset: 'full' } }).args,
+    { id: 'f1', scopePreset: 'read' })
+  assert.equal(loginFor({ code: 'cloudflare_login_needed', params: { account: 'Edge' } }), null)
   assert.equal(loginFor({ code: 'claude_login_needed', params: { account: 'Work' } }), null)
   assert.equal(loginFor({ code: 'item_failed', params: {} }), null)
   const groups = groupWarnings([
     { code: 'claude_login_needed', params: { account: 'Work', id: 'c1' } },
     { code: 'azure_login_needed', params: { account: 'Prod', id: 'z1' } },
+    { code: 'cloudflare_login_needed', params: { account: 'Edge', id: 'f1' } },
   ])
-  assert.deepEqual(groups.map(g => [g.group, g.items.length]), [['login', 2]])
+  assert.deepEqual(groups.map(g => [g.group, g.items.length]), [['login', 3]])
 })
 
 test('groupWarnings: access-key AWS profiles are listed as set up, without a login', () => {

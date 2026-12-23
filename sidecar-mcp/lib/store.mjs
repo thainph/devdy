@@ -812,7 +812,7 @@ export function listGitAccounts() {
  */
 export function listCloudAccounts() {
   const projectId = process.env.DEVDY_PROJECT_ID || null;
-  if (!projectId) return { aws: [], azure: [] };
+  if (!projectId) return { aws: [], azure: [], cloudflare: [] };
   const query = (table, link, column, cols) =>
     db()
       .prepare(
@@ -829,6 +829,14 @@ export function listCloudAccounts() {
       'project_azure_accounts',
       'azure_account_id',
       'a.subscription_name, a.subscription_id, a.tenant_id',
+    ),
+    // Label + the Cloudflare account it targets; never the signed-in email,
+    // scopes or the wrangler session (it lives in the account dir).
+    cloudflare: query(
+      'cloudflare_accounts',
+      'project_cloudflare_accounts',
+      'cloudflare_account_id',
+      'a.cf_account_name, a.cf_account_id',
     ),
   };
 }

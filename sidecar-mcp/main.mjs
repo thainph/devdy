@@ -725,11 +725,13 @@ const tools = {
 
   cloud_accounts_list: {
     description:
-      'List the AWS / Azure accounts enabled for the current project and which one is the default for each provider. aws / az / terraform use the default unless a command is prefixed with DEVDY_AWS_ACCOUNT=<label> (e.g. `DEVDY_AWS_ACCOUNT=prod aws s3 ls`) or DEVDY_AZURE_ACCOUNT=<label> (e.g. `DEVDY_AZURE_ACCOUNT=staging az group list`) — pick the account that owns the resources. No secrets are returned.',
+      'List the AWS / Azure / Cloudflare accounts enabled for the current project and which one is the default for each provider. aws / az / terraform / wrangler use the default unless a command is prefixed with DEVDY_AWS_ACCOUNT=<label> (e.g. `DEVDY_AWS_ACCOUNT=prod aws s3 ls`), DEVDY_AZURE_ACCOUNT=<label> (e.g. `DEVDY_AZURE_ACCOUNT=staging az group list`) or DEVDY_CLOUDFLARE_ACCOUNT=<label> (e.g. `DEVDY_CLOUDFLARE_ACCOUNT=edge wrangler deploy`) — pick the account that owns the resources. No secrets are returned.',
     inputSchema: { type: 'object', properties: {} },
     handler: () => {
-      const { aws, azure } = store.listCloudAccounts();
-      if (!aws.length && !azure.length) return 'No AWS or Azure accounts are enabled for this project.';
+      const { aws, azure, cloudflare } = store.listCloudAccounts();
+      if (!aws.length && !azure.length && !cloudflare.length) {
+        return 'No AWS, Azure or Cloudflare accounts are enabled for this project.';
+      }
       const lines = [
         ...aws.map(
           (a) =>
@@ -741,6 +743,11 @@ const tools = {
             `- Azure: "${a.label}"${a.subscription_name ? ` · subscription ${a.subscription_name}` : ''}` +
             `${a.subscription_id ? ` (${a.subscription_id})` : ''}${a.tenant_id ? ` · tenant ${a.tenant_id}` : ''}` +
             `${a.is_default ? ' · default' : ''}`,
+        ),
+        ...cloudflare.map(
+          (a) =>
+            `- Cloudflare: "${a.label}"${a.cf_account_name ? ` · account ${a.cf_account_name}` : ''}` +
+            `${a.cf_account_id ? ` (${a.cf_account_id})` : ''}${a.is_default ? ' · default' : ''}`,
         ),
       ];
       return lines.join('\n');

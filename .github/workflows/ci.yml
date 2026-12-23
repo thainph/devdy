@@ -63,7 +63,7 @@ jobs:
           {
             # Anything outside the Rust/sidecar/standalone trees and docs counts as frontend.
             echo "frontend=$(grep -Ev '^(src-tauri/|sidecar[^/]*/|relay/|remote-e2e/|docs/)|\.md$' <<<"$files" | grep -q . && echo true || echo false)"
-            echo "rust=$(has '^(src-tauri/|remote-e2e/)')"
+            echo "rust=$(has '^(src-tauri/|remote-e2e/|scripts/ci-wrangler/)')"
             # sidecar-mcp tests apply the app's SQLite migrations.
             echo "sidecar=$(has '^(sidecar[^/]*/|src-tauri/migrations/|src-tauri/engines\.json|scripts/engines-)')"
             echo "crates=$(has '^(relay/|remote-e2e/)')"
@@ -155,7 +155,7 @@ jobs:
                    not-logged-in no-tools-fail-closed no-tools stdin-eof-midturn; do
             run sidecar-codex "test-$t.mjs"
           done
-          for t in github-inbox google-server groups item-links projects radar slack-threads sync-freeze todos; do
+          for t in cloud-accounts github-inbox google-server groups item-links projects radar slack-threads sync-freeze todos; do
             run sidecar-mcp "test-$t.mjs"
           done
 
@@ -184,6 +184,40 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      # Invariant 2 (Cloudflare): a wrangler started around the shim with the
+      # run's env must not use a global login. Needs a real wrangler at the
+      # version Devdy pins (WRANGLER_PIN in src-tauri/src/cloudflare/wrangler.rs),
+      # locked in scripts/ci-wrangler; no network or Cloudflare account is used
+      # by the test. Install scripts are skipped: it only runs `auth token` and
+      # `whoami`.
+      - name: Install pinned wrangler
+        working-directory: scripts/ci-wrangler
+        run: |
+          set -euo pipefail
+          pin=$(sed -nE 's/^pub const WRANGLER_PIN: &str = "([0-9]+\.[0-9]+\.[0-9]+)";$/\1/p' ../../src-tauri/src/cloudflare/wrangler.rs)
+          locked=$(jq -r '.packages["node_modules/wrangler"].version' package-lock.json)
+          if [[ -z "$pin" || "$pin" != "$locked" ]]; then
+            echo "::error::scripts/ci-wrangler locks wrangler $locked but WRANGLER_PIN is '$pin'"
+            exit 1
+          fi
+          npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: Run wrangler sentinel test
+        run: |
+          set -euo pipefail
+          DEVDY_TEST_NODE="$(command -v node)"
+          DEVDY_TEST_WRANGLER="$PWD/scripts/ci-wrangler/node_modules/wrangler/bin/wrangler.js"
+          export DEVDY_TEST_NODE DEVDY_TEST_WRANGLER
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib sentinel_blocks_global_login -- --ignored \
+            | tee "$RUNNER_TEMP/sentinel.log"
+          # A filter that matches nothing passes silently: require the test ran.
+          grep -q '^test cloudflare::sentinel_tests::sentinel_blocks_global_login \.\.\. ok$' "$RUNNER_TEMP/sentinel.log"
 
   crates:
     needs: detect

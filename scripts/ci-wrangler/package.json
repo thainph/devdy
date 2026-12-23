@@ -1,0 +1,8 @@
+{
+  "name": "devdy-ci-wrangler",
+  "private": true,
+  "description": "The wrangler version Devdy pins (WRANGLER_PIN), for the CI sentinel test only.",
+  "dependencies": {
+    "wrangler": "4.177.0"
+  }
+}

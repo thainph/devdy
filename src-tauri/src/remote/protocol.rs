@@ -268,7 +268,7 @@ pub enum StreamPayload {
         input: serde_json::Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
-        /// A broker prompt (gh / glab / ssh / aws / az / terraform): answer it
+        /// A broker prompt (gh / glab / ssh / aws / az / terraform / wrangler): answer it
         /// once only — Always is refused for it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         once_only: bool,
@@ -673,6 +673,8 @@ pub enum StreamPayload {
         aws_accounts: Vec<AccountToggle>,
         #[serde(default)]
         azure_accounts: Vec<AccountToggle>,
+        #[serde(default)]
+        cloudflare_accounts: Vec<AccountToggle>,
     },
     /// The desktop's look (Settings → Appearance) so the Controller renders
     /// with the same palette. Pushed on pairing and again whenever one of
@@ -2333,6 +2335,8 @@ pub struct ProjectLinks {
     pub aws: Option<AccountLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub azure: Option<AccountLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudflare: Option<AccountLink>,
     /// Mapped VPS servers, by role then label.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub servers: Vec<ServerLink>,

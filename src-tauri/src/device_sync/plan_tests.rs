@@ -2184,3 +2184,97 @@ async fn a_failed_apply_remembers_no_project_pick() {
     assert_eq!(text(&db, "SELECT local_project_id FROM device_sync_project_map WHERE source_project_key = 's1'").await.as_deref(), Some("p1"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- Cloudflare accounts ----
+
+/// Warm the broker's token cache for account `id` (dir `dir`) through the real token path.
+async fn warm_cloudflare_token(id: &str, dir: &std::path::Path) {
+    use crate::cloudflare::token::test_support::{write_state, FakeWrangler, Refresh};
+    write_state(dir, "T", chrono::Utc::now() + chrono::Duration::hours(1), Some("R"));
+    let w = FakeWrangler::new(Refresh::Fail);
+    crate::cloudflare::token::access_token(id, dir, w.as_ref(), chrono::Utc::now).await.unwrap();
+    assert!(crate::cloudflare::token::is_cached(id));
+}
+
+/// A new account arrives signed out (metadata only, a fresh 0700 dir), and a delete through the
+/// sync drops the rows, the cached token (invariant 10) and — once committed — the account dir
+/// that held the wrangler refresh token.
+#[tokio::test]
+async fn cloudflare_accounts_sync_metadata_only_and_deletes_drop_the_token_and_dir() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["accounts"]);
+    let id_edge = uuid::Uuid::new_v4().to_string();
+    let id_keep = uuid::Uuid::new_v4().to_string();
+    let accounts = |with_edge: bool| {
+        let mut v = vec![json!({ "id": id_keep, "label": "keep", "tags": null })];
+        if with_edge {
+            v.push(json!({
+                "id": id_edge, "label": "edge", "cf_account_id": "cf-1", "cf_account_name": "Acme",
+                "tags": "prod",
+                // A field a tampered / future bundle might carry: never written anywhere.
+                "refresh_token": "R-SECRET",
+            }));
+        }
+        json!({ "cloudflare_accounts": v })
+    };
+    let report = sync(&db, &dir, payload(cats.clone(), accounts(true)), &cats, Side::A).await;
+    assert_eq!(counts(&report, "cloudflareAccounts").created, 2);
+    let mut warnings = report.warnings.clone();
+    warnings.sort_by(|a, b| a.params["account"].cmp(&b.params["account"]));
+    assert_eq!(
+        warnings,
+        vec![
+            SyncWarning::new("cloudflare_login_needed", &[("account", "edge"), ("id", &id_edge)]),
+            SyncWarning::new("cloudflare_login_needed", &[("account", "keep"), ("id", &id_keep)]),
+        ]
+    );
+    let row: (String, Option<String>, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT auth_method, cf_account_id, cf_account_name, user_email, scopes FROM cloudflare_accounts WHERE id = ?",
+    )
+    .bind(&id_edge)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(row, ("oauth".into(), Some("cf-1".into()), Some("Acme".into()), None, None));
+    let acc_dir = crate::cloudflare_sandbox::account_dir(&dir, &id_edge).unwrap();
+    assert!(acc_dir.join(".wrangler").is_dir());
+    assert!(!crate::cloudflare_sandbox::is_logged_in(&acc_dir), "arrives signed out");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&acc_dir).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    // The exported item never carries the session, even once this machine is signed in.
+    warm_cloudflare_token(&id_edge, &acc_dir).await;
+    let bundle = backup::collect_accounts(&db, false, &mut Default::default()).await.unwrap();
+    let text = serde_json::to_string(&bundle.cloudflare).unwrap();
+    assert!(text.contains("\"edge\"") && !text.contains("R-SECRET") && !text.contains("refresh_token"), "{text}");
+    assert!(!text.contains("oauth_token") && !text.contains("\"T\""), "{text}");
+
+    // Gone on the source and unlinked here: deleted with its cached token and its dir.
+    let report = sync(&db, &dir, payload(cats.clone(), accounts(false)), &cats, Side::A).await;
+    assert_eq!(counts(&report, "cloudflareAccounts").deleted, 1, "{report:?}");
+    assert_eq!(count(&db, &format!("SELECT COUNT(*) FROM cloudflare_accounts WHERE id = '{id_edge}'")).await, 0);
+    assert!(!crate::cloudflare::token::is_cached(&id_edge), "invariant 10: device sync delete");
+    assert!(!acc_dir.exists(), "account dir (refresh token) removed");
+    assert!(crate::cloudflare_sandbox::account_dir(&dir, &id_keep).unwrap().exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Cloudflare account linked to a project: deleting it through the sync names the project.
+#[tokio::test]
+async fn deleting_a_linked_cloudflare_account_names_its_project() {
+    let db = test_db().await;
+    let id = uuid::Uuid::new_v4().to_string();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/tmp/shop', 'c')",
+        &format!("INSERT INTO cloudflare_accounts (id, label, created_at) VALUES ('{id}', 'edge', 'c')"),
+        &format!("INSERT INTO project_cloudflare_accounts (project_id, account_id, created_at) VALUES ('p1', '{id}', 'c')"),
+        &format!("UPDATE projects SET cloudflare_account_id = '{id}' WHERE id = 'p1'"),
+    ]).await;
+    let impact = impact_of(&db, "cloudflareAccounts", "edge").await.unwrap();
+    assert!(!impact.is_empty(), "{impact:?}");
+    assert!(format!("{impact:?}").contains("shop"), "{impact:?}");
+}

@@ -3,6 +3,7 @@ import { invoke } from '@/lib/tauri'
 import { ref } from 'vue'
 import type { GroupApplyOutcome, GroupDisableOutcome, GroupKind, ProjectGroupState } from '@/stores/groups'
 import type { ApplyOneOutcome } from '@/lib/savedWithoutFolder'
+import { withCloudflareLinks } from '@/lib/cloudflareAccounts'
 
 export interface Project {
   id: string
@@ -25,6 +26,9 @@ export interface Project {
   /** Default Azure account (one of `azure_account_ids`). */
   azure_account_id: string | null
   azure_account_ids: string[]
+  /** Default Cloudflare account (one of `cloudflare_account_ids`); only the runs' default, not a boundary. */
+  cloudflare_account_id: string | null
+  cloudflare_account_ids: string[]
   claude_account_id: string | null
   /** GitHub Project V2 board enabled on the project (configured under a GitHub account). */
   github_board_id: string | null
@@ -143,7 +147,7 @@ export const useProjectsStore = defineStore('projects', () => {
     loading.value = true
     error.value = null
     try {
-      projects.value = await invoke<Project[]>('list_projects')
+      projects.value = (await invoke<Project[]>('list_projects')).map(withCloudflareLinks)
     } catch (e) {
       error.value = String(e)
     } finally {
@@ -175,7 +179,7 @@ export const useProjectsStore = defineStore('projects', () => {
   async function refreshQuietly(): Promise<void> {
     if (inflight) return
     try {
-      projects.value = await invoke<Project[]>('list_projects')
+      projects.value = (await invoke<Project[]>('list_projects')).map(withCloudflareLinks)
     } catch {
       /* keep the current list */
     }
@@ -329,10 +333,15 @@ export const useProjectsStore = defineStore('projects', () => {
     await fetchProjects()
   }
 
-  /** Enable / disable one AWS or Azure account for a project. */
+  async function setProjectCloudflareAccount(project_id: string, account_id: string | null): Promise<void> {
+    await invoke('set_project_cloudflare_account', { projectId: project_id, accountId: account_id })
+    await fetchProjects()
+  }
+
+  /** Enable / disable one AWS, Azure or Cloudflare account for a project. */
   async function setProjectCloudAccountEnabled(
     project_id: string,
-    provider: 'aws' | 'azure',
+    provider: 'aws' | 'azure' | 'cloudflare',
     account_id: string,
     enabled: boolean,
   ): Promise<void> {
@@ -406,7 +415,7 @@ export const useProjectsStore = defineStore('projects', () => {
     fetchProjects, reorder, detectProjectInfo, addProject, removeProject, updateProject,
     setProjectBoard, listRepos, addRepo, updateRepo, removeRepo,
     getAppliedSkills, applySkill, removeSkillFromProject,
-    setProjectAccount, setProjectGitAccountEnabled, setProjectGitlabAccount, setProjectAwsAccount, setProjectAzureAccount, setProjectCloudAccountEnabled, fetchConflicts, resolveConflict,
+    setProjectAccount, setProjectGitAccountEnabled, setProjectGitlabAccount, setProjectAwsAccount, setProjectAzureAccount, setProjectCloudflareAccount, setProjectCloudAccountEnabled, fetchConflicts, resolveConflict,
     openInVscode, openInFolder, openInTerminal,
     getAppliedRules, applyRule, removeRuleFromProject,
     fetchRuleConflicts, resolveRuleConflict, getInstructionWarnings,

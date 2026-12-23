@@ -18,7 +18,8 @@
     "claude": "Claude",
     "codex": "Codex",
     "tools": "Quyền tool",
-    "azure": "Azure"
+    "azure": "Azure",
+    "cloudflare": "Cloudflare"
   },
   "targetBoth": "Cả hai",
   "toastSaved": "Đã lưu",
@@ -83,6 +84,7 @@
   "gitlabAccounts": "Tài khoản GitLab",
   "awsAccounts": "Tài khoản AWS",
   "azureAccounts": "Tài khoản Azure",
+  "cloudflareAccounts": "Tài khoản Cloudflare",
   "gitAccountsHint": "Bật mọi tài khoản dự án này được phép dùng. Devdy dùng tài khoản mặc định để lấy issue và PR; trong session, gh / glab / git cũng dùng tài khoản mặc định, trừ khi agent chọn tài khoản đã bật khác bằng",
   "defaultAccount": "Mặc định",
   "makeDefault": "Đặt mặc định",
@@ -118,6 +120,10 @@
   "azureAccountHint": "Bật mọi tài khoản Azure dự án này được phép dùng. Trong session, az và terraform đăng nhập bằng tài khoản mặc định, trừ khi agent chọn tài khoản đã bật khác bằng",
   "noAzureAccounts": "Chưa có tài khoản Azure nào.",
   "azureNotSignedIn": "chưa đăng nhập",
+  "cloudflareAccountHint": "Bật mọi tài khoản Cloudflare dự án này được phép dùng. Trong session, wrangler chạy bằng tài khoản mặc định, trừ khi agent chọn tài khoản đã bật khác bằng",
+  "noCloudflareAccounts": "Chưa có tài khoản Cloudflare nào.",
+  "cloudflareNotSignedIn": "chưa đăng nhập",
+  "cloudflareNoCfAccount": "chưa chọn Cloudflare account",
   "instructionWarningsTitle": "Cảnh báo về file chỉ dẫn",
   "warnAgentsMdTooLarge": "AGENTS.md nặng {size} KB nhưng Codex chỉ đọc {limit} KB đầu — phần sau bị bỏ qua. Chuyển rule dài sang dạng skill cho Codex (codex_mode: skill) hoặc tăng project_doc_max_bytes trong ~/.codex/config.toml.",
   "warnClaudeReadsAgentsMd": "Dự án chưa có CLAUDE.md nên Claude Code đọc thêm AGENTS.md (file của Codex) và thấy các rule hai lần. Hãy thêm CLAUDE.md, hoặc tắt chế độ đọc AGENTS.md trong /config của Claude Code.",

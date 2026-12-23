@@ -2,7 +2,7 @@
 // A project card's footer chips (lib/projectCards): default git / cloud accounts
 // with "+N" more enabled, mapped servers toned by status. Shared by the Projects
 // page card (ProjectCard) and the Remote Control phone's project list.
-import { Cloud, CloudCog, Github, Gitlab, HardDrive } from 'lucide-vue-next'
+import { Cloud, CloudCog, CloudLightning, Github, Gitlab, HardDrive } from 'lucide-vue-next'
 import { Badge } from '@/components/ui'
 import type { ProjectCardChip, ProjectChipKind } from '@/lib/projectCards'
 
@@ -14,6 +14,7 @@ const ICONS: Record<ProjectChipKind, typeof Github> = {
   server: HardDrive,
   aws: Cloud,
   azure: CloudCog,
+  cloudflare: CloudLightning,
 }
 </script>
 

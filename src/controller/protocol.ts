@@ -395,6 +395,8 @@ export interface SettingsSnapshotKind {
   gitlab_accounts: SettingsAccountInfo[]
   aws_accounts: SettingsAccountInfo[]
   azure_accounts: SettingsAccountInfo[]
+  /** Empty from an older Host. */
+  cloudflare_accounts: SettingsAccountInfo[]
   google_accounts: SettingsAccountInfo[]
   claude_accounts: SettingsClaudeAccountInfo[]
   claude_auto_balance: boolean
@@ -814,6 +816,8 @@ export interface ProjectTogglesKind {
   gitlab_accounts: ToggleItem[]
   aws_accounts: ToggleItem[]
   azure_accounts: ToggleItem[]
+  /** Empty from an older Host. */
+  cloudflare_accounts: ToggleItem[]
   /** At most one enabled; none means the project follows the default. */
   claude_accounts: ClaudeAccountToggle[]
   /** The project's default account of each git / cloud kind: the row the Host
@@ -824,7 +828,7 @@ export interface ProjectTogglesKind {
 }
 
 /** See {@link ProjectTogglesKind.default_account_ids}. */
-export type DefaultAccountIds = Partial<Record<'github' | 'gitlab' | 'aws' | 'azure', string>>
+export type DefaultAccountIds = Partial<Record<'github' | 'gitlab' | 'aws' | 'azure' | 'cloudflare', string>>
 
 /** The desktop's theme (`light` / `dark` / `system` / `schedule`) + named color
  *  palette. The rest is absent from an older Host (it only mirrors light / dark);
@@ -2104,7 +2108,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
       const defaultId = (v: unknown): string | undefined =>
         (Array.isArray(v) ? v : []).filter(isToggleItem).find((i) => (i as unknown as Record<string, unknown>).is_default === true)?.id
       const default_account_ids: DefaultAccountIds = {}
-      for (const k of ['github', 'gitlab', 'aws', 'azure'] as const) {
+      for (const k of ['github', 'gitlab', 'aws', 'azure', 'cloudflare'] as const) {
         const id = defaultId(o[`${k}_accounts`])
         if (id) default_account_ids[k] = id
       }
@@ -2121,6 +2125,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         gitlab_accounts: items(o.gitlab_accounts),
         aws_accounts: items(o.aws_accounts),
         azure_accounts: items(o.azure_accounts),
+        cloudflare_accounts: items(o.cloudflare_accounts),
         claude_accounts: (Array.isArray(o.claude_accounts) ? o.claude_accounts : [])
           .filter(isToggleItem)
           .map((i) => ({
@@ -3508,6 +3513,7 @@ export type ToggleKind =
   | 'gitlab_account'
   | 'aws_account'
   | 'azure_account'
+  | 'cloudflare_account'
   | 'claude_account'
 
 /** Advertise coalesced output batches ({@link OutputBatchKind}). */
@@ -3811,6 +3817,7 @@ function parseSettingsSnapshot(o: Record<string, unknown>): SettingsSnapshotKind
     gitlab_accounts: accounts(o.gitlab_accounts),
     aws_accounts: accounts(o.aws_accounts),
     azure_accounts: accounts(o.azure_accounts),
+    cloudflare_accounts: accounts(o.cloudflare_accounts),
     google_accounts: accounts(o.google_accounts),
     claude_accounts: claudeAccounts(o.claude_accounts),
     claude_auto_balance: o.claude_auto_balance === true,

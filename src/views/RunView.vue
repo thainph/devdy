@@ -17,6 +17,7 @@ import { useGitlabAccountsStore } from '@/stores/gitlabAccounts'
 import { useServersStore, type ProjectServer } from '@/stores/servers'
 import { useAwsAccountsStore } from '@/stores/awsAccounts'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
+import { useCloudflareAccountsStore } from '@/stores/cloudflareAccounts'
 import { useClaudeAccountsStore } from '@/stores/claudeAccounts'
 import { useCodexAccountsStore } from '@/stores/codexAccounts'
 import { useAppSettingsStore } from '@/stores/appSettings'
@@ -57,7 +58,7 @@ import RunDock from '@/components/run/RunDock.vue'
 import RunComposer from '@/components/run/RunComposer.vue'
 import RunFetchPanel from '@/components/run/RunFetchPanel.vue'
 import { findRepoBySlug, parseIssueOrPrUrl, repoSlug } from '@/lib/issueRefUrl'
-import type { RunHistoryRowView } from '@/components/run/types'
+import type { RunCloudflareChip, RunHistoryRowView } from '@/components/run/types'
 import BudgetBadge from '@/components/BudgetBadge.vue'
 import RunAttentionBanner from '@/components/RunAttentionBanner.vue'
 import EngineBanner from '@/components/run/EngineBanner.vue'
@@ -155,6 +156,7 @@ const glStore = useGitlabAccountsStore()
 const serversStore = useServersStore()
 const awsStore = useAwsAccountsStore()
 const azureStore = useAzureAccountsStore()
+const cloudflareStore = useCloudflareAccountsStore()
 const claudeStore = useClaudeAccountsStore()
 const codexAccounts = useCodexAccountsStore()
 const appSettings = useAppSettingsStore()
@@ -408,10 +410,28 @@ const azureChip = computed(() => {
   return { label: acc.label, subscription: acc.subscription_name ?? '', title, tag: others.length ? `+${others.length}` : undefined, count: 1 + others.length }
 })
 
+// The project's default Cloudflare account (isolated wrangler login per account).
+// Label + Cloudflare account name on the chip; account id, user and other
+// enabled accounts in the tooltip.
+const cloudflareChip = computed<RunCloudflareChip | null>(() => {
+  const id = project.value?.cloudflare_account_id
+  if (!id) return null
+  const acc = cloudflareStore.accounts.find((a) => a.id === id)
+  if (!acc) return null
+  const parts = [`Cloudflare: ${acc.label} (default)`]
+  if (acc.cfAccountName) parts.push(`account ${acc.cfAccountName}`)
+  if (acc.cfAccountId) parts.push(acc.cfAccountId)
+  if (!acc.loggedIn) parts.push('not signed in')
+  const others = otherCloudLabels(project.value?.cloudflare_account_ids, id, cloudflareStore.accounts)
+  const title = parts.join(' · ') + (acc.userEmail ? `\n${acc.userEmail}` : '')
+    + (others.length ? `\nAlso enabled: ${others.join(', ')}` : '')
+  return { label: acc.label, cfAccount: acc.cfAccountName ?? acc.cfAccountId ?? '', title, tag: others.length ? `+${others.length}` : undefined, count: 1 + others.length }
+})
+
 // The header shows the accounts / servers / cloud accounts above as bare icons
 // with a count (one per kind); a click opens a menu listing them by group.
 const accountCount = computed(() =>
-  activeAccounts.value.length + serverChips.value.length + (awsChip.value ? 1 : 0) + (azureChip.value ? 1 : 0),
+  activeAccounts.value.length + serverChips.value.length + (awsChip.value ? 1 : 0) + (azureChip.value ? 1 : 0) + (cloudflareChip.value ? 1 : 0),
 )
 
 const activeRunId = computed(() => route.params.runId as string | undefined)
@@ -2205,6 +2225,7 @@ onMounted(async () => {
   // Header chips: which VPS servers + AWS account this project is wired to.
   if (awsStore.accounts.length === 0) awsStore.fetch().catch(() => {})
   if (azureStore.accounts.length === 0) azureStore.fetch().catch(() => {})
+  if (cloudflareStore.accounts.length === 0) cloudflareStore.fetch().catch(() => {})
   loadProjectServers()
   repos.value = await projectStore.listRepos(projectId.value)
   // Opening the view is the one point where History takes the fresh activity
@@ -4034,6 +4055,7 @@ function handleRefInput(val: string) {
           :servers-title="serversTitle"
           :aws="awsChip"
           :azure="azureChip"
+          :cloudflare="cloudflareChip"
         />
       </template>
       <!-- What this session is linked to: Slack threads (only when there are

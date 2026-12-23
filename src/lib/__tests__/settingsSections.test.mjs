@@ -11,7 +11,7 @@ const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), '
 const AI = ['claude', 'codex', 'ai', 'engine', 'browser', 'prompts', 'usage']
 /** Browser is desktop-only. */
 const WEB_AI = AI.filter((id) => id !== 'browser')
-const CODE = ['github', 'gitlab', 'aws', 'azure']
+const CODE = ['github', 'gitlab', 'aws', 'azure', 'cloudflare']
 
 test('desktop: four groups, in order', () => {
   assert.deepEqual(desktopSettingsGroups().map((g) => g.id), ['app', 'ai', 'code', 'chat'])

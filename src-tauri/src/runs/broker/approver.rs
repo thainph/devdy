@@ -93,21 +93,25 @@ impl ModalApprover {
     }
 }
 
+/// The prompt for a command-line `Ask`. The command is shown with secrets in
+/// argv redacted (`policy::redacted_argv`) — the modal and its Remote copy
+/// both carry this input.
+pub(crate) fn command_prompt(req: &BrokerRequest, reason: &str) -> ActionPrompt {
+    let shown = super::policy::redacted_argv(&req.tool, &req.argv);
+    let cmd_display = format!("{} {}", req.tool, shown.join(" "));
+    let cmd_display = cmd_display.trim();
+    ActionPrompt {
+        title: format!("Cho phép `{cmd_display}`?"),
+        description: reason.to_string(),
+        display_name: format!("{} command", req.tool),
+        input: serde_json::json!({ "command": cmd_display }),
+    }
+}
+
 #[async_trait]
 impl Approver for ModalApprover {
     async fn approve(&self, req: &BrokerRequest, reason: &str) -> bool {
-        let cmd_display = format!("{} {}", req.tool, req.argv.join(" "));
-        let cmd_display = cmd_display.trim();
-        self.prompt(
-            req,
-            ActionPrompt {
-                title: format!("Cho phép `{cmd_display}`?"),
-                description: reason.to_string(),
-                display_name: format!("{} command", req.tool),
-                input: serde_json::json!({ "command": cmd_display }),
-            },
-        )
-        .await
+        self.prompt(req, command_prompt(req, reason)).await
     }
 
     async fn approve_action(&self, req: &BrokerRequest, prompt: ActionPrompt) -> bool {
@@ -128,18 +132,7 @@ impl ModalApprover {
 
         // 2. Emit the SAME event the sidecar permission flow uses. The frontend
         //    cannot tell the source apart; the modal renders identically.
-        let evt = PermissionRequestEvent {
-            run_id: self.run_id.clone(),
-            request_id: request_id.clone(),
-            tool_name: req.tool.clone(),
-            tool_input: prompt.input,
-            session_id: None,
-            cwd: self.cwd.clone(),
-            title: Some(prompt.title),
-            description: Some(prompt.description),
-            display_name: Some(prompt.display_name),
-            once_only: true,
-        };
+        let evt = permission_event(&self.run_id, &request_id, req, prompt, self.cwd.clone());
         let topic = format!("run:permission_request:{}", self.run_id);
         // Track it like a sidecar request: the emit is lost when no webview
         // listener is attached yet, and a (re)attached listener recovers it from
@@ -157,17 +150,7 @@ impl ModalApprover {
         };
         // A paired phone may answer it too (full-trust model, once only): put it
         // on the bus like a sidecar prompt.
-        publish_remote(
-            &self.app,
-            crate::remote::RemoteRunEvent::PermissionRequest {
-                run_id: self.run_id.clone(),
-                request_id: request_id.clone(),
-                tool: evt.tool_name.clone(),
-                input: evt.tool_input.clone(),
-                cwd: evt.cwd.clone(),
-                once_only: true,
-            },
-        );
+        publish_remote(&self.app, remote_prompt_event(&evt));
         if self.app.emit(&topic, evt).is_err() {
             // Emit failed → fail-closed deny (the guard cleans up).
             return false;
@@ -180,6 +163,41 @@ impl ModalApprover {
         //    prompt). The shim's own lifetime is bounded by its caller (e.g. the
         //    Bash tool timeout), so nothing waits forever unseen.
         rx.await.unwrap_or(false)
+    }
+}
+
+/// The modal's `PermissionRequestEvent` for a broker prompt.
+pub(crate) fn permission_event(
+    run_id: &str,
+    request_id: &str,
+    req: &BrokerRequest,
+    prompt: ActionPrompt,
+    cwd: Option<String>,
+) -> PermissionRequestEvent {
+    PermissionRequestEvent {
+        run_id: run_id.to_string(),
+        request_id: request_id.to_string(),
+        tool_name: req.tool.clone(),
+        tool_input: prompt.input,
+        session_id: None,
+        cwd,
+        title: Some(prompt.title),
+        description: Some(prompt.description),
+        display_name: Some(prompt.display_name),
+        once_only: true,
+    }
+}
+
+/// The copy of a broker prompt sent to a paired Controller: the same input the
+/// modal shows (argv already redacted by [`command_prompt`]).
+pub(crate) fn remote_prompt_event(evt: &PermissionRequestEvent) -> crate::remote::RemoteRunEvent {
+    crate::remote::RemoteRunEvent::PermissionRequest {
+        run_id: evt.run_id.clone(),
+        request_id: evt.request_id.clone(),
+        tool: evt.tool_name.clone(),
+        input: evt.tool_input.clone(),
+        cwd: evt.cwd.clone(),
+        once_only: true,
     }
 }
 
@@ -262,5 +280,49 @@ impl ApproverResolver for ModalApproverResolver {
 
     fn run_project(&self, run_id: &str) -> Option<String> {
         self.runs.lock().ok()?.get(run_id)?.project_id.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(tool: &str, argv: &[&str]) -> BrokerRequest {
+        serde_json::from_value(serde_json::json!({
+            "project_id": "p1",
+            "tool": tool,
+            "argv": argv,
+        }))
+        .expect("broker request")
+    }
+
+    #[test]
+    fn command_prompt_redacts_wrangler_secrets() {
+        let secret = "s3cr3t-VALUE";
+        let var = format!("TOKEN:{secret}");
+        let var_eq = format!("--var=TOKEN:{secret}");
+        for argv in [
+            vec!["deploy", "--var", var.as_str()],
+            vec!["versions", "upload", var_eq.as_str()],
+            vec!["kv", "key", "put", "k1", secret, "--remote"],
+            vec!["d1", "execute", "DB", "--remote", "--command", secret],
+            vec!["d1", "execute", "DB", "--remote", "--sql", secret],
+        ] {
+            let p = command_prompt(&req("wrangler", &argv), "needs confirmation");
+            let payload = format!("{} {} {}", p.title, p.description, p.input);
+            assert!(!payload.contains(secret), "{payload}");
+            assert!(p.input["command"].as_str().unwrap().starts_with("wrangler "));
+        }
+        let p = command_prompt(&req("wrangler", &["deploy", "--var", &var]), "r");
+        assert_eq!(p.input["command"], "wrangler deploy --var TOKEN:***");
+        assert_eq!(p.display_name, "wrangler command");
+    }
+
+    #[test]
+    fn command_prompt_keeps_other_tools_verbatim() {
+        let p = command_prompt(&req("gh", &["pr", "create", "--title", "x"]), "write");
+        assert_eq!(p.input["command"], "gh pr create --title x");
+        assert_eq!(p.title, "Cho phép `gh pr create --title x`?");
+        assert_eq!(p.description, "write");
     }
 }

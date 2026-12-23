@@ -428,6 +428,7 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
         gitlab_account: tg.gitlab_accounts,
         aws_account: tg.aws_accounts,
         azure_account: tg.azure_accounts,
+        cloudflare_account: tg.cloudflare_accounts,
       }
       const item = lists[kind].find((i) => i.id === itemId)
       if (item) item.enabled = enabled

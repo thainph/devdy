@@ -36,12 +36,14 @@ import { useAwsAccountsStore, isSsoLoginRequired, type AwsAccountPayload, type A
 import AwsProfileBulkAdd from '@/components/AwsProfileBulkAdd.vue'
 import AwsProfilePicker from '@/components/AwsProfilePicker.vue'
 import AzureAccountsSettings from '@/components/AzureAccountsSettings.vue'
+import CloudflareAccountsSettings from '@/components/CloudflareAccountsSettings.vue'
 import AppearanceSettings from '@/components/settings/AppearanceSettings.vue'
 import { applyReduceTransparency, applyTheme, applyTahoeSettings } from '@/lib/appTheme'
 import { DEFAULT_SETTINGS_SECTION, desktopSectionFromQuery, desktopSettingsGroups, type SettingsSectionId } from '@/lib/settingsSections'
 import { APPEARANCE_DEFAULTS, READING_SIZES, UI_SCALE_STEPS } from '@/lib/uiScale'
 import { broadcastScaleSettings, listenScaleSettings } from '@/lib/uiScaleRuntime'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
+import { useCloudflareAccountsStore } from '@/stores/cloudflareAccounts'
 import { useClaudeAccountsStore, type ClaudeValidation } from '@/stores/claudeAccounts'
 import { useCodexAccountsStore, type CodexValidation } from '@/stores/codexAccounts'
 import { codexStatusTone, codexPlanLabel, codexErrorCode, codexDeviceSecsLeft, formatSecsAsMMSS } from '@/lib/codexAccounts'
@@ -433,6 +435,8 @@ const awsCount = computed(() => awsStore.accounts.length)
 // The Azure section component owns its own fetch; the store is shared for the badge.
 const azureStore = useAzureAccountsStore()
 const azureCount = computed(() => azureStore.accounts.length)
+const cloudflareStore = useCloudflareAccountsStore()
+const cloudflareCount = computed(() => cloudflareStore.accounts.length)
 
 // --- GitHub accounts ---
 const ghStore = useGithubAccountsStore()
@@ -1356,7 +1360,7 @@ watch(() => settings.value.language, (v) => {
       <SettingsNav
         :groups="SETTINGS_GROUPS"
         :active="activeSection"
-        :counts="{ github: ghCount, gitlab: glCount, aws: awsCount, azure: azureCount }"
+        :counts="{ github: ghCount, gitlab: glCount, aws: awsCount, azure: azureCount, cloudflare: cloudflareCount }"
         @pick="activeSection = $event"
       />
 
@@ -2044,6 +2048,9 @@ watch(() => settings.value.language, (v) => {
 
         <!-- Azure Accounts section -->
         <AzureAccountsSettings v-show="activeSection === 'azure'" />
+
+        <!-- Cloudflare Accounts section -->
+        <CloudflareAccountsSettings v-show="activeSection === 'cloudflare'" />
 
         <!-- Claude Accounts section -->
         <Card v-show="activeSection === 'claude'" body-class="p-4 space-y-4">
