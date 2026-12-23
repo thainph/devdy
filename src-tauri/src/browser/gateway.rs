@@ -9,7 +9,7 @@
 //!   compared in constant time; revocation closes the run's sockets.
 //! - Never logs payloads or tokens.
 
-use super::manager::{get_setting, Manager};
+use super::manager::Manager;
 use super::ownership::now_ms;
 use super::rewrite::{BrowserEndpoint, TOKEN_HEADER};
 use super::scope::{Action, Scope, ScopeConfig};
@@ -36,6 +36,9 @@ use tokio_util::sync::CancellationToken;
 
 const TICK: Duration = Duration::from_millis(250);
 const MAX_MESSAGE: usize = 256 << 20;
+/// A client that doesn't take a frame for this long is dropped (the relay loop
+/// must keep ticking timeouts and honoring revocation).
+const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `base64url(HMAC-SHA256(secret, run_id))[..22]`: deterministic per run within
 /// an app lifetime, so the MCP config and `WarmKey` stay stable across resumes.
@@ -87,6 +90,13 @@ pub fn check_request(
     found.cloned().ok_or(Denied::Token)
 }
 
+/// Whether `run_id` still holds a token (re-checked once a connection is
+/// registered: a revocation between the request check and the registration
+/// would otherwise miss the new socket).
+pub fn still_authorized(tokens: &HashMap<String, String>, run_id: &str) -> bool {
+    tokens.values().any(|r| r == run_id)
+}
+
 /// Rewrite Chrome's `/json/version` for a client of the gateway.
 pub fn rewrite_version(mut v: Value, gateway_port: u16) -> Value {
     if let Some(o) = v.as_object_mut() {
@@ -114,14 +124,15 @@ pub struct GwShared {
     conns: Mutex<HashMap<u64, Conn>>,
     next_conn: std::sync::atomic::AtomicU64,
     manager: Manager,
-    db: Option<crate::db::Db>,
+    live: Arc<ScopeConfig>,
 }
 
 pub struct Gateway {
     secret: [u8; 32],
     inner: tokio::sync::OnceCell<Inner>,
     manager: Manager,
-    db: Option<crate::db::Db>,
+    /// Isolation / focus settings, updated in place (see `browser::on_setting_changed`).
+    pub live: Arc<ScopeConfig>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -129,14 +140,14 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Gateway {
-    pub fn new(manager: Manager, db: Option<crate::db::Db>) -> Self {
+    pub fn new(manager: Manager) -> Self {
         let mut secret = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut secret);
         Self {
             secret,
             inner: tokio::sync::OnceCell::new(),
             manager,
-            db,
+            live: Arc::new(ScopeConfig::default()),
         }
     }
 
@@ -153,7 +164,7 @@ impl Gateway {
                     conns: Mutex::new(HashMap::new()),
                     next_conn: Default::default(),
                     manager: self.manager.clone(),
-                    db: self.db.clone(),
+                    live: self.live.clone(),
                 });
                 let app = router(shared.clone());
                 tauri::async_runtime::spawn(async move {
@@ -189,6 +200,13 @@ impl Gateway {
     pub fn revoke_all(&self) {
         let Some(inner) = self.inner.get() else { return };
         lock(&inner.shared.tokens).clear();
+        self.close_all();
+    }
+
+    /// Close every socket, keeping tokens (isolation switched: playwright
+    /// reconnects under the new mode).
+    pub fn close_all(&self) {
+        let Some(inner) = self.inner.get() else { return };
         for c in lock(&inner.shared.conns).values() {
             c.cancel.cancel();
         }
@@ -248,16 +266,6 @@ async fn version(State(s): State<Arc<GwShared>>, headers: HeaderMap) -> Response
     }
 }
 
-async fn scope_config(db: Option<&crate::db::Db>) -> ScopeConfig {
-    let Some(db) = db else {
-        return ScopeConfig { isolation: true, steal_focus: false };
-    };
-    ScopeConfig {
-        isolation: get_setting(db, "browser_tab_isolation").await.as_deref() != Some("false"),
-        steal_focus: get_setting(db, "browser_steal_focus").await.as_deref() == Some("true"),
-    }
-}
-
 async fn ws_browser(State(s): State<Arc<GwShared>>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
     let run_id = match authorize(&s, &headers) {
         Ok(r) => r,
@@ -267,7 +275,7 @@ async fn ws_browser(State(s): State<Arc<GwShared>>, headers: HeaderMap, ws: WebS
         Ok(ep) => ep,
         Err(e) => return unavailable(&e),
     };
-    let cfg = scope_config(s.db.as_ref()).await;
+    let cfg = s.live.clone();
     let upstream_url = format!("ws://127.0.0.1:{}{}", ep.port, ep.ws_path);
     ws.max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
@@ -280,7 +288,7 @@ enum Step {
     Close,
 }
 
-async fn relay(s: Arc<GwShared>, client: WebSocket, upstream_url: String, run_id: String, cfg: ScopeConfig) {
+async fn relay(s: Arc<GwShared>, client: WebSocket, upstream_url: String, run_id: String, cfg: Arc<ScopeConfig>) {
     use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message as UpMsg};
     let up_cfg = WebSocketConfig {
         max_message_size: Some(MAX_MESSAGE),
@@ -303,6 +311,13 @@ async fn relay(s: Arc<GwShared>, client: WebSocket, upstream_url: String, run_id
             cancel: cancel.clone(),
         },
     );
+    if !still_authorized(&lock(&s.tokens), &run_id) {
+        lock(&s.conns).remove(&id);
+        tracing::debug!(event = "browser_gateway_revoked_on_open", run_id = %run_id);
+        let (mut cl_tx, _) = client.split();
+        let _ = cl_tx.close().await;
+        return;
+    }
     {
         let ownership = s.manager.shared.ownership.clone();
         lock(&ownership).connection_opened(&run_id);
@@ -344,9 +359,17 @@ async fn relay(s: Arc<GwShared>, client: WebSocket, upstream_url: String, run_id
             Step::Close => break,
         };
         for a in actions {
+            // Sends race revocation and a slow-client deadline, so a client
+            // that stops reading can't hold the relay (and its tick) forever.
             let ok = match a {
-                Action::ToClient(v) => cl_tx.send(Message::Text(v.to_string())).await.is_ok(),
-                Action::ToUpstream(v) => up_tx.send(UpMsg::Text(v.to_string())).await.is_ok(),
+                Action::ToClient(v) => tokio::select! {
+                    r = tokio::time::timeout(SEND_TIMEOUT, cl_tx.send(Message::Text(v.to_string()))) => matches!(r, Ok(Ok(()))),
+                    _ = cancel.cancelled() => false,
+                },
+                Action::ToUpstream(v) => tokio::select! {
+                    r = tokio::time::timeout(SEND_TIMEOUT, up_tx.send(UpMsg::Text(v.to_string()))) => matches!(r, Ok(Ok(()))),
+                    _ = cancel.cancelled() => false,
+                },
                 Action::CloseClient(reason) => {
                     tracing::debug!(event = "browser_gateway_close_client", reason = %reason);
                     break 'outer;
@@ -412,6 +435,15 @@ mod tests {
             check_request(Some("127.0.0.1:4000"), None, Some("tok"), 4000, &HashMap::new()),
             Err(Denied::Token)
         );
+    }
+
+    #[test]
+    fn revocation_is_rechecked_after_registration() {
+        let mut tokens = HashMap::from([("tok".to_string(), "run-1".to_string())]);
+        assert!(still_authorized(&tokens, "run-1"));
+        assert!(!still_authorized(&tokens, "run-2"));
+        tokens.retain(|_, r| r != "run-1");
+        assert!(!still_authorized(&tokens, "run-1"));
     }
 
     #[test]

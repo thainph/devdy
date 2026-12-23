@@ -1891,6 +1891,7 @@ async fn apply_bundle(
 
     import_settings(db, &bundle, &mut report).await;
     crate::remote::live_lists::emit_appearance_changed(&app);
+    crate::browser::reload_settings(db).await;
 
     for entry in &bundle.skills {
         let result = import_skill(&app, db, entry).await;

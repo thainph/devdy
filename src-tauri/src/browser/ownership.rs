@@ -240,6 +240,25 @@ impl Ownership for OwnershipRegistry {
         self.dirty = true;
     }
 
+    fn claim_popup(&mut self, target_id: &str, run_id: &str, opener_id: &str) {
+        // Just below the opener: the run's current tab stays first on reconnect
+        // until the popup itself is used.
+        let at = self
+            .records
+            .get(opener_id)
+            .map(|r| r.last_active_at.saturating_sub(1))
+            .unwrap_or(0);
+        self.records.insert(
+            target_id.to_string(),
+            Record {
+                run_id: run_id.to_string(),
+                generation: self.generation,
+                last_active_at: at,
+            },
+        );
+        self.dirty = true;
+    }
+
     fn release(&mut self, target_id: &str) {
         if self.records.remove(target_id).is_some() {
             self.dirty = true;
@@ -354,6 +373,26 @@ mod tests {
         assert_eq!(r.tabs_of("run"), vec!["B".to_string()]);
         assert_eq!(r.forget_run("run"), vec!["B".to_string()]);
         assert!(r.tabs_of("run").is_empty());
+    }
+
+    #[test]
+    fn popups_rank_below_their_opener_until_used() {
+        let mut r = OwnershipRegistry::new(None);
+        r.attach_instance("g", 1);
+        r.claim("opener", "run");
+        r.records.get_mut("opener").unwrap().last_active_at = 1_000;
+        r.claim("current", "run");
+        r.set_active("current", now_ms() + 10_000);
+        r.claim_popup("popup", "run", "opener");
+        assert_eq!(r.records["popup"].last_active_at, 999);
+        assert_eq!(r.owned_by_recent_first("run"), vec!["current", "opener", "popup"]);
+        r.claim_popup("orphan", "run", "gone");
+        assert_eq!(r.records["orphan"].last_active_at, 0);
+        r.set_active("popup", now_ms() + 20_000);
+        assert_eq!(r.owned_by_recent_first("run")[0], "popup");
+        // A created tab is the newest.
+        r.claim("created", "other");
+        assert!(r.records["created"].last_active_at > 999);
     }
 
     #[test]
