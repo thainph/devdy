@@ -258,9 +258,19 @@ pub async fn install_into(dir: &Path) -> Result<ManagedWranglerStatus, String> {
                 tail.into_iter().rev().collect::<Vec<_>>().join("\n")
             ))
         }
-        Ok(Ok(_)) => resolve_install_in(&staging, PathBuf::from("/"))
-            .map(|_| ())
-            .map_err(|e| format!("installed wrangler is unusable: {}", e.detail())),
+        Ok(Ok(_)) => match resolve_install_in(&staging, lease.bin.clone()) {
+            Err(e) => Err(format!("installed wrangler is unusable: {}", e.detail())),
+            // The staged entry really runs and reports the pinned version (E1
+            // env; `--version` reads no config) — checked BEFORE the swap, so
+            // a broken install never replaces a working one.
+            Ok(w) => {
+                let cwd = crate::cloudflare_sandbox::registered_empty_dir()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| staging.clone());
+                let _ = std::fs::create_dir_all(&cwd);
+                staged_version_ok(&w.node_path, &w.entry_js, &cwd, Some(&lease)).await
+            }
+        },
     };
     if let Err(e) = result {
         let _ = std::fs::remove_dir_all(&staging);
@@ -276,17 +286,22 @@ pub async fn install_into(dir: &Path) -> Result<ManagedWranglerStatus, String> {
         return Err(e.to_string());
     }
     let _ = std::fs::remove_dir_all(&old);
-    // The installed entry really runs and reports the pinned version (E1 env,
-    // in the shared empty dir: `--version` reads no config).
-    if let Some(empty) = crate::cloudflare_sandbox::registered_empty_dir() {
-        let _ = std::fs::create_dir_all(empty);
-        let out = ManagedRunner.run(empty, &E1Command::Version, Duration::from_secs(60)).await?;
-        let reported = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !out.success || reported != WRANGLER_PIN {
-            return Err(format!("installed wrangler did not report version {WRANGLER_PIN}"));
-        }
-    }
     Ok(status_in(dir))
+}
+
+/// `wrangler --version` of an install (by its node + entry) reports the pin.
+async fn staged_version_ok(
+    node: &Path,
+    entry_js: &Path,
+    cwd: &Path,
+    lease: Option<&crate::engines::EngineLease>,
+) -> Result<(), String> {
+    let out = run_entry(node, entry_js, lease, cwd, &E1Command::Version, Duration::from_secs(60)).await?;
+    let reported = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.success || reported != WRANGLER_PIN {
+        return Err(format!("installed wrangler did not report version {WRANGLER_PIN}"));
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------- E1 runner --
@@ -355,36 +370,79 @@ impl WranglerRunner for ManagedRunner {
             WranglerUnavailable::Missing => format!("{CLOUDFLARE_WRANGLER_MISSING}: {}", e.detail()),
             other => other.detail(),
         })?;
-        let node_dir = w
-            .node_path
-            .parent()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let path = format!("{node_dir}:/usr/bin:/bin:/usr/sbin:/sbin");
-        let mut c = tokio::process::Command::new(&w.node_path);
-        c.arg(&w.entry_js)
-            .args(e1_args(cmd, dir))
-            .env_clear()
-            .envs(e1_env(dir, &path))
-            .current_dir(dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        if let Some(l) = &lease {
-            crate::runs::sidecar::inherit_lease_fds(&mut c, &[l]);
-        }
-        let out = match tokio::time::timeout(timeout, c.output()).await {
-            Ok(Ok(o)) => o,
-            Ok(Err(e)) => return Err(format!("failed to run wrangler: {e}")),
-            Err(_) => return Err(format!("wrangler timed out after {}s", timeout.as_secs())),
+        run_entry(&w.node_path, &w.entry_js, lease.as_ref(), dir, cmd, timeout).await
+    }
+}
+
+/// Run one E1 command with a given node + wrangler entry (E1 env, cwd `dir`).
+async fn run_entry(
+    node: &Path,
+    entry_js: &Path,
+    lease: Option<&crate::engines::EngineLease>,
+    dir: &Path,
+    cmd: &E1Command,
+    timeout: Duration,
+) -> Result<E1Output, String> {
+    let node_dir = node.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let path = format!("{node_dir}:/usr/bin:/bin:/usr/sbin:/sbin");
+    let mut c = tokio::process::Command::new(node);
+    c.arg(entry_js)
+        .args(e1_args(cmd, dir))
+        .env_clear()
+        .envs(e1_env(dir, &path))
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(l) = lease {
+        crate::runs::sidecar::inherit_lease_fds(&mut c, &[l]);
+    }
+    let out = match tokio::time::timeout(timeout, c.output()).await {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => return Err(format!("failed to run wrangler: {e}")),
+        Err(_) => return Err(format!("wrangler timed out after {}s", timeout.as_secs())),
+    };
+    Ok(E1Output {
+        success: out.status.success(),
+        stdout: out.stdout,
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
+}
+
+#[cfg(test)]
+mod staged_version_tests {
+    use super::*;
+
+    /// The pre-swap check runs the staged entry: the pinned version passes,
+    /// another version or a crashing entry fails (so the old install stays).
+    #[tokio::test]
+    async fn staged_entry_must_report_the_pin() {
+        let Some(node) = std::env::var_os("DEVDY_TEST_NODE")
+            .map(PathBuf::from)
+            .or_else(|| {
+                let out = std::process::Command::new("/bin/sh").args(["-c", "command -v node"]).output().ok()?;
+                let p = String::from_utf8(out.stdout).ok()?.trim().to_string();
+                (!p.is_empty()).then(|| PathBuf::from(p))
+            })
+        else {
+            eprintln!("skipped: no node on PATH");
+            return;
         };
-        drop(lease);
-        Ok(E1Output {
-            success: out.status.success(),
-            stdout: out.stdout,
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        })
+        let dir = std::env::temp_dir().join(format!("devdy-staged-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+        let good = entry("good.js", &format!("console.log('{WRANGLER_PIN}')"));
+        let other = entry("other.js", "console.log('4.0.0')");
+        let broken = entry("broken.js", "process.exit(3)");
+        assert!(staged_version_ok(&node, &good, &dir, None).await.is_ok());
+        assert!(staged_version_ok(&node, &other, &dir, None).await.is_err());
+        assert!(staged_version_ok(&node, &broken, &dir, None).await.is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
