@@ -838,6 +838,169 @@ pub async fn resolve_azure_for_project(
     }))
 }
 
+// ============================================================================
+// Cloudflare: isolated per-account wrangler config dir + short-lived OAuth
+// access tokens (plan §4.5). The broker never hands out the dir — only an
+// access token minted under the account lock, after Allow / approval.
+// ============================================================================
+
+/// Env var a command sets to pick one of the project's enabled Cloudflare
+/// accounts (`DEVDY_CLOUDFLARE_ACCOUNT=prod wrangler deploy`).
+pub const CLOUDFLARE_ACCOUNT_ENV: &str = "DEVDY_CLOUDFLARE_ACCOUNT";
+/// Deny codes of the Cloudflare path (secret-free, machine-detectable prefixes).
+pub const NO_CLOUDFLARE_ACCOUNT: &str = "no_cloudflare_account";
+pub const CLOUDFLARE_ACCOUNT_UNVALIDATED: &str = "cloudflare_account_unvalidated";
+pub const CLOUDFLARE_LOGIN_REQUIRED: &str = "cloudflare_login_required";
+pub const CLOUDFLARE_WRANGLER_UNSUPPORTED: &str = "cloudflare_wrangler_unsupported";
+pub const CLOUDFLARE_ENV_FILE_UNREADABLE: &str = "cloudflare_env_file_unreadable";
+
+/// Non-secret metadata of a project's Cloudflare account.
+pub struct CloudflareRuntimeMetadata {
+    pub account_id: String,
+    pub account_label: String,
+    pub cf_account_id: Option<String>,
+    pub cf_account_name: Option<String>,
+}
+
+/// What the shim needs to run wrangler as the account. `api_token` is a secret.
+pub struct ResolvedCloudflare {
+    pub api_token: String,
+    pub cf_account_id: String,
+}
+
+/// The project's enabled Cloudflare accounts plus its default. Ordered by label.
+pub async fn cloudflare_accounts_for(
+    db: &Db,
+    project_id: &str,
+) -> Result<Vec<CloudflareRuntimeMetadata>, String> {
+    let rows = sqlx::query(
+        "SELECT a.id, a.label, a.cf_account_id, a.cf_account_name \
+         FROM cloudflare_accounts a \
+         WHERE a.id IN (SELECT account_id FROM project_cloudflare_accounts WHERE project_id = ?1) \
+            OR a.id = (SELECT cloudflare_account_id FROM projects WHERE id = ?1) \
+         ORDER BY a.label COLLATE NOCASE, a.id",
+    )
+    .bind(project_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
+    Ok(rows
+        .iter()
+        .map(|row| CloudflareRuntimeMetadata {
+            account_id: row.get("id"),
+            account_label: row.get("label"),
+            cf_account_id: non_empty(row.get("cf_account_id")),
+            cf_account_name: non_empty(row.get("cf_account_name")),
+        })
+        .collect())
+}
+
+/// The Cloudflare account one call uses: the one `selector` names (id, label,
+/// Cloudflare account name or id, case-insensitive) — which must be enabled —
+/// else the project's default. Unlike AWS / Azure there is no "first account"
+/// fallback with several enabled: no selector and no valid default → refused.
+pub async fn pick_cloudflare_account(
+    db: &Db,
+    project_id: &str,
+    selector: Option<&str>,
+) -> Result<Option<CloudflareRuntimeMetadata>, String> {
+    let default = project_default_account(db, project_id, "cloudflare_account_id").await?;
+    let accounts = cloudflare_accounts_for(db, project_id).await?;
+    let has_selector = selector.map(str::trim).is_some_and(|s| !s.is_empty());
+    let default_valid = default
+        .as_deref()
+        .is_some_and(|d| accounts.iter().any(|a| a.account_id == d));
+    if accounts.len() > 1 && !has_selector && !default_valid {
+        return Err(unknown_cloud_account_reason(
+            "Cloudflare",
+            CLOUDFLARE_ACCOUNT_ENV,
+            "(none — no default account)",
+            accounts.iter().map(cloudflare_display),
+        ));
+    }
+    let idx = pick_cloud_index(
+        &accounts,
+        |a| &a.account_id,
+        |a| {
+            [Some(a.account_label.as_str()), a.cf_account_name.as_deref(), a.cf_account_id.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect()
+        },
+        default.as_deref(),
+        selector,
+    )
+    .map_err(|want| {
+        unknown_cloud_account_reason("Cloudflare", CLOUDFLARE_ACCOUNT_ENV, want, accounts.iter().map(cloudflare_display))
+    })?;
+    Ok(idx.map(|i| accounts.into_iter().nth(i).expect("index in range")))
+}
+
+/// `"label" (Cloudflare account name)` for prompts, deny reasons and the
+/// account context: never Devdy's internal id or the user's email.
+pub fn cloudflare_display(a: &CloudflareRuntimeMetadata) -> String {
+    match a.cf_account_name.as_deref().or(a.cf_account_id.as_deref()) {
+        Some(n) => format!("\"{}\" ({n})", a.account_label),
+        None => format!("\"{}\"", a.account_label),
+    }
+}
+
+/// The account dir of a Cloudflare account (registered root).
+pub fn cloudflare_account_dir(account_id: &str) -> Result<std::path::PathBuf, String> {
+    let root = crate::cloudflare_sandbox::registered_accounts_root()
+        .ok_or_else(|| "Cloudflare account root not initialized".to_string())?;
+    crate::cloudflare_sandbox::account_dir_in(root, account_id)
+        .ok_or_else(|| "invalid Cloudflare account id".to_string())
+}
+
+/// Pre-approval check of a credential-needing wrangler call — metadata and the
+/// LOCAL login state only (no wrangler run, no refresh). `Err(code: detail)`.
+pub async fn cloudflare_precheck(
+    db: &Db,
+    project_id: &str,
+    selector: Option<&str>,
+) -> Result<CloudflareRuntimeMetadata, String> {
+    let Some(meta) = pick_cloudflare_account(db, project_id, selector).await? else {
+        return Err(format!(
+            "{NO_CLOUDFLARE_ACCOUNT}: no Cloudflare account is enabled for this project — link one in Devdy project settings"
+        ));
+    };
+    if meta.cf_account_id.is_none() {
+        return Err(format!(
+            "{CLOUDFLARE_ACCOUNT_UNVALIDATED}: Cloudflare account \"{}\" has no Cloudflare account selected — validate it in Devdy → Settings → Cloudflare",
+            meta.account_label
+        ));
+    }
+    let dir = cloudflare_account_dir(&meta.account_id)?;
+    if !crate::cloudflare_sandbox::is_logged_in(&dir) {
+        return Err(format!(
+            "{CLOUDFLARE_LOGIN_REQUIRED}: Cloudflare account \"{}\" is not signed in — sign in again from Devdy → Settings → Cloudflare",
+            meta.account_label
+        ));
+    }
+    Ok(meta)
+}
+
+/// Mint (or reuse) the access token of `meta` — only after Allow / approval.
+/// `Err` carries a [`crate::cloudflare::token::CfTokenError`] code, never
+/// wrangler output.
+pub async fn resolve_cloudflare_token(meta: &CloudflareRuntimeMetadata) -> Result<ResolvedCloudflare, String> {
+    let cf_account_id = meta
+        .cf_account_id
+        .clone()
+        .ok_or_else(|| CLOUDFLARE_ACCOUNT_UNVALIDATED.to_string())?;
+    let dir = cloudflare_account_dir(&meta.account_id)?;
+    let runner = crate::cloudflare::token::runner_for(&dir);
+    let token = crate::cloudflare::token::access_token(&meta.account_id, &dir, runner.as_ref(), chrono::Utc::now)
+        .await
+        .map_err(|e| e.code().to_string())?;
+    Ok(ResolvedCloudflare {
+        api_token: token,
+        cf_account_id,
+    })
+}
+
 /// Deny-reason marker: the command named an account ([`GIT_ACCOUNT_ENV`]) that
 /// is not enabled for the project. The reason lists the enabled accounts
 /// (labels/usernames only, never a secret).
@@ -1381,10 +1544,10 @@ pub async fn build_account_context(
     let account_block = format!(
         "This project is configured with pre-attached credentials managed by Devdy:\n\
          {}\n\n\
-         Use gh / glab / git / aws / az / terraform as normal — the correct project account is already wired, \
+         Use gh / glab / git / aws / az / terraform / wrangler as normal — the correct project account is already wired, \
          you do NOT need to login or provide a token/credential. Some credential-touching \
          commands are blocked because Devdy manages the login (e.g. `gh auth login`, `aws configure set`, \
-         `az login`, `az account set`); others that print or mint credentials (e.g. `gh auth token`, \
+         `az login`, `az account set`, `wrangler login`, `wrangler auth token`); others that print or mint credentials (e.g. `gh auth token`, \
          `aws sts assume-role`, `az account get-access-token`) ask the user first. \
          This machine should not rely on global credentials for these tools; outside this wiring \
          calls may fail (fail-closed). Run these tools directly, never through a login shell \
@@ -1478,7 +1641,38 @@ async fn cloud_account_lines(db: &Db, project_id: &str) -> Vec<String> {
             ));
         }
     }
-    if multi_aws || multi_azure {
+    let cloudflare = cloudflare_accounts_for(db, project_id).await.unwrap_or_default();
+    let cloudflare_default = pick_cloudflare_account(db, project_id, None)
+        .await
+        .ok()
+        .flatten()
+        .map(|a| a.account_id);
+    let multi_cloudflare = cloudflare.len() > 1;
+    for a in &cloudflare {
+        lines.push(cloudflare_account_line(
+            a,
+            multi_cloudflare && cloudflare_default.as_deref() == Some(&a.account_id),
+        ));
+    }
+    if !cloudflare.is_empty() {
+        lines.push(format!(
+            "Run `wrangler` directly without logging in: Devdy runs its own managed wrangler v{} \
+             (a project's local wrangler is not used) and passes a short-lived token per command. \
+             `wrangler login` / `logout` / `auth …` and `--env-file` are blocked; deploys and other \
+             writes ask the user first. Prefer `wrangler dev --local`. A wrangler started any other \
+             way (`npx wrangler`, node_modules/.bin) has no valid credential.",
+            crate::cloudflare::wrangler::WRANGLER_PIN
+        ));
+        if multi_cloudflare {
+            lines.push(format!(
+                "Several Cloudflare accounts are enabled. `wrangler` uses the default Cloudflare \
+                 account unless you pick another one: prefix the command with \
+                 `{CLOUDFLARE_ACCOUNT_ENV}=<label>` (e.g. `{CLOUDFLARE_ACCOUNT_ENV}=prod wrangler \
+                 deployments list`). An unknown account is refused."
+            ));
+        }
+    }
+    if multi_aws || multi_azure || multi_cloudflare {
         lines.push(
             "Choose the cloud account that owns the resources you are working on. The devdy MCP \
              tool `cloud_accounts_list` lists these accounts again."
@@ -1508,6 +1702,16 @@ fn aws_account_line(meta: &AwsRuntimeMetadata, is_default: bool) -> String {
         "- AWS: account \"{}\" ({account}) in {} via {auth}{default}",
         meta.account_label, meta.region
     )
+}
+
+fn cloudflare_account_line(meta: &CloudflareRuntimeMetadata, is_default: bool) -> String {
+    let target = match (&meta.cf_account_name, &meta.cf_account_id) {
+        (Some(name), Some(id)) => format!("Cloudflare account \"{name}\" ({id})"),
+        (None, Some(id)) => format!("Cloudflare account {id}"),
+        _ => "no Cloudflare account selected yet".to_string(),
+    };
+    let default = if is_default { " — default" } else { "" };
+    format!("- Cloudflare: account \"{}\" targeting {target}{default}", meta.account_label)
 }
 
 fn azure_account_line(meta: &AzureRuntimeMetadata, is_default: bool) -> String {
@@ -2407,5 +2611,58 @@ mod tests {
         assert_eq!(a.id, "a1");
         let e = pick_aws_account(&db, "p1", Some("other")).await.err().unwrap();
         assert!(e.starts_with(UNKNOWN_CLOUD_ACCOUNT), "{e}");
+    }
+
+    async fn cloudflare_db() -> Db {
+        let db = mem_db().await;
+        for sql in [
+            "ALTER TABLE projects ADD COLUMN cloudflare_account_id TEXT",
+            "CREATE TABLE cloudflare_accounts (id TEXT PRIMARY KEY, label TEXT, cf_account_id TEXT, cf_account_name TEXT, user_email TEXT)",
+            "CREATE TABLE project_cloudflare_accounts (project_id TEXT, account_id TEXT, created_at TEXT)",
+            "INSERT INTO cloudflare_accounts VALUES ('c1', 'main', 'cf-1', 'Main Co', 'me@example.com'), ('c2', 'prod', 'cf-2', 'Prod Co', 'me@example.com')",
+            "INSERT INTO projects (id, cloudflare_account_id) VALUES ('p1', 'c2')",
+            "INSERT INTO project_cloudflare_accounts (project_id, account_id) VALUES ('p1', 'c1'), ('p1', 'c2')",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+        db
+    }
+
+    #[tokio::test]
+    async fn cloudflare_pick_and_context() {
+        let db = cloudflare_db().await;
+        assert_eq!(pick_cloudflare_account(&db, "p1", None).await.unwrap().unwrap().account_id, "c2");
+        assert_eq!(pick_cloudflare_account(&db, "p1", Some("MAIN")).await.unwrap().unwrap().account_id, "c1");
+        assert_eq!(pick_cloudflare_account(&db, "p1", Some("Main Co")).await.unwrap().unwrap().account_id, "c1");
+        let e = pick_cloudflare_account(&db, "p1", Some("nobody")).await.err().unwrap();
+        assert!(e.starts_with(UNKNOWN_CLOUD_ACCOUNT), "{e}");
+        assert!(e.contains(CLOUDFLARE_ACCOUNT_ENV));
+        // Display never carries the internal id or the email.
+        let a = pick_cloudflare_account(&db, "p1", None).await.unwrap().unwrap();
+        assert_eq!(cloudflare_display(&a), "\"prod\" (Prod Co)");
+        let ctx = build_account_context(&db, "p1", None).await.unwrap();
+        assert!(ctx.contains("- Cloudflare: account \"prod\" targeting Cloudflare account \"Prod Co\" (cf-2) — default\n"), "{ctx}");
+        assert!(ctx.contains("DEVDY_CLOUDFLARE_ACCOUNT=prod wrangler"), "{ctx}");
+        assert!(ctx.contains("`wrangler login`, `wrangler auth token`"), "{ctx}");
+        assert!(ctx.contains("cloud_accounts_list"), "{ctx}");
+        assert!(!ctx.contains("me@example.com") && !ctx.contains("c1") , "{ctx}");
+    }
+
+    /// Several enabled, no selector, default not enabled → refused, never "the first".
+    #[tokio::test]
+    async fn cloudflare_pick_without_valid_default_is_refused() {
+        let db = cloudflare_db().await;
+        sqlx::query("UPDATE projects SET cloudflare_account_id = 'gone' WHERE id = 'p1'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let e = pick_cloudflare_account(&db, "p1", None).await.err().unwrap();
+        assert!(e.starts_with(UNKNOWN_CLOUD_ACCOUNT), "{e}");
+        // A single enabled account is still used.
+        sqlx::query("DELETE FROM project_cloudflare_accounts WHERE account_id = 'c2'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(pick_cloudflare_account(&db, "p1", None).await.unwrap().unwrap().account_id, "c1");
     }
 }

@@ -14,7 +14,9 @@ pub fn format_audit_line(
     decision: &str,
     reason: Option<&str>,
 ) -> String {
-    let argv_joined = argv.join(" ");
+    // argv may carry secrets (`wrangler --var K:V`, `kv key put <k> <value>`…):
+    // only the redacted form is ever logged.
+    let argv_joined = super::policy::redacted_argv(tool, argv).join(" ");
     match reason {
         Some(r) => format!(
             "broker run={run_id} tool={tool} argv=[{argv_joined}] decision={decision} reason={r}"
@@ -51,6 +53,14 @@ mod tests {
         assert!(line.contains("decision=ask"));
         assert!(line.contains("tool=gh"));
         assert!(!line.contains("token="), "audit line must not carry a token field");
+    }
+
+    #[test]
+    fn audit_line_uses_the_redacted_argv() {
+        let argv: Vec<String> = ["deploy", "--var", "API_KEY:s3cret-value"].iter().map(|s| s.to_string()).collect();
+        let line = format_audit_line("run-1", "wrangler", &argv, "ask", None);
+        let redacted = super::super::policy::redacted_argv("wrangler", &argv).join(" ");
+        assert!(line.contains(&format!("argv=[{redacted}]")), "{line}");
     }
 
     #[test]
