@@ -11,7 +11,7 @@ pub mod scope;
 
 use crate::db::Db;
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -21,8 +21,10 @@ pub const KEY_TAB_ISOLATION: &str = "browser_tab_isolation";
 pub const KEY_KEEP_ON_QUIT: &str = "browser_keep_on_quit";
 pub const KEY_STEAL_FOCUS: &str = "browser_steal_focus";
 
-/// Whole quit budget: the graceful close (tabs, `Browser.close`, signals) and
-/// the blocking fallback together stay under ~8 s.
+/// Quit budget of the graceful close (tabs, `Browser.close`, signals). When it
+/// runs out, the blocking fallback adds one `ps` read and
+/// [`QUIT_FALLBACK_WAIT`] before SIGKILL: worst case ≈ 7.6 s in all (the
+/// keep-on-quit choice is read from memory, not the DB).
 const QUIT_BUDGET: Duration = Duration::from_secs(6);
 const QUIT_FALLBACK_WAIT: Duration = Duration::from_millis(1500);
 
@@ -32,6 +34,8 @@ pub struct BrowserService {
     pub db: Db,
     /// Last applied `browser_enabled`: 0 unknown, 1 off, 2 on.
     enabled: AtomicU8,
+    /// Last applied `browser_keep_on_quit` (read at quit without the DB).
+    keep_on_quit: AtomicBool,
 }
 
 static SERVICE: OnceLock<Arc<BrowserService>> = OnceLock::new();
@@ -45,6 +49,7 @@ pub fn init(app: &tauri::AppHandle, app_data_dir: &Path, db: Db) {
         gateway,
         db: db.clone(),
         enabled: AtomicU8::new(0),
+        keep_on_quit: AtomicBool::new(false),
     }));
     // Load the live settings (isolation, focus, enabled) from the DB.
     tauri::async_runtime::spawn(async move { reload_settings(&db).await });
@@ -131,6 +136,12 @@ pub fn setting_effects(key: &str, value: &str, enabled: Option<bool>, isolation:
 /// sockets on an isolation switch and starts the tested playwright install
 /// when enabled (so the next turn is rewritten).
 pub fn on_setting_changed(key: &str, value: &str) {
+    if key == KEY_KEEP_ON_QUIT {
+        if let Some(svc) = service() {
+            svc.keep_on_quit.store(value == "true", Ordering::SeqCst);
+        }
+        return;
+    }
     if !matches!(key, KEY_ENABLED | KEY_TAB_ISOLATION | KEY_STEAL_FOCUS) {
         return;
     }
@@ -172,7 +183,12 @@ pub fn on_setting_changed(key: &str, value: &str) {
 /// Re-apply the browser settings from the DB (startup, and after a device
 /// sync or settings-backup import wrote them without `update_setting`).
 pub async fn reload_settings(db: &Db) {
-    for (key, default) in [(KEY_ENABLED, "false"), (KEY_TAB_ISOLATION, "true"), (KEY_STEAL_FOCUS, "false")] {
+    for (key, default) in [
+        (KEY_ENABLED, "false"),
+        (KEY_TAB_ISOLATION, "true"),
+        (KEY_STEAL_FOCUS, "false"),
+        (KEY_KEEP_ON_QUIT, "false"),
+    ] {
         let value = manager::get_setting(db, key).await.unwrap_or_else(|| default.to_string());
         on_setting_changed(key, &value);
     }
@@ -189,15 +205,7 @@ pub fn settings_imported() {
 /// bounded by [`QUIT_BUDGET`] + [`QUIT_FALLBACK_WAIT`].
 pub fn shutdown_on_quit() {
     let Some(svc) = service() else { return };
-    let db = svc.db.clone();
-    let keep = tauri::async_runtime::block_on(async move {
-        tokio::time::timeout(Duration::from_secs(1), manager::get_setting(&db, KEY_KEEP_ON_QUIT))
-            .await
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some("true")
-    });
+    let keep = svc.keep_on_quit.load(Ordering::SeqCst);
     let m = svc.manager.clone();
     let done = tauri::async_runtime::block_on(async move {
         tokio::time::timeout(QUIT_BUDGET, m.quit(keep)).await.is_ok()

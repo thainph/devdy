@@ -195,8 +195,11 @@ pub async fn stop_background_processes(
     let (browser, targets) = split_browser(tracker.targets(Some(&ids)));
     let mut stopped_browser = 0;
     if !browser.is_empty() {
-        stopped_browser = browser.iter().map(|t| t.pids.len()).sum();
-        stop_browser_gracefully().await?;
+        match stop_browser_gracefully().await {
+            Ok(()) => stopped_browser = browser.iter().map(|t| t.pids.len()).sum(),
+            // The other selected entries are still stopped.
+            Err(e) => tracing::warn!(event = "browser_stop_failed", reason = %e),
+        }
     }
     for t in &targets {
         if t.kind == ProcKind::Run && t.state == ProcState::Active {
