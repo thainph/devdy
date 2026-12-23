@@ -54,7 +54,7 @@ watch(
 const current = computed(() => (props.toggles?.project_id === props.projectId ? props.toggles : null))
 const rows = computed(() => (current.value ? toggleRows(current.value, props.group) : []))
 
-const isAccount = computed(() => ['github', 'gitlab', 'aws', 'azure'].includes(props.group))
+const isAccount = computed(() => ['github', 'gitlab', 'aws', 'azure', 'cloudflare'].includes(props.group))
 
 /** Claude: which account applies while none is linked. */
 const claudeHint = computed(() => {

@@ -14,6 +14,7 @@ test('chips follow the desktop order with +N for other enabled accounts', () => 
       servers: [{ key: 's1', label: 'prod', status: 'online', title: 'staging · online' }],
       aws: { label: 'aws-dev', count: 1, title: 'aws-dev · ap-1' },
       azure: { label: 'az', count: 2 },
+      cloudflare: { label: 'edge', count: 3, title: 'edge · Acme' },
     },
     'Unknown',
   )
@@ -25,6 +26,7 @@ test('chips follow the desktop order with +N for other enabled accounts', () => 
       ['server', 'success', 'prod', 0],
       ['aws', 'primary', 'aws-dev', 0],
       ['azure', 'primary', 'az', 1],
+      ['cloudflare', 'primary', 'edge', 2],
     ],
   )
   assert.equal(chips[2].title, 'staging · online')
@@ -86,6 +88,7 @@ test('wire links are narrowed to known fields', () => {
       github: { id: 'g1', label: 'work', count: 2, username: 'leak' },
       gitlab: { count: 'x' },
       azure: { label: 'az', count: 1 },
+      cloudflare: { id: 'f1', label: 'edge', count: 2 },
       aws: { label: 'aws-dev', count: 1.7 },
       servers: [
         { id: 'v1', label: 'prod', role: 'staging', status: 'online', host: 'leak' },
@@ -97,6 +100,7 @@ test('wire links are narrowed to known fields', () => {
       github: { label: 'work', count: 2 },
       aws: { label: 'aws-dev', count: 1 },
       azure: { label: 'az', count: 1 },
+      cloudflare: { label: 'edge', count: 2 },
       servers: [{ id: 'v1', label: 'prod', role: 'staging', status: 'online' }],
     },
   )
@@ -108,6 +112,7 @@ test('wire links map to the same chips the desktop builds', () => {
     gitlab: { count: 1 },
     aws: { count: 1 },
     azure: { label: 'az', count: 1 },
+    cloudflare: { label: 'edge', count: 1 },
     servers: [{ id: 'v1', label: 'prod', role: 'staging', status: 'online' }],
   })
   const chips = buildProjectChips(input, 'Unknown')
@@ -119,6 +124,7 @@ test('wire links map to the same chips the desktop builds', () => {
       ['server', 'prod', 'staging · online'],
       // AWS without a label is dropped, like a missing account on the desktop.
       ['azure', 'az', 'az'],
+      ['cloudflare', 'edge', 'edge'],
     ],
   )
   assert.deepEqual(chipInputFromLinks(undefined), {})

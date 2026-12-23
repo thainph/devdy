@@ -6,7 +6,7 @@
 const GROUPS = [
   { id: 'app', sections: ['general', 'focus', 'devices', 'backup', 'layout'] },
   { id: 'ai', sections: ['claude', 'codex', 'ai', 'engine', 'prompts', 'usage'] },
-  { id: 'code', sections: ['github', 'gitlab', 'aws', 'azure'] },
+  { id: 'code', sections: ['github', 'gitlab', 'aws', 'azure', 'cloudflare'] },
   { id: 'chat', sections: ['slack', 'discord', 'slackCustomers', 'google', 'inbox'] },
 ] as const
 

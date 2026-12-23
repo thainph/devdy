@@ -26,6 +26,7 @@ export interface ProjectLinksWire {
   gitlab?: AccountLinkWire
   aws?: AccountLinkWire
   azure?: AccountLinkWire
+  cloudflare?: AccountLinkWire
   servers?: ServerLinkWire[]
 }
 
@@ -56,7 +57,7 @@ export function parseProjectLinks(v: unknown): ProjectLinksWire | undefined {
   const o = obj(v)
   if (!o) return undefined
   const out: ProjectLinksWire = {}
-  for (const k of ['github', 'gitlab', 'aws', 'azure'] as const) {
+  for (const k of ['github', 'gitlab', 'aws', 'azure', 'cloudflare'] as const) {
     const a = account(o[k])
     if (a) out[k] = a
   }
@@ -83,5 +84,6 @@ export function chipInputFromLinks(links: ProjectLinksWire | undefined): Project
     })),
     aws: cloud(links.aws),
     azure: cloud(links.azure),
+    cloudflare: cloud(links.cloudflare),
   }
 }

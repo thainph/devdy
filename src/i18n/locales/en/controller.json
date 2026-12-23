@@ -311,6 +311,7 @@
       "gitlab": "GitLab accounts",
       "aws": "AWS accounts",
       "azure": "Azure accounts",
+      "cloudflare": "Cloudflare accounts",
       "claude": "Claude account"
     }
   },

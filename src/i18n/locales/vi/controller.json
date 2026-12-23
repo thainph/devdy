@@ -311,6 +311,7 @@
       "gitlab": "Tài khoản GitLab",
       "aws": "Tài khoản AWS",
       "azure": "Tài khoản Azure",
+      "cloudflare": "Tài khoản Cloudflare",
       "claude": "Tài khoản Claude"
     }
   },

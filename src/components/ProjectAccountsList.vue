@@ -1,15 +1,15 @@
 <script setup lang="ts">
-// GitHub / GitLab / AWS / Azure tab of a project: every configured account with
+// GitHub / GitLab / AWS / Azure / Cloudflare tab of a project: every configured account with
 // an on/off switch (like the Deploy servers list) and a "make default" action.
 // Sessions may use any enabled account; commands without DEVDY_GIT_ACCOUNT /
-// DEVDY_AWS_ACCOUNT / DEVDY_AZURE_ACCOUNT use the default.
+// DEVDY_AWS_ACCOUNT / DEVDY_AZURE_ACCOUNT / DEVDY_CLOUDFLARE_ACCOUNT use the default.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
 import { Badge, Card, ToggleSwitch } from '@/components/ui'
-import { Cloud, CloudCog, Github, Gitlab } from 'lucide-vue-next'
+import { Cloud, CloudCog, CloudLightning, Github, Gitlab } from 'lucide-vue-next'
 
-export type AccountProvider = 'github' | 'gitlab' | 'aws' | 'azure'
+export type AccountProvider = 'github' | 'gitlab' | 'aws' | 'azure' | 'cloudflare'
 
 export interface AccountRow {
   id: string
@@ -42,6 +42,7 @@ const PROVIDERS = {
   gitlab: { icon: Gitlab, title: 'gitlabAccounts', hint: 'gitAccountsHint', empty: 'noGitlabAccounts', envVar: 'DEVDY_GIT_ACCOUNT', settings: '/settings' },
   aws: { icon: Cloud, title: 'awsAccounts', hint: 'awsAccountHint', empty: 'noAwsAccounts', envVar: 'DEVDY_AWS_ACCOUNT', settings: '/settings' },
   azure: { icon: CloudCog, title: 'azureAccounts', hint: 'azureAccountHint', empty: 'noAzureAccounts', envVar: 'DEVDY_AZURE_ACCOUNT', settings: '/settings?section=azure' },
+  cloudflare: { icon: CloudLightning, title: 'cloudflareAccounts', hint: 'cloudflareAccountHint', empty: 'noCloudflareAccounts', envVar: 'DEVDY_CLOUDFLARE_ACCOUNT', settings: '/settings?section=cloudflare' },
 } as const
 
 const config = computed(() => PROVIDERS[props.provider])

@@ -91,7 +91,7 @@ import { formatTokensShort, mergeContextModel, resolveContextLimit, selectContex
 import { contextPercent, contextTone } from '@/lib/controllerSessionStatus'
 import { useConfirm } from '@/composables/useConfirm'
 import WebBudgetChip from '../WebBudgetChip.vue'
-import type { RunAccountBadge, RunAwsChip, RunAzureChip, RunHistoryDensity, RunServerChip, RunServerTone } from '@/lib/runViewTypes'
+import type { RunAccountBadge, RunAwsChip, RunAzureChip, RunCloudflareChip, RunHistoryDensity, RunServerChip, RunServerTone } from '@/lib/runViewTypes'
 import { serverChipTitle } from '@/lib/projectCards'
 import type { PermissionRequest } from '@/lib/viewTypes'
 import type { StreamEntry } from '@/lib/streamEvents'
@@ -469,8 +469,13 @@ const webAzure = computed<RunAzureChip | null>(() => {
   if (!a?.label) return null
   return { label: a.label, subscription: '', title: t('remoteRun.accountChip.azure', { label: a.label }), count: a.count, tag: a.count > 1 ? `+${a.count - 1}` : undefined }
 })
+const webCloudflare = computed<RunCloudflareChip | null>(() => {
+  const a = project.value?.links?.cloudflare
+  if (!a?.label) return null
+  return { label: a.label, cfAccount: '', title: t('remoteRun.accountChip.cloudflare', { label: a.label }), count: a.count, tag: a.count > 1 ? `+${a.count - 1}` : undefined }
+})
 const webHasAccounts = computed(
-  () => webAccounts.value.length > 0 || webServers.value.length > 0 || !!webAws.value || !!webAzure.value,
+  () => webAccounts.value.length > 0 || webServers.value.length > 0 || !!webAws.value || !!webAzure.value || !!webCloudflare.value,
 )
 
 // The store's own (shallow-reactive) array: StreamLog follows it as it grows.
@@ -1392,6 +1397,7 @@ function newSession(): void {
           :servers-title="webServersTitle"
           :aws="webAws"
           :azure="webAzure"
+          :cloudflare="webCloudflare"
         />
       </template>
       <template v-if="runId && (capture.canLink.value || issueTodo)" #linked>

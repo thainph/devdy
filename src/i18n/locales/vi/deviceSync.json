@@ -47,6 +47,7 @@
     "claudeAccounts": "Tài khoản Claude",
     "awsAccounts": "Tài khoản AWS",
     "azureAccounts": "Tài khoản Azure",
+    "cloudflareAccounts": "Tài khoản Cloudflare",
     "googleClient": "Google OAuth client"
   },
   "rules": {
@@ -59,7 +60,7 @@
     "settings": "Theme, ngôn ngữ, model, prompt đã lưu, dịch…",
     "mcpServers": "Đầy đủ cài đặt, gồm env và header bí mật.",
     "vpsServers": "Đầy đủ cài đặt, gồm passphrase và key do Devdy quản lý.",
-    "accounts": "GitHub, GitLab, Google kèm token. AWS profile kèm cấu hình (cả access key); profile SSO cần đăng nhập lại. Claude/Azure chỉ tên, cần đăng nhập lại."
+    "accounts": "GitHub, GitLab, Google kèm token. AWS profile kèm cấu hình (cả access key); profile SSO cần đăng nhập lại. Claude/Azure/Cloudflare chỉ tên, cần đăng nhập lại."
   },
   "phases": {
     "connecting": "Kết nối tới {name}",
@@ -83,7 +84,7 @@
     "unchanged": "Giữ nguyên",
     "deleted": "Xoá",
     "skipped": "Bỏ qua",
-    "reloginHint": "Tài khoản Claude, Azure và AWS SSO cần đăng nhập lại trên máy này.",
+    "reloginHint": "Tài khoản Claude, Azure, Cloudflare và AWS SSO cần đăng nhập lại trên máy này.",
     "reloadHint": "Tải lại Devdy để áp dụng theme và cài đặt vừa đồng bộ ở mọi nơi.",
     "showMore": "Xem thêm {n}",
     "showLess": "Thu gọn",
@@ -163,6 +164,7 @@
     "aws_profile_conflict": "AWS profile '{profile}': [{section}] trong ~/.aws/config có giá trị khác nên được giữ nguyên.",
     "aws_profile_failed": "AWS profile '{profile}': không ghi được ~/.aws/config: {error}",
     "azure_login_needed": "Đã thêm Azure account '{account}', máy này chưa đăng nhập.",
+    "cloudflare_login_needed": "Đã thêm Cloudflare account '{account}', máy này chưa đăng nhập.",
     "claude_login_needed": "Đã thêm Claude account '{account}', máy này chưa đăng nhập.",
     "codex_login_needed": "Đã thêm tài khoản Codex '{account}', máy này chưa đăng nhập.",
     "aws_keys_added": "Đã thêm AWS profile '{profile}' (account '{account}') kèm access key vào ~/.aws. Dùng được ngay.",
@@ -193,6 +195,7 @@
     "gitlabAccount": "tài khoản GitLab",
     "awsAccount": "tài khoản AWS",
     "azureAccount": "tài khoản Azure",
+    "cloudflareAccount": "tài khoản Cloudflare",
     "skillGroup": "nhóm skill",
     "ruleGroup": "nhóm rule",
     "skill": "skill",

@@ -47,6 +47,7 @@
     "claudeAccounts": "Claude accounts",
     "awsAccounts": "AWS accounts",
     "azureAccounts": "Azure accounts",
+    "cloudflareAccounts": "Cloudflare accounts",
     "googleClient": "Google OAuth client"
   },
   "rules": {
@@ -59,7 +60,7 @@
     "settings": "Theme, language, models, saved prompts, translation…",
     "mcpServers": "Full settings, secret env and headers included.",
     "vpsServers": "Full settings, passphrases and Devdy-managed keys included.",
-    "accounts": "GitHub, GitLab, Google with tokens. AWS profiles with their config (access keys too); SSO ones sign in again. Claude/Azure names only — sign in again."
+    "accounts": "GitHub, GitLab, Google with tokens. AWS profiles with their config (access keys too); SSO ones sign in again. Claude/Azure/Cloudflare names only — sign in again."
   },
   "phases": {
     "connecting": "Connecting to {name}",
@@ -83,7 +84,7 @@
     "unchanged": "Same",
     "deleted": "Deleted",
     "skipped": "Skipped",
-    "reloginHint": "Claude, Azure and AWS SSO accounts need to sign in again on this machine.",
+    "reloginHint": "Claude, Azure, Cloudflare and AWS SSO accounts need to sign in again on this machine.",
     "reloadHint": "Reload Devdy to apply the synced theme and settings everywhere.",
     "showMore": "Show {n} more",
     "showLess": "Show less",
@@ -163,6 +164,7 @@
     "aws_profile_conflict": "AWS profile '{profile}': [{section}] in ~/.aws/config has different values, so it was left unchanged.",
     "aws_profile_failed": "AWS profile '{profile}': could not write ~/.aws/config: {error}",
     "azure_login_needed": "Azure account '{account}' was added and is signed out on this machine.",
+    "cloudflare_login_needed": "Cloudflare account '{account}' was added and is signed out on this machine.",
     "claude_login_needed": "Claude account '{account}' was added and is signed out on this machine.",
     "codex_login_needed": "Codex account '{account}' was added and is signed out on this machine.",
     "aws_keys_added": "AWS profile '{profile}' (account '{account}') was added to ~/.aws with its access keys. Ready to use.",
@@ -193,6 +195,7 @@
     "gitlabAccount": "GitLab account",
     "awsAccount": "AWS account",
     "azureAccount": "Azure account",
+    "cloudflareAccount": "Cloudflare account",
     "skillGroup": "skill group",
     "ruleGroup": "rule group",
     "skill": "skill",

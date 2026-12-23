@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hostHas, noteGetCmd, parseStreamPayload, projectToggleSetCmd } from '../../controller/protocol.ts'
 import { createDataStore } from '../../controller/dataStore.ts'
+import { TOGGLE_GROUPS, toggleRows } from '../../controller/settingsMenu.ts'
 
 test('session_token carries host_features; an older Host sends none', () => {
   const p = parseStreamPayload({
@@ -137,9 +138,43 @@ test('project_toggles carries servers + accounts; an older Host sends none', () 
   const old = parseStreamPayload({
     kind: 'project_toggles', project_id: 'p1', mcp_servers: [], skills: [], rules: [], builtin_devdy: {},
   })
-  for (const k of ['servers', 'github_accounts', 'gitlab_accounts', 'aws_accounts', 'azure_accounts', 'claude_accounts']) {
+  for (const k of ['servers', 'github_accounts', 'gitlab_accounts', 'aws_accounts', 'azure_accounts', 'cloudflare_accounts', 'claude_accounts']) {
     assert.deepEqual(old[k], [], k)
   }
+})
+
+test('project_toggles: Cloudflare accounts parse like Azure, with the default kept off the rows', () => {
+  const p = parseStreamPayload({
+    kind: 'project_toggles', project_id: 'p1', mcp_servers: [], skills: [], rules: [], builtin_devdy: {},
+    cloudflare_accounts: [
+      { id: 'f1', name: 'edge', enabled: true, is_default: true },
+      { id: 'f2', name: 'staging', enabled: false },
+      { id: 'bad' },
+    ],
+  })
+  assert.deepEqual(p.cloudflare_accounts, [
+    { id: 'f1', name: 'edge', enabled: true },
+    { id: 'f2', name: 'staging', enabled: false },
+  ])
+  assert.equal(p.default_account_ids.cloudflare, 'f1')
+  assert.deepEqual(TOGGLE_GROUPS.cloudflare, ['cloudflare_account'])
+  assert.deepEqual(
+    toggleRows(p, 'cloudflare').map((r) => [r.kind, r.id, r.enabled, r.isDefault]),
+    [['cloudflare_account', 'f1', true, true], ['cloudflare_account', 'f2', false, false]],
+  )
+})
+
+test('switching a Cloudflare account sends the cloudflare_account kind', () => {
+  const { sent, send } = fakeSend()
+  const data = createDataStore(send, (r) => `err:${r}`)
+  data.loadToggles('p1')
+  data.apply(parseStreamPayload({
+    kind: 'project_toggles', project_id: 'p1', mcp_servers: [], skills: [], rules: [], builtin_devdy: {},
+    cloudflare_accounts: [{ id: 'f1', name: 'edge', enabled: false }],
+  }))
+  data.setToggle('cloudflare_account', 'f1', true)
+  assert.equal(data.state.toggles.cloudflare_accounts[0].enabled, true)
+  assert.deepEqual(sent.at(-1).cmd, projectToggleSetCmd('p1', 'cloudflare_account', 'f1', true))
 })
 
 test('switching a Claude account on switches the others off', () => {

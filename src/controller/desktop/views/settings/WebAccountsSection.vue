@@ -1,18 +1,18 @@
 <script setup lang="ts">
 /**
  * Settings mirror: one provider's linked accounts (GitHub, GitLab, AWS, Azure,
- * Google), laid out like the desktop's section (views/SettingsView.vue): the
+ * Cloudflare, Google), laid out like the desktop's section (views/SettingsView.vue): the
  * intro, the isolation warning, one bordered row per account, then the "Add
  * account" block. Labels / usernames only — no secrets; adding, editing,
  * validating and removing accounts stay on the desktop (they handle tokens).
  */
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { CheckCircle2, Cloud, CloudCog, Github, Gitlab, HardDrive, Lock, ShieldAlert } from 'lucide-vue-next'
+import { CheckCircle2, Cloud, CloudCog, CloudLightning, Github, Gitlab, HardDrive, Lock, ShieldAlert } from 'lucide-vue-next'
 import { Banner, Card } from '@/components/ui'
 import type { SettingsAccountInfo } from '../../../protocol'
 
-export type AccountProvider = 'github' | 'gitlab' | 'aws' | 'azure' | 'google'
+export type AccountProvider = 'github' | 'gitlab' | 'aws' | 'azure' | 'cloudflare' | 'google'
 
 const props = defineProps<{
   provider: AccountProvider
@@ -21,7 +21,7 @@ const props = defineProps<{
 
 const { t } = useI18n()
 
-const ICONS = { github: Github, gitlab: Gitlab, aws: Cloud, azure: CloudCog, google: HardDrive }
+const ICONS = { github: Github, gitlab: Gitlab, aws: Cloud, azure: CloudCog, cloudflare: CloudLightning, google: HardDrive }
 const icon = computed(() => ICONS[props.provider])
 /** The desktop's isolation warning under the intro. Google's banner is about
  * pasting an OAuth client into the form below it, which the web has not. */

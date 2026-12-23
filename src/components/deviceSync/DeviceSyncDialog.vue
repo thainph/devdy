@@ -280,7 +280,7 @@ function visibleWarnings(group: SyncWarningGroup, items: SyncWarning[]) {
 
 const GROUP_ICON = { problems: AlertTriangle, login: KeyRound, ready: Check, folders: FolderX, links: Link2Off, leftAlone: Info } as const
 
-// Login for accounts the pull left signed out here (AWS profile, Azure, Claude, Codex), keyed by `loginFor().key`.
+// Login for accounts the pull left signed out here (AWS profile, Azure, Cloudflare, Claude, Codex), keyed by `loginFor().key`.
 // One AWS login covers every profile on the same sso-session.
 const logins = ref<Record<string, 'running' | 'done' | string>>({})
 // Claude: if the browser can't reach the CLI's localhost callback, the manual sign-in page
@@ -338,8 +338,12 @@ async function runLogin(w: SyncWarning) {
     await codexDeviceListener
   }
   try {
-    const result = await invoke<{ logged_in?: boolean } | null>(login.command, login.args)
-    const signedIn = !claudeId || result?.logged_in === true
+    const result = await invoke<{ logged_in?: boolean, loggedIn?: boolean } | null>(login.command, login.args)
+    // `cloudflare_login` returns the account (camelCase); a finished login without a session is not "done".
+    const cloudflare = w.code === 'cloudflare_login_needed'
+    const signedIn = cloudflare
+      ? (result?.loggedIn ?? result?.logged_in) === true
+      : !claudeId || result?.logged_in === true
     if (!codexId || codexLoginAttempts.get(codexKey) === myCodexAttempt) {
       logins.value = { ...logins.value, [login.key]: signedIn ? 'done' : t('deviceSync.login.notSignedIn') }
     }
