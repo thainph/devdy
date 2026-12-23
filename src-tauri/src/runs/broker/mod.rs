@@ -2245,6 +2245,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Secrets in a wrangler argv (`--var K:V`, a KV value, a D1 command) never
+    /// reach the approval surfaces: the modal event, its Remote copy (the wire
+    /// `StreamPayload` a paired Controller receives) and the audit log. Runs the
+    /// real broker; the approver renders exactly what `ModalApprover` would.
+    #[tokio::test]
+    async fn wrangler_secrets_never_reach_prompt_remote_or_audit() {
+        use std::io::Write as _;
+
+        #[derive(Clone, Default)]
+        struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Sink {
+            type Writer = Sink;
+            fn make_writer(&'a self) -> Sink {
+                self.clone()
+            }
+        }
+
+        /// Approves, recording the modal event and the Remote wire payload.
+        struct RenderingApprover(std::sync::Mutex<Vec<String>>);
+        #[async_trait]
+        impl Approver for RenderingApprover {
+            async fn approve(&self, req: &BrokerRequest, reason: &str) -> bool {
+                let prompt = approver::command_prompt(req, reason);
+                let evt = approver::permission_event("run-1", "req-1", req, prompt, None);
+                let remote = crate::remote::forwarder::to_payload(approver::remote_prompt_event(&evt));
+                let mut seen = self.0.lock().unwrap();
+                seen.push(format!("reason={reason}"));
+                seen.push(serde_json::to_string(&evt).unwrap());
+                seen.push(serde_json::to_string(&remote).unwrap());
+                true
+            }
+        }
+
+        let sink = Sink::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(sink.clone())
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+
+        const SECRET: &str = "supersecret";
+        let db = mem_db().await;
+        let (dir, _fake) = link_cloudflare(&db, "p1", true, true).await;
+        for argv in [
+            serde_json::json!(["deploy", "--var", format!("K:{SECRET}")]),
+            serde_json::json!(["deploy", format!("--var=K:{SECRET}")]),
+            serde_json::json!(["kv", "key", "put", "k", SECRET, "--remote"]),
+            serde_json::json!(["d1", "execute", "DB", "--remote", "--command", format!("INSERT INTO t VALUES ('{SECRET}')")]),
+        ] {
+            let ap = Arc::new(RenderingApprover(Default::default()));
+            let req = wrangler_req("p1", &argv.to_string(), "");
+            let v = round_trip_raw(db.clone(), ap.clone(), &req).await;
+            assert_eq!(v["decision"], "allow", "{argv}: {v}");
+            let seen = ap.0.lock().unwrap().join("\n");
+            assert!(!seen.is_empty(), "{argv}: must be an Ask that reaches the approver");
+            assert!(seen.contains("***"), "{argv}: redaction marker expected: {seen}");
+            assert!(!seen.contains(SECRET), "{argv}: secret in prompt / Remote payload: {seen}");
+            assert!(!v["reason"].as_str().unwrap_or("").contains(SECRET), "{argv}: secret in reason: {v}");
+        }
+        let _ = std::io::stderr().flush();
+        let audit = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = audit.lines().filter(|l| l.contains("devdy::broker::audit")).collect();
+        assert_eq!(lines.len(), 4, "one audit line per request: {audit}");
+        assert!(lines.iter().all(|l| l.contains("tool=wrangler") && l.contains("***")), "{audit}");
+        assert!(!audit.contains(SECRET), "secret in the audit log: {audit}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Invariant 8: a project without a Cloudflare account still runs local
     /// commands (sentinel) but a credential command is denied before asking.
     #[tokio::test]

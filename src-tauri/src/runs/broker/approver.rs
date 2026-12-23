@@ -96,7 +96,7 @@ impl ModalApprover {
 /// The prompt for a command-line `Ask`. The command is shown with secrets in
 /// argv redacted (`policy::redacted_argv`) — the modal and its Remote copy
 /// both carry this input.
-fn command_prompt(req: &BrokerRequest, reason: &str) -> ActionPrompt {
+pub(crate) fn command_prompt(req: &BrokerRequest, reason: &str) -> ActionPrompt {
     let shown = super::policy::redacted_argv(&req.tool, &req.argv);
     let cmd_display = format!("{} {}", req.tool, shown.join(" "));
     let cmd_display = cmd_display.trim();
@@ -132,18 +132,7 @@ impl ModalApprover {
 
         // 2. Emit the SAME event the sidecar permission flow uses. The frontend
         //    cannot tell the source apart; the modal renders identically.
-        let evt = PermissionRequestEvent {
-            run_id: self.run_id.clone(),
-            request_id: request_id.clone(),
-            tool_name: req.tool.clone(),
-            tool_input: prompt.input,
-            session_id: None,
-            cwd: self.cwd.clone(),
-            title: Some(prompt.title),
-            description: Some(prompt.description),
-            display_name: Some(prompt.display_name),
-            once_only: true,
-        };
+        let evt = permission_event(&self.run_id, &request_id, req, prompt, self.cwd.clone());
         let topic = format!("run:permission_request:{}", self.run_id);
         // Track it like a sidecar request: the emit is lost when no webview
         // listener is attached yet, and a (re)attached listener recovers it from
@@ -161,17 +150,7 @@ impl ModalApprover {
         };
         // A paired phone may answer it too (full-trust model, once only): put it
         // on the bus like a sidecar prompt.
-        publish_remote(
-            &self.app,
-            crate::remote::RemoteRunEvent::PermissionRequest {
-                run_id: self.run_id.clone(),
-                request_id: request_id.clone(),
-                tool: evt.tool_name.clone(),
-                input: evt.tool_input.clone(),
-                cwd: evt.cwd.clone(),
-                once_only: true,
-            },
-        );
+        publish_remote(&self.app, remote_prompt_event(&evt));
         if self.app.emit(&topic, evt).is_err() {
             // Emit failed → fail-closed deny (the guard cleans up).
             return false;
@@ -184,6 +163,41 @@ impl ModalApprover {
         //    prompt). The shim's own lifetime is bounded by its caller (e.g. the
         //    Bash tool timeout), so nothing waits forever unseen.
         rx.await.unwrap_or(false)
+    }
+}
+
+/// The modal's `PermissionRequestEvent` for a broker prompt.
+pub(crate) fn permission_event(
+    run_id: &str,
+    request_id: &str,
+    req: &BrokerRequest,
+    prompt: ActionPrompt,
+    cwd: Option<String>,
+) -> PermissionRequestEvent {
+    PermissionRequestEvent {
+        run_id: run_id.to_string(),
+        request_id: request_id.to_string(),
+        tool_name: req.tool.clone(),
+        tool_input: prompt.input,
+        session_id: None,
+        cwd,
+        title: Some(prompt.title),
+        description: Some(prompt.description),
+        display_name: Some(prompt.display_name),
+        once_only: true,
+    }
+}
+
+/// The copy of a broker prompt sent to a paired Controller: the same input the
+/// modal shows (argv already redacted by [`command_prompt`]).
+pub(crate) fn remote_prompt_event(evt: &PermissionRequestEvent) -> crate::remote::RemoteRunEvent {
+    crate::remote::RemoteRunEvent::PermissionRequest {
+        run_id: evt.run_id.clone(),
+        request_id: evt.request_id.clone(),
+        tool: evt.tool_name.clone(),
+        input: evt.tool_input.clone(),
+        cwd: evt.cwd.clone(),
+        once_only: true,
     }
 }
 
