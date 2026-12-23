@@ -33,6 +33,30 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// Per-tab wait when closing tabs (all closed concurrently; ownership is
+/// released whether or not Chrome answered in time).
+const TAB_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long each step of a graceful close may take.
+#[derive(Debug, Clone, Copy)]
+struct CloseTimings {
+    browser_close: Duration,
+    exit_wait: Duration,
+    term_wait: Duration,
+}
+
+const CLOSE_NORMAL: CloseTimings = CloseTimings {
+    browser_close: CALL_TIMEOUT,
+    exit_wait: CLOSE_WAIT,
+    term_wait: CLOSE_WAIT,
+};
+/// App quit: everything (tabs 1 s, `Browser.close` 1 s, exit 2 s, SIGTERM
+/// 1.5 s, SIGKILL) fits the quit budget in `browser::shutdown_on_quit`.
+const CLOSE_QUIT: CloseTimings = CloseTimings {
+    browser_close: Duration::from_secs(1),
+    exit_wait: Duration::from_secs(2),
+    term_wait: Duration::from_millis(1500),
+};
 
 // ---- public types ------------------------------------------------------------
 
@@ -245,6 +269,27 @@ pub fn find_browser_pid(rows: &[crate::procs::ps::PsRow], profile: &Path) -> Opt
         .map(|r| r.pid)
 }
 
+/// Pids in `lsof -F p` output (`p<pid>` lines).
+pub fn parse_lsof_pids(text: &str) -> Vec<u32> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix('p')?.trim().parse().ok())
+        .collect()
+}
+
+/// Pids listening on loopback TCP `port` (empty when none or `lsof` failed).
+async fn listener_pids(port: u16) -> Vec<u32> {
+    let out = tokio::process::Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-a", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fp"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(Duration::from_secs(3), out).await {
+        Ok(Ok(o)) => parse_lsof_pids(&String::from_utf8_lossy(&o.stdout)),
+        _ => Vec::new(),
+    }
+}
+
 /// Pid in a `SingletonLock` symlink target (`<host>-<pid>`).
 pub fn parse_singleton_lock(target: &str) -> Option<u32> {
     target.rsplit('-').next()?.parse().ok()
@@ -260,6 +305,10 @@ pub struct AdoptInput {
     /// `SingletonLock` pid, if any, and whether it's alive with our profile.
     pub lock_pid: Option<u32>,
     pub lock_pid_is_ours: bool,
+    /// Pids listening on the `DevToolsActivePort` port (`lsof`; empty when
+    /// unknown). Adoption needs our verified Chrome among them, so a stale
+    /// file whose port now belongs to another process is never trusted.
+    pub listener_pids: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,7 +323,9 @@ pub enum AdoptDecision {
 
 pub fn decide_adopt(i: &AdoptInput) -> AdoptDecision {
     if let (Some(_), true, Some(pid)) = (&i.dtap, i.probe_ok, i.verified_pid) {
-        return AdoptDecision::Adopt { pid };
+        if i.listener_pids.contains(&pid) {
+            return AdoptDecision::Adopt { pid };
+        }
     }
     if let Some(pid) = i.verified_pid {
         return AdoptDecision::Busy { pid };
@@ -356,6 +407,8 @@ pub struct Shared {
     restored: Mutex<HashSet<String>>,
     last_emitted: Mutex<Option<BrowserStatus>>,
     last_conn_change: Mutex<Instant>,
+    /// Profile of a launch / adopt in progress (its pid isn't recorded yet).
+    launching: Mutex<Option<PathBuf>>,
     emitter: Option<tauri::AppHandle>,
     app_data: PathBuf,
     db: Option<Db>,
@@ -416,6 +469,7 @@ impl Manager {
             restored: Mutex::new(HashSet::new()),
             last_emitted: Mutex::new(None),
             last_conn_change: Mutex::new(Instant::now()),
+            launching: Mutex::new(None),
             emitter,
             app_data,
             db,
@@ -476,6 +530,17 @@ impl Manager {
         lock(&self.shared.core).pid
     }
 
+    /// The pid to signal when the quit budget ran out: the recorded one, or —
+    /// while a launch is still in progress — our profile's main process from
+    /// `ps`. Blocking.
+    pub fn pid_for_quit(&self) -> Option<u32> {
+        if let Some(pid) = self.pid() {
+            return Some(pid);
+        }
+        let profile = lock(&self.shared.launching).clone()?;
+        find_browser_pid(&crate::procs::ps::snapshot()?, &profile)
+    }
+
     /// Close every tab of the given runs and forget their ownership.
     pub async fn close_run_tabs(&self, run_ids: &[String]) {
         let ids: Vec<String> = {
@@ -484,13 +549,13 @@ impl Manager {
             own.save_if_dirty();
             ids
         };
-        self.shared.close_targets(ids).await;
+        self.shared.close_targets(ids, TAB_CLOSE_TIMEOUT).await;
         self.shared.emit_if_changed();
     }
 
     pub async fn close_restored_tabs(&self) {
         let ids: Vec<String> = lock(&self.shared.restored).drain().collect();
-        self.shared.close_targets(ids).await;
+        self.shared.close_targets(ids, TAB_CLOSE_TIMEOUT).await;
         self.shared.emit_if_changed();
     }
 
@@ -521,7 +586,7 @@ impl Manager {
                     let _ = reply.send(r);
                 }
                 Cmd::Stop(reply) => {
-                    self.graceful_close().await;
+                    self.graceful_close(CLOSE_NORMAL).await;
                     let _ = reply.send(Ok(()));
                 }
                 Cmd::Restart(headless, reply) => {
@@ -533,12 +598,12 @@ impl Manager {
                         )
                         .await;
                     }
-                    self.graceful_close().await;
+                    self.graceful_close(CLOSE_NORMAL).await;
                     let r = self.do_ensure().await.map(|_| ());
                     let _ = reply.send(r);
                 }
                 Cmd::ResetProfile(reply) => {
-                    self.graceful_close().await;
+                    self.graceful_close(CLOSE_NORMAL).await;
                     let r = self.reset_profile_dir().await;
                     let _ = reply.send(r);
                 }
@@ -550,7 +615,7 @@ impl Manager {
                     if keep {
                         self.detach_for_quit();
                     } else {
-                        self.graceful_close().await;
+                        self.graceful_close(CLOSE_QUIT).await;
                     }
                     let _ = reply.send(());
                 }
@@ -579,7 +644,9 @@ impl Manager {
             }
         }
         self.set_state(BrowserState::Starting, None);
-        match self.launch_or_adopt().await {
+        let r = self.launch_or_adopt().await;
+        *lock(&self.shared.launching) = None;
+        match r {
             Ok(ep) => {
                 self.set_state(BrowserState::Running, None);
                 Ok(ep)
@@ -619,6 +686,7 @@ impl Manager {
             let _ = std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700));
         }
 
+        *lock(&self.shared.launching) = Some(profile.clone());
         let input = adopt_input(&profile).await;
         let (dtap, pid, version) = match decide_adopt(&input) {
             AdoptDecision::Adopt { pid } => {
@@ -629,7 +697,7 @@ impl Manager {
             }
             AdoptDecision::Busy { pid } => {
                 tracing::info!(event = "browser_profile_busy", pid);
-                let (dtap, version) = wait_for_discovery(&profile)
+                let (dtap, version) = wait_for_discovery(&profile, Some(pid))
                     .await
                     .map_err(|_| format!("browser profile is in use by process {pid}"))?;
                 (dtap, Some(pid), Some(version))
@@ -640,7 +708,7 @@ impl Manager {
                 }
                 let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
                 spawn_chrome(&exe, &profile, headless)?;
-                let (dtap, version) = wait_for_discovery(&profile).await?;
+                let (dtap, version) = wait_for_discovery(&profile, None).await?;
                 let pid = find_pid_with_retry(&profile).await;
                 tracing::info!(event = "browser_launched", family = %exe.family, headless);
                 (dtap, pid, Some(version))
@@ -678,22 +746,10 @@ impl Manager {
         let _ = control
             .call("Target.setDiscoverTargets", json!({ "discover": true }))
             .await;
-        let infos = control
-            .call("Target.getTargets", json!({}))
-            .await
-            .ok()
-            .and_then(|r| r.get("targetInfos").cloned())
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
+        let infos = list_targets(&control).await.unwrap_or_default();
         {
-            let mut targets = lock(&self.shared.targets);
-            targets.clear();
-            for t in &infos {
-                if let Some((id, info)) = target_info(t) {
-                    targets.insert(id, info);
-                }
-            }
-            let alive: HashSet<String> = targets.keys().cloned().collect();
+            let targets = &mut *lock(&self.shared.targets);
+            let alive = replace_targets(targets, &infos);
             let mut own = lock(&self.shared.ownership);
             own.attach_instance(&dtap.instance, generation);
             own.retain_existing(&alive);
@@ -747,7 +803,7 @@ impl Manager {
         self.shared.emit_if_changed();
     }
 
-    async fn graceful_close(&self) {
+    async fn graceful_close(&self, timings: CloseTimings) {
         let (control, pid, running) = {
             let c = lock(&self.shared.core);
             (c.control.clone(), c.pid, c.state == BrowserState::Running)
@@ -757,14 +813,14 @@ impl Manager {
         }
         self.set_state(BrowserState::Stopping, None);
         let owned: Vec<String> = lock(&self.shared.ownership).all_owned();
-        self.shared.close_targets(owned).await;
+        self.shared.close_targets(owned, TAB_CLOSE_TIMEOUT).await;
         if let Some(c) = &control {
-            let _ = c.call("Browser.close", json!({})).await;
+            let _ = tokio::time::timeout(timings.browser_close, c.call("Browser.close", json!({}))).await;
         }
         if let Some(pid) = pid {
-            if !wait_dead(pid, CLOSE_WAIT).await {
+            if !wait_dead(pid, timings.exit_wait).await {
                 signal(pid, libc_sig::TERM);
-                if !wait_dead(pid, CLOSE_WAIT).await {
+                if !wait_dead(pid, timings.term_wait).await {
                     signal(pid, libc_sig::KILL);
                     wait_dead(pid, Duration::from_secs(2)).await;
                 }
@@ -830,6 +886,14 @@ impl Manager {
                     .await
                     {
                         let _ = c.call("Target.setDiscoverTargets", json!({ "discover": true })).await;
+                        // Events were missed while disconnected: re-list.
+                        if let Some(infos) = list_targets(&c).await {
+                            let alive = replace_targets(&mut lock(&self.shared.targets), &infos);
+                            lock(&self.shared.restored).retain(|id| alive.contains(id));
+                            let mut own = lock(&self.shared.ownership);
+                            own.retain_existing(&alive);
+                            own.save_if_dirty();
+                        }
                         lock(&self.shared.core).control = Some(c);
                     }
                 }
@@ -874,7 +938,7 @@ impl Manager {
         let stale = lock(&self.shared.ownership).gc_candidates(now_ms(), close_after * 60_000);
         if !stale.is_empty() {
             tracing::info!(event = "browser_tab_gc", tabs = stale.len());
-            self.shared.close_targets(stale).await;
+            self.shared.close_targets(stale, TAB_CLOSE_TIMEOUT).await;
         }
         let idle_min: u64 = get_setting(&db, "browser_idle_close_minutes")
             .await
@@ -884,7 +948,7 @@ impl Manager {
         let idle_for = lock(&self.shared.last_conn_change).elapsed();
         if idle_min > 0 && conns == 0 && idle_for >= Duration::from_secs(idle_min * 60) {
             tracing::info!(event = "browser_idle_close");
-            self.graceful_close().await;
+            self.graceful_close(CLOSE_NORMAL).await;
         }
     }
 
@@ -923,7 +987,7 @@ impl Manager {
         let family = family_for_path(&p.to_string_lossy());
         let current = lock(&self.shared.core).executable.clone();
         if current.as_ref().is_some_and(|c| c.path != p.to_string_lossy()) {
-            self.graceful_close().await;
+            self.graceful_close(CLOSE_NORMAL).await;
         }
         if let Some(db) = &self.shared.db {
             crate::commands::settings::set_setting(db, "browser_executable", &p.to_string_lossy()).await?;
@@ -982,7 +1046,8 @@ impl Shared {
         }
     }
 
-    async fn close_targets(&self, ids: Vec<String>) {
+    /// Close tabs concurrently, each waited on for at most `per_tab`.
+    async fn close_targets(&self, ids: Vec<String>, per_tab: Duration) {
         if ids.is_empty() {
             return;
         }
@@ -1000,20 +1065,47 @@ impl Shared {
             .map(|(id, _)| id.clone())
             .collect();
         if needs_blank_tab(&pages, &ids) {
-            let _ = control
-                .call(
-                    "Target.createTarget",
-                    json!({ "url": "about:blank", "background": true }),
-                )
-                .await;
+            let create = control.call(
+                "Target.createTarget",
+                json!({ "url": "about:blank", "background": true }),
+            );
+            let _ = tokio::time::timeout(per_tab, create).await;
         }
+        futures_util::future::join_all(ids.iter().map(|id| {
+            let call = control.call("Target.closeTarget", json!({ "targetId": id }));
+            tokio::time::timeout(per_tab, call)
+        }))
+        .await;
+        let mut own = lock(&self.ownership);
+        let mut restored = lock(&self.restored);
         for id in &ids {
-            let _ = control.call("Target.closeTarget", json!({ "targetId": id })).await;
-            lock(&self.ownership).release(id);
-            lock(&self.restored).remove(id);
+            own.release(id);
+            restored.remove(id);
         }
-        lock(&self.ownership).save_if_dirty();
+        own.save_if_dirty();
     }
+}
+
+/// `Target.getTargets` on the manager's connection (None on failure).
+async fn list_targets(control: &Control) -> Option<Vec<Value>> {
+    control
+        .call("Target.getTargets", json!({}))
+        .await
+        .ok()?
+        .get("targetInfos")?
+        .as_array()
+        .cloned()
+}
+
+/// Replace the target map with a fresh listing; returns the live target ids.
+fn replace_targets(targets: &mut HashMap<String, TargetInfo>, infos: &[Value]) -> HashSet<String> {
+    targets.clear();
+    for t in infos {
+        if let Some((id, info)) = target_info(t) {
+            targets.insert(id, info);
+        }
+    }
+    targets.keys().cloned().collect()
 }
 
 fn target_info(t: &Value) -> Option<(String, TargetInfo)> {
@@ -1184,13 +1276,14 @@ async fn wait_dead(pid: u32, wait: Duration) -> bool {
     }
 }
 
-/// SIGTERM → SIGKILL, blocking (quit fallback when the actor is stuck).
-pub fn terminate_blocking(pid: u32) {
+/// SIGTERM → SIGKILL after `wait`, blocking (quit fallback when the actor is
+/// stuck).
+pub fn terminate_blocking(pid: u32, wait: Duration) {
     if !alive(pid) {
         return;
     }
     signal(pid, libc_sig::TERM);
-    let deadline = Instant::now() + CLOSE_WAIT;
+    let deadline = Instant::now() + wait;
     while alive(pid) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(150));
     }
@@ -1246,6 +1339,10 @@ async fn adopt_input(profile: &Path) -> AdoptInput {
         Some(d) => probe(d.port).await.is_ok(),
         None => false,
     };
+    let listener_pids = match (&dtap, probe_ok) {
+        (Some(d), true) => listener_pids(d.port).await,
+        _ => Vec::new(),
+    };
     let rows = tokio::task::spawn_blocking(crate::procs::ps::snapshot)
         .await
         .ok()
@@ -1265,6 +1362,7 @@ async fn adopt_input(profile: &Path) -> AdoptInput {
         verified_pid,
         lock_pid,
         lock_pid_is_ours,
+        listener_pids,
     }
 }
 
@@ -1274,12 +1372,23 @@ fn remove_stale_files(profile: &Path) {
     }
 }
 
-async fn wait_for_discovery(profile: &Path) -> Result<(DevToolsActivePort, Value), String> {
+/// Wait for `DevToolsActivePort` to answer. With `expect_pid` (a Chrome we
+/// didn't launch), the port must be served by that process.
+async fn wait_for_discovery(
+    profile: &Path,
+    expect_pid: Option<u32>,
+) -> Result<(DevToolsActivePort, Value), String> {
     let deadline = Instant::now() + DISCOVERY_TIMEOUT;
     loop {
         if let Some(d) = read_dtap(profile) {
             if let Ok(v) = probe(d.port).await {
-                return Ok((d, v));
+                let served = match expect_pid {
+                    Some(pid) => listener_pids(d.port).await.contains(&pid),
+                    None => true,
+                };
+                if served {
+                    return Ok((d, v));
+                }
             }
         }
         if Instant::now() >= deadline {
@@ -1444,9 +1553,27 @@ mod tests {
 
     #[test]
     fn adopt_vs_launch_decisions() {
-        // Live, answering, verified → adopt.
-        let i = AdoptInput { dtap: dtap(), probe_ok: true, verified_pid: Some(7), ..Default::default() };
+        // Live, answering, verified, serving the port → adopt.
+        let i = AdoptInput {
+            dtap: dtap(),
+            probe_ok: true,
+            verified_pid: Some(7),
+            listener_pids: vec![7],
+            ..Default::default()
+        };
         assert_eq!(decide_adopt(&i), AdoptDecision::Adopt { pid: 7 });
+        // Our Chrome lives but the port is served by someone else (stale file,
+        // reused port) or the listener is unknown → never adopt that endpoint.
+        for listeners in [vec![99], vec![]] {
+            let i = AdoptInput {
+                dtap: dtap(),
+                probe_ok: true,
+                verified_pid: Some(7),
+                listener_pids: listeners,
+                ..Default::default()
+            };
+            assert_eq!(decide_adopt(&i), AdoptDecision::Busy { pid: 7 });
+        }
         // Something answers on the port but it isn't our profile → launch, clean.
         let i = AdoptInput { dtap: dtap(), probe_ok: true, ..Default::default() };
         assert_eq!(decide_adopt(&i), AdoptDecision::Launch { clean: true });
@@ -1472,6 +1599,53 @@ mod tests {
         let err = resolve_executable("/gone", "chrome", &det, |_| false).unwrap_err();
         assert!(err.contains("pinned browser not found"));
         assert!(resolve_executable("", "", &[], |_| true).is_err());
+    }
+
+    #[test]
+    fn parses_lsof_listener_pids() {
+        assert_eq!(parse_lsof_pids("p123\nf45\np77\n"), vec![123, 77]);
+        assert!(parse_lsof_pids("").is_empty());
+        assert!(parse_lsof_pids("garbage\npabc").is_empty());
+    }
+
+    #[test]
+    fn a_fresh_target_listing_replaces_the_old_one() {
+        let mut targets = HashMap::new();
+        replace_targets(&mut targets, &[json!({"targetId":"gone","type":"page"})]);
+        let alive = replace_targets(
+            &mut targets,
+            &[json!({"targetId":"a","type":"page","title":"A"}), json!({"type":"page"})],
+        );
+        assert_eq!(alive, HashSet::from(["a".to_string()]));
+        assert_eq!(targets["a"].title, "A");
+        assert!(!targets.contains_key("gone"));
+    }
+
+    /// A manager whose control connection never answers: closing tabs must
+    /// still finish within one per-tab timeout (concurrently) and release them.
+    #[tokio::test]
+    async fn closing_tabs_is_concurrent_and_bounded() {
+        let data = std::env::temp_dir().join(format!("devdy-browser-close-{}", std::process::id()));
+        let m = Manager::start(data.clone(), None, None);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        lock(&m.shared.core).control = Some(Control {
+            tx,
+            pending: Default::default(),
+            next: Arc::new(AtomicU64::new(1)),
+        });
+        let ids: Vec<String> = (0..8).map(|i| format!("t{i}")).collect();
+        {
+            let mut own = lock(&m.shared.ownership);
+            own.attach_instance("g", 1);
+            for id in &ids {
+                own.claim(id, "run");
+            }
+        }
+        let started = Instant::now();
+        m.shared.close_targets(ids, Duration::from_millis(200)).await;
+        assert!(started.elapsed() < Duration::from_millis(1000), "{:?}", started.elapsed());
+        assert!(lock(&m.shared.ownership).all_owned().is_empty());
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

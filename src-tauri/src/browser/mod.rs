@@ -21,6 +21,11 @@ pub const KEY_TAB_ISOLATION: &str = "browser_tab_isolation";
 pub const KEY_KEEP_ON_QUIT: &str = "browser_keep_on_quit";
 pub const KEY_STEAL_FOCUS: &str = "browser_steal_focus";
 
+/// Whole quit budget: the graceful close (tabs, `Browser.close`, signals) and
+/// the blocking fallback together stay under ~8 s.
+const QUIT_BUDGET: Duration = Duration::from_secs(6);
+const QUIT_FALLBACK_WAIT: Duration = Duration::from_millis(1500);
+
 pub struct BrowserService {
     pub manager: manager::Manager,
     pub gateway: gateway::Gateway,
@@ -180,21 +185,28 @@ pub fn settings_imported() {
 }
 
 /// App quit (before any kill path): graceful close — or, with
-/// `browser_keep_on_quit`, leave Chrome running for re-adoption. Blocking.
+/// `browser_keep_on_quit`, leave Chrome running for re-adoption. Blocking,
+/// bounded by [`QUIT_BUDGET`] + [`QUIT_FALLBACK_WAIT`].
 pub fn shutdown_on_quit() {
     let Some(svc) = service() else { return };
     let db = svc.db.clone();
     let keep = tauri::async_runtime::block_on(async move {
-        manager::get_setting(&db, KEY_KEEP_ON_QUIT).await.as_deref() == Some("true")
+        tokio::time::timeout(Duration::from_secs(1), manager::get_setting(&db, KEY_KEEP_ON_QUIT))
+            .await
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("true")
     });
-    let pid = svc.manager.pid();
     let m = svc.manager.clone();
     let done = tauri::async_runtime::block_on(async move {
-        tokio::time::timeout(Duration::from_secs(20), m.quit(keep)).await.is_ok()
+        tokio::time::timeout(QUIT_BUDGET, m.quit(keep)).await.is_ok()
     });
     if !done && !keep {
-        if let Some(p) = pid {
-            manager::terminate_blocking(p);
+        // Read after the timeout: a quit queued behind a launch only learns
+        // the pid once Chrome is up (or from `ps` while it is coming up).
+        if let Some(p) = svc.manager.pid_for_quit() {
+            manager::terminate_blocking(p, QUIT_FALLBACK_WAIT);
         }
     }
 }
