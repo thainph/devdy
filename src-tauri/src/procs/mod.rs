@@ -79,6 +79,9 @@ pub enum ProcKind {
     Probe,
     McpTest,
     SshAgent,
+    /// Devdy Browser's Chrome: registered by pid, never a child. Stopped by
+    /// `browser::` (graceful close) — never by the generic stop / sweep paths.
+    Browser,
 }
 
 impl ProcKind {
@@ -703,6 +706,12 @@ pub fn startup_sweep(tracker: &ProcTracker) {
     let mut doomed_groups: Vec<u32> = Vec::new();
     for t in &targets {
         if t.state != ProcState::Orphan {
+            continue;
+        }
+        if t.kind == ProcKind::Browser {
+            // Left running on purpose (keep-on-quit) or by a crash: the browser
+            // manager re-adopts it on demand. Never killed here.
+            tracker.forget(&t.id);
             continue;
         }
         if t.kind.is_infra() {
