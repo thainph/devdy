@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 
-const WRAPPERS = ['gh', 'glab', 'aws', 'az', 'terraform', 'ssh', 'scp', 'git-credential-devdy', 'devdy-git-hook', 'devdy-askpass']
+const WRAPPERS = ['gh', 'glab', 'aws', 'az', 'terraform', 'wrangler', 'ssh', 'scp', 'git-credential-devdy', 'devdy-git-hook', 'devdy-askpass']
 
 // Verify sh syntax of every wrapper.
 test('all wrappers pass /bin/sh -n syntax check', () => {

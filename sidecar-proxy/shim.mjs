@@ -1,4 +1,4 @@
-// Devdy gh/glab/aws/az/terraform shim core (GĐ3).
+// Devdy gh/glab/aws/az/terraform/wrangler shim core (GĐ3).
 //
 // A tiny wrapper placed at the FRONT of the sidecar PATH under the names
 // `gh`/`glab`/`aws`/`az`/`terraform`. Every invocation asks the Devdy broker (over
@@ -11,6 +11,13 @@
 // tenant/subscription ids; the
 // sidecar itself only ever sees an empty AZURE_CONFIG_DIR. terraform gets AWS
 // and/or Azure (azurerm uses Azure CLI auth) depending on what is linked.
+//
+// Cloudflare (wrangler): the broker returns the Devdy-managed node + wrangler
+// entry (never resolved from PATH), the dotenv modules wrangler bundles, an empty
+// XDG config dir and — for commands that need it — a short-lived OAuth access
+// token. The child env is stripped/pinned from the bundled cloudflare-env.json
+// and the project's `.env*` files reach wrangler only through a filtered
+// `--env-file` (see wrangler-shim.mjs).
 //
 // Hard rules (frozen):
 //   - NEVER log/write credentials anywhere (no console, no stderr, no file).
@@ -28,6 +35,22 @@ import fs from 'node:fs'
 import { constants as osConstants } from 'node:os'
 import { scanTerraformExternalCode, terraformWorkDir } from './terraform-scan.mjs'
 import { scanPostedText } from './ai-trace.mjs'
+import {
+  loadCloudflareEnvSpec,
+  wranglerArgs,
+  usesDevVars,
+  withEnvFile,
+  findWranglerConfig,
+  configAccountId,
+  envFileCandidates,
+  readEnvFiles,
+  buildFilteredEnv,
+  wranglerChildEnv,
+  wranglerResponseValid,
+  loadDotenvModules,
+  writeTempEnvFile,
+  EnvFileError,
+} from './wrangler-shim.mjs'
 
 // Distinct exit codes so failures are debuggable without leaking anything.
 const EXIT_NOT_CONFIGURED = 97 // broker env missing
@@ -197,7 +220,7 @@ export function stripAwsProfileArgs(argv) {
 }
 
 /**
- * Entry point for a shim. `tool` is 'gh', 'glab', 'aws', 'az', or 'terraform'.
+ * Entry point for a shim. `tool` is 'gh', 'glab', 'aws', 'az', 'terraform' or 'wrangler'.
  * @param {string} tool
  */
 export async function run(tool) {
@@ -240,6 +263,37 @@ export async function run(tool) {
   if (tool === 'az' || tool === 'terraform') {
     // Likewise for Azure (`DEVDY_AZURE_ACCOUNT=prod az ...`).
     req.azure_account = cloudAccountSelector(process.env, 'DEVDY_AZURE_ACCOUNT')
+  }
+  /** @type {null | {spec: object, args: ReturnType<typeof wranglerArgs>, candidates: object, read: object}} */
+  let wrangler = null
+  if (tool === 'wrangler') {
+    const args = wranglerArgs(argv)
+    if (args.envFile) {
+      // Devdy passes the (filtered) env file itself; the broker denies this too.
+      process.stderr.write('devdy: wrangler — --env-file is managed by Devdy and cannot be passed (denied)\n')
+      process.exit(EXIT_DENIED)
+    }
+    let spec
+    try {
+      spec = loadCloudflareEnvSpec()
+    } catch {
+      process.stderr.write('devdy: wrangler — cloudflare_wrangler_unsupported (bundled env list unreadable)\n')
+      process.exit(EXIT_DENIED)
+    }
+    // `DEVDY_CLOUDFLARE_ACCOUNT=<label> wrangler ...` picks an enabled account.
+    req.cloudflare_account = cloudAccountSelector(process.env, 'DEVDY_CLOUDFLARE_ACCOUNT')
+    const cwd = path.resolve(process.cwd(), args.cwd || '.')
+    const configFile = findWranglerConfig(cwd, args.config)
+    // Guard only (broker upgrades Allow to Ask on mismatch); unreadable → omitted.
+    const accountId = configAccountId(configFile, args.env)
+    if (accountId) req.cf_config_account_id = accountId
+    // Read the `.env*` files now so an unreadable one is reported in this same
+    // request (broker denies `cloudflare_env_file_unreadable`); they are parsed
+    // and filtered after the allow, with the dotenv the broker points to.
+    const candidates = envFileCandidates({ cwd, env: args.env, configFile, devCommand: usesDevVars(args.positionals) })
+    const read = readEnvFiles([...candidates.main, ...candidates.devVars.files])
+    if (read.error) req.cf_env_file_error = true
+    wrangler = { spec, args, candidates, read }
   }
   if (tool === 'glab') {
     // The host glab will talk to, so the broker only hands out a token of an
@@ -289,6 +343,8 @@ export async function run(tool) {
     process.stderr.write(`devdy: ${tool} — ${reason}\n`)
     process.exit(EXIT_DENIED)
   }
+
+  if (wrangler) return execWrangler(resp, argv, wrangler)
 
   const realBin = resolveReal(tool)
   if (!realBin) {
@@ -440,6 +496,56 @@ export async function run(tool) {
   // 'close' (not 'exit') so the piped stderr is fully drained first.
   child.on('close', (code, signal) => {
     if (mfaRequired) process.stderr.write(AZURE_MFA_HINT)
+    exitLikeChild(code, signal)
+  })
+}
+
+/**
+ * Run the Devdy-managed wrangler after an allow: node + entry from the broker
+ * (never PATH), stripped/pinned env, filtered `--env-file`; the temp env file
+ * is removed once the child is gone (also when the shim is signalled).
+ */
+function execWrangler(resp, argv, { spec, args, candidates, read }) {
+  if (!wranglerResponseValid(resp)) {
+    process.stderr.write('devdy: wrangler — cloudflare_wrangler_unsupported (managed wrangler unavailable)\n')
+    process.exit(EXIT_DENIED)
+  }
+  const baseEnv = { ...process.env }
+  for (const k of ['DEVDY_BROKER_SOCK', 'DEVDY_PROJECT_ID', 'DEVDY_RUN_ID', 'DEVDY_CLOUDFLARE_ACCOUNT', 'DEVDY_AWS_ACCOUNT', 'DEVDY_AZURE_ACCOUNT', 'DEVDY_ORIGINAL_AWS_CONFIG_FILE', 'DEVDY_ORIGINAL_AWS_SHARED_CREDENTIALS_FILE']) {
+    delete baseEnv[k]
+  }
+  const childEnv = wranglerChildEnv(baseEnv, resp, spec)
+
+  let content
+  try {
+    const { parse, expand } = loadDotenvModules(resp)
+    content = buildFilteredEnv({ read, candidates, parse, expand, childEnv, spec }).content
+  } catch (e) {
+    const code = e instanceof EnvFileError ? 'cloudflare_env_file_unreadable' : 'cloudflare_wrangler_unsupported'
+    process.stderr.write(`devdy: wrangler — ${code}\n`)
+    process.exit(EXIT_DENIED)
+  }
+  let tmp
+  try {
+    tmp = writeTempEnvFile(content)
+  } catch {
+    process.stderr.write('devdy: wrangler — could not prepare the env file (denied)\n')
+    process.exit(EXIT_DENIED)
+  }
+  process.on('exit', tmp.cleanup)
+
+  const child = spawn(resp.wrangler_node, [resp.wrangler_entry, ...withEnvFile(argv, tmp.file, args.dashDash)], {
+    stdio: 'inherit',
+    env: childEnv,
+  })
+  forwardTermination(child)
+  child.on('error', () => {
+    tmp.cleanup()
+    process.stderr.write('devdy: failed to exec wrangler\n')
+    process.exit(EXIT_EXEC_FAILED)
+  })
+  child.on('close', (code, signal) => {
+    tmp.cleanup()
     exitLikeChild(code, signal)
   })
 }
