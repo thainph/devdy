@@ -853,9 +853,15 @@ pub(crate) async fn id_by(
     column: &str,
     value: &str,
 ) -> Result<Option<String>, String> {
-    sqlx::query_scalar::<_, String>(&format!(
-        "SELECT id FROM {table} WHERE {column} = ? LIMIT 1"
-    ))
+    // Cloudflare labels are unique case- and space-insensitively
+    // (`lower(trim(label))` index): match the same way, or an import of "Edge"
+    // next to a local "edge" would INSERT into that index and fail.
+    let sql = if table == "cloudflare_accounts" && column == "label" {
+        format!("SELECT id FROM {table} WHERE lower(trim({column})) = lower(trim(?)) LIMIT 1")
+    } else {
+        format!("SELECT id FROM {table} WHERE {column} = ? LIMIT 1")
+    };
+    sqlx::query_scalar::<_, String>(&sql)
     .bind(value)
     .fetch_optional(db)
     .await
@@ -2817,8 +2823,7 @@ pub(crate) async fn import_cloudflare(
             let lock = crate::cloudflare_sandbox::account_lock(&id);
             let _guard = lock.lock().await;
             crate::cloudflare::token::invalidate(&id);
-            crate::cloudflare_sandbox::create_account_dir(&dir)
-                .map_err(|e| format!("Failed to create Cloudflare account dir: {e}"))?;
+            // Row first, dir after: a failed INSERT leaves nothing on disk.
             sqlx::query(
                 "INSERT INTO cloudflare_accounts (id, label, auth_method, cf_account_id, cf_account_name, tags, created_at) \
                  VALUES (?, ?, 'oauth', ?, ?, ?, ?)",
@@ -2832,6 +2837,11 @@ pub(crate) async fn import_cloudflare(
             .execute(db)
             .await
             .map_err(|e| e.to_string())?;
+            if let Err(e) = crate::cloudflare_sandbox::create_account_dir(&dir) {
+                let _ = sqlx::query("DELETE FROM cloudflare_accounts WHERE id = ?").bind(&id).execute(db).await;
+                crate::cloudflare_sandbox::remove_account_dir(&dir);
+                return Err(format!("Failed to create Cloudflare account dir: {e}"));
+            }
             Ok(Upsert::Created)
         }
     }
@@ -4361,6 +4371,60 @@ mod tests {
         let (outcome, again, _) = import_project(&target, entry, false).await.unwrap();
         assert_eq!((outcome, again), (Upsert::Unchanged, id));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Cloudflare labels match case- and space-insensitively (import, device
+    /// sync, project links), as the unique index does.
+    #[tokio::test]
+    async fn cloudflare_import_matches_labels_like_the_unique_index() {
+        let db = test_db().await;
+        let app_data = std::env::temp_dir().join(format!("devdy-cf-case-{}", Uuid::new_v4()));
+        sqlx::query("INSERT INTO cloudflare_accounts (id, label, tags, created_at) VALUES ('local', 'edge', 'old', 'c')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let entry = CloudflareEntry {
+            id: "remote-id".into(),
+            label: " Edge ".into(),
+            cf_account_id: None,
+            cf_account_name: None,
+            tags: Some("new".into()),
+        };
+        // Lands on the local account instead of failing the label index.
+        assert_eq!(import_cloudflare(Some(&app_data), &db, &entry).await.unwrap(), Upsert::Updated);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloudflare_accounts").fetch_one(&db).await.unwrap();
+        assert_eq!(n, 1);
+        assert!(crate::cloudflare_sandbox::account_dir(&app_data, "remote-id").is_none_or(|d| !d.exists()), "no stray dir");
+        assert_eq!(id_by_label(&db, "cloudflare_accounts", &Some("EDGE".into())).await.unwrap().as_deref(), Some("local"));
+        assert_eq!(
+            crate::device_sync::apply::local_id(&db, "cloudflareAccounts", "Edge").await.unwrap().as_deref(),
+            Some("local")
+        );
+        // Other tables keep the exact match.
+        assert_eq!(id_by(&db, "cloudflare_accounts", "id", "LOCAL").await.unwrap(), None);
+        let _ = std::fs::remove_dir_all(app_data);
+    }
+
+    /// A failed INSERT creates no account dir.
+    #[tokio::test]
+    async fn cloudflare_import_creates_the_dir_only_after_the_row() {
+        let db = test_db().await;
+        let app_data = std::env::temp_dir().join(format!("devdy-cf-order-{}", Uuid::new_v4()));
+        sqlx::query("CREATE TRIGGER no_cf BEFORE INSERT ON cloudflare_accounts BEGIN SELECT RAISE(ABORT, 'nope'); END")
+            .execute(&db)
+            .await
+            .unwrap();
+        let entry = CloudflareEntry {
+            id: "new-id".into(),
+            label: "edge".into(),
+            cf_account_id: None,
+            cf_account_name: None,
+            tags: None,
+        };
+        assert!(import_cloudflare(Some(&app_data), &db, &entry).await.is_err());
+        let dir = crate::cloudflare_sandbox::account_dir(&app_data, "new-id").unwrap();
+        assert!(!dir.exists(), "dir left behind by a failed import");
+        let _ = std::fs::remove_dir_all(app_data);
     }
 
     /// Cloudflare: metadata only in the backup (never the account dir / session), import creates
