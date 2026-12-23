@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { invoke } from '@/lib/tauri'
+import type { BrowserSettings } from '@/lib/devdyBrowser'
 
 /**
  * Reactive mirror of the backend `AppSettings`, loaded once and shared across
@@ -8,7 +9,7 @@ import { invoke } from '@/lib/tauri'
  * meter and the token-budget badge). SettingsView still owns editing; it calls
  * `refresh()` after persisting so this store stays in sync.
  */
-export interface AppSettings {
+export interface AppSettings extends BrowserSettings {
   default_engine: string
   claude_model: string
   codex_model: string

@@ -22,6 +22,7 @@ import AccountBalanceScores from '@/components/settings/AccountBalanceScores.vue
 import SettingsNav from '@/components/settings/SettingsNav.vue'
 import SlackSettings from '@/components/settings/SlackSettings.vue'
 import DiscordSettings from '@/components/settings/DiscordSettings.vue'
+import BrowserSettings from '@/components/settings/BrowserSettings.vue'
 import FocusSettings from '@/components/FocusSettings.vue'
 import GithubAccountBoards from '@/components/GithubAccountBoards.vue'
 import { useConfirm } from '@/composables/useConfirm'
@@ -3087,6 +3088,11 @@ watch(() => settings.value.language, (v) => {
         <!-- Slack workspaces, auto-translation and customers. Mounted only while shown. -->
         <div v-if="!loading && activeSection === 'slack'" class="max-w-lg">
           <SlackSettings />
+        </div>
+
+        <!-- Devdy Browser: opt-in, live status and behavior. Mounted only while shown. -->
+        <div v-if="!loading && activeSection === 'browser'" class="max-w-lg">
+          <BrowserSettings />
         </div>
 
         <!-- Discord bot token and settings. Mounted only while shown. -->
