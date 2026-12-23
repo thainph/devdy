@@ -22,6 +22,9 @@ const TONE: Record<string, 'running' | 'success' | 'error' | 'warning' | 'info' 
   failed: 'error',
   cancelled: 'warning',
   fetched: 'info',
+  // Process states (Devdy Browser): stopped / stopping fall back to neutral.
+  starting: 'info',
+  unavailable: 'error',
 }
 
 // A freshly-created session is a draft — render it as a muted chip rather than

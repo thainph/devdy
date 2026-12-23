@@ -192,7 +192,15 @@ pub async fn stop_background_processes(
 ) -> Result<usize, String> {
     let force = force.unwrap_or(false);
     refresh(&app, tracker.inner()).await;
-    let targets = tracker.targets(Some(&ids));
+    let (browser, targets) = split_browser(tracker.targets(Some(&ids)));
+    let mut stopped_browser = 0;
+    if !browser.is_empty() {
+        match stop_browser_gracefully().await {
+            Ok(()) => stopped_browser = browser.iter().map(|t| t.pids.len()).sum(),
+            // The other selected entries are still stopped.
+            Err(e) => tracing::warn!(event = "browser_stop_failed", reason = %e),
+        }
+    }
     for t in &targets {
         if t.kind == ProcKind::Run && t.state == ProcState::Active {
             if let Some(run_id) = &t.run_id {
@@ -216,7 +224,20 @@ pub async fn stop_background_processes(
     }
     let n = terminate(pids, groups, force, STOP_GRACE).await;
     refresh(&app, tracker.inner()).await;
-    Ok(n)
+    Ok(n + stopped_browser)
+}
+
+/// Devdy Browser's Chrome is never signalled from here: it is closed through
+/// its manager (tabs, `Browser.close`, then signals), like Settings → Stop.
+fn split_browser(targets: Vec<super::StopTarget>) -> (Vec<super::StopTarget>, Vec<super::StopTarget>) {
+    targets.into_iter().partition(|t| t.kind == ProcKind::Browser)
+}
+
+async fn stop_browser_gracefully() -> Result<(), String> {
+    match crate::browser::service() {
+        Some(svc) => svc.manager.stop().await,
+        None => Ok(()),
+    }
 }
 
 /// Stop one process of a tracked entry.
@@ -228,9 +249,15 @@ pub async fn kill_background_process(
     force: Option<bool>,
 ) -> Result<(), String> {
     refresh(&app, tracker.inner()).await;
-    let (_, start) = tracker
+    let (id, start) = tracker
         .owner_of(pid)
         .ok_or_else(|| format!("Process {pid} is not tracked by Devdy"))?;
+    let (browser, _) = split_browser(tracker.targets(Some(std::slice::from_ref(&id))));
+    if !browser.is_empty() {
+        stop_browser_gracefully().await?;
+        refresh(&app, tracker.inner()).await;
+        return Ok(());
+    }
     terminate(
         vec![(pid, start)],
         Vec::new(),
@@ -281,4 +308,32 @@ pub fn install(app: &tauri::App, app_data_dir: &std::path::Path) {
     super::start_sampler(app.handle().clone(), tracker.clone());
     app.manage(tracker);
     app.manage(super::quit::QuitState::default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(id: &str, kind: ProcKind) -> super::super::StopTarget {
+        super::super::StopTarget {
+            id: id.into(),
+            kind,
+            state: ProcState::Active,
+            run_id: None,
+            pids: vec![(1, "s".into())],
+            groups: vec![1],
+        }
+    }
+
+    #[test]
+    fn the_browser_is_routed_to_its_manager_never_signalled() {
+        let (browser, rest) = split_browser(vec![
+            target("b", ProcKind::Browser),
+            target("r", ProcKind::Run),
+            target("m", ProcKind::McpTest),
+        ]);
+        assert_eq!(browser.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert!(rest.iter().all(|t| t.kind != ProcKind::Browser));
+        assert_eq!(rest.len(), 2);
+    }
 }

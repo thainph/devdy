@@ -25,7 +25,11 @@
     "failed": "Lỗi",
     "cancelled": "Đã hủy",
     "fetched": "Đã tải",
-    "draft": "Nháp"
+    "draft": "Nháp",
+    "stopped": "Đã dừng",
+    "starting": "Đang khởi động",
+    "stopping": "Đang dừng",
+    "unavailable": "Không khả dụng"
   },
   "sort": "Sắp xếp",
   "sortByName": "Tên (A–Z)",

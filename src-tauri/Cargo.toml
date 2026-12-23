@@ -68,7 +68,7 @@ zeroize = "1"
 flate2 = "1"
 # Conductor: in-process localhost-only MCP server (Streamable HTTP) that lets a
 # conductor run drive worker runs via session_* tools. Bound to 127.0.0.1 only.
-axum = "0.7"
+axum = { version = "0.7", features = ["ws"] }
 # File viewer: encoding detection, magic-byte sniffing, large-file line index, tar archives.
 encoding_rs = "0.8"
 chardetng = "0.1"
@@ -82,7 +82,7 @@ drag = "2.1.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Secret notes: copy to the pasteboard (concealed, this Mac only) and clear it later.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSRunningApplication", "libc"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSUserNotification"] }
 # Secret notes: lock the vault while the screen is locked. Web Push: only
 # notify the phone while the user is away from the Mac (input idle time).

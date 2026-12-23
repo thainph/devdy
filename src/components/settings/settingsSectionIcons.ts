@@ -1,5 +1,5 @@
 import {
-  ArchiveRestore, Cloud, CloudCog, Cpu, FileText, Gauge, Github, Gitlab, HardDrive, Inbox, Layout,
+  ArchiveRestore, Cloud, CloudCog, Cpu, FileText, Gauge, Globe, Github, Gitlab, HardDrive, Inbox, Layout,
   MessageSquare, Palette, Radio, Slack, Sparkles, Target, Terminal, UserCheck, UserCircle, type LucideIcon,
 } from 'lucide-vue-next'
 import type { SettingsSectionId } from '@/lib/settingsSections'
@@ -14,6 +14,7 @@ export const SETTINGS_SECTION_ICONS: Record<SettingsSectionId, LucideIcon> = {
   codex: Terminal,
   ai: Sparkles,
   engine: Cpu,
+  browser: Globe,
   prompts: FileText,
   usage: Gauge,
   github: Github,
