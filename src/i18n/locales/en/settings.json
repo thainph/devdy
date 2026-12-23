@@ -27,7 +27,8 @@
     "focus": "Working hours & reminders",
     "slackCustomers": "Slack customers",
     "slack": "Slack",
-    "discord": "Discord"
+    "discord": "Discord",
+    "browser": "Browser"
   },
   "general": {
     "theme": "Theme",

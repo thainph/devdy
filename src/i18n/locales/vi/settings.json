@@ -27,7 +27,8 @@
     "focus": "Giờ làm việc & nhắc việc",
     "slackCustomers": "Khách hàng Slack",
     "slack": "Slack",
-    "discord": "Discord"
+    "discord": "Discord",
+    "browser": "Trình duyệt"
   },
   "general": {
     "theme": "Giao diện",

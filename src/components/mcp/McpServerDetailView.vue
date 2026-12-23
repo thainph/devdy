@@ -39,6 +39,7 @@ import {
   type McpTestResult,
   type McpTransport,
 } from '@/lib/mcpRows'
+import { mcpBrowserBadge, type BrowserMcpServerStatus } from '@/lib/devdyBrowser'
 
 const props = withDefaults(
   defineProps<{
@@ -54,6 +55,8 @@ const props = withDefaults(
     /** Save an edited server; resolves with the saved server. */
     update: (payload: McpServerPayload & { id: string }) => Promise<McpServerFull>
     test: (payload: McpTestPayload) => Promise<McpTestResult>
+    /** How sessions launch this server w.r.t. Devdy Browser (`browser_mcp_status`); null = not known / not shown. */
+    browser?: BrowserMcpServerStatus | null
     // ── Remote Control web only ──
     /** Why the transport / command / args / URL of a saved server can't be
      * edited here (they stay read-only); null = editable. */
@@ -71,6 +74,7 @@ const props = withDefaults(
   }>(),
   {
     seed: null,
+    browser: null,
     targetLockedReason: null,
     draftTransports: () => ['stdio', 'http', 'sse'],
     draftTransportHint: null,
@@ -107,6 +111,17 @@ const testResult = ref<McpTestResult | null>(null)
 const validationError = ref<string | null>(null)
 
 const remote = computed(() => isRemote(form.value.transport))
+/** "via Devdy Browser" / "skipped: <reason>" for a Playwright server; null otherwise. */
+const browserBadge = computed(() => mcpBrowserBadge(props.browser))
+const browserBadgeLabel = computed(() => {
+  const b = browserBadge.value
+  if (!b) return ''
+  if (b.kind === 'via') return t('devdyBrowser.mcp.via')
+  const reason = b.reason
+    ? t(`devdyBrowser.mcp.reasons.${b.reason}`)
+    : b.rawReason || t('devdyBrowser.mcp.unknownReason')
+  return t('devdyBrowser.mcp.skipped', { reason })
+})
 const isSse = computed(() => form.value.transport === 'sse')
 /** The switch shows the saved state for a server, the draft's own otherwise. */
 const enabled = computed(() => props.server?.enabled ?? form.value.enabled)
@@ -347,6 +362,19 @@ defineExpose({ dirty })
               </Button>
             </template>
           </Banner>
+        </DetailSection>
+
+        <!-- Devdy Browser: whether sessions attach this Playwright server to the shared browser -->
+        <DetailSection
+          v-if="browserBadge"
+          :title="t('devdyBrowser.mcp.title')"
+          :hint="t(browserBadge.kind === 'via' ? 'devdyBrowser.mcp.viaHint' : 'devdyBrowser.mcp.skippedHint')"
+        >
+          <div>
+            <Badge size="xs" :tone="browserBadge.tone" :title="browserBadge.rawReason || undefined">
+              {{ browserBadgeLabel }}
+            </Badge>
+          </div>
         </DetailSection>
 
         <DetailSection :title="t('mcp.editor.general')" :hint="t('mcp.detail.generalHint')">

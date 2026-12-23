@@ -1242,6 +1242,9 @@ pub struct McpLaunch {
     pub broker_sock: std::path::PathBuf,
     pub project_id: String,
     pub run_id: String,
+    /// Devdy Browser gateway endpoint for this run (None = Devdy Browser off):
+    /// `@playwright/mcp` servers are rewritten to attach to it.
+    pub browser: Option<crate::browser::rewrite::BrowserEndpoint>,
 }
 
 impl McpLaunch {
@@ -1361,24 +1364,31 @@ pub async fn resolve_project_mcp_servers(
         match server.transport.as_str() {
             "stdio" => {
                 let command = server.command.clone().unwrap_or_default();
+                // Devdy Browser: a safe `@playwright/mcp` config is pointed at
+                // the gateway, on the exact tested version (see browser::rewrite).
+                let browser_launch = launch.browser.as_ref().and_then(|ep| {
+                    browser_rewrite(&server, &command, &secret, ep, &launch.node_bin)
+                });
                 // `npx` servers launch their installed bin directly (no
                 // per-run `npm exec` wrapper) once Devdy has installed them;
                 // until then, and for bare `node` / `npm`, they run on the
                 // managed node so Node on the user's machine isn't required.
-                let (command, args, needs_node_path) =
-                    match crate::commands::mcp_packages::direct_launch(
+                let direct = browser_launch.or_else(|| {
+                    crate::commands::mcp_packages::direct_launch(
                         &command,
                         &server.args,
                         &launch.node_bin,
-                    ) {
-                        Some((c, a)) => (c, a, false),
-                        None => crate::commands::mcp_packages::managed_node_argv(
-                            &command,
-                            &server.args,
-                            &launch.node_bin,
-                        )
-                        .unwrap_or((command, server.args.clone(), false)),
-                    };
+                    )
+                });
+                let (command, args, needs_node_path) = match direct {
+                    Some((c, a)) => (c, a, false),
+                    None => crate::commands::mcp_packages::managed_node_argv(
+                        &command,
+                        &server.args,
+                        &launch.node_bin,
+                    )
+                    .unwrap_or((command, server.args.clone(), false)),
+                };
                 if !secret.env.is_empty() {
                     // The launcher puts its node on the child's PATH itself.
                     let cfg = launch.stdio_with_secret_env(&server.id, &command, &args);
@@ -1432,6 +1442,65 @@ pub async fn resolve_project_mcp_servers(
     } else {
         (serde_json::Value::Object(map), skipped)
     }
+}
+
+/// Rewrite one stdio server for Devdy Browser. Returns the direct launch of the
+/// tested `@playwright/mcp` pointed at the gateway, or None (old behavior) when
+/// the server isn't playwright, is skipped by the rules, or the tested version
+/// isn't installed yet (its install is started in the background, so the next
+/// run is rewritten). Logs the server name and reason only — never the token.
+fn browser_rewrite(
+    server: &McpServer,
+    command: &str,
+    secret: &secrets::McpSecrets,
+    ep: &crate::browser::rewrite::BrowserEndpoint,
+    node_bin: &str,
+) -> Option<(String, Vec<String>)> {
+    use crate::browser::rewrite::{rewrite, Outcome, SkipReason};
+    let mut env_names = server.env_keys.clone();
+    env_names.extend(secret.env.keys().cloned());
+    match rewrite(command, &server.args, &env_names, ep) {
+        Outcome::NotPlaywright => None,
+        Outcome::Skipped(r) => {
+            tracing::info!(event = "browser_rewrite_skipped", server = %server.name, reason = %r.message());
+            None
+        }
+        Outcome::Rewritten { command, args } => {
+            let launched = crate::commands::mcp_packages::direct_launch(&command, &args, node_bin);
+            if launched.is_none() {
+                tracing::info!(
+                    event = "browser_rewrite_skipped",
+                    server = %server.name,
+                    reason = %SkipReason::NotInstalled.message()
+                );
+            }
+            launched
+        }
+    }
+}
+
+/// Enabled stdio servers (assigned to `project_id` when given), for the
+/// Devdy Browser status / consent checks.
+pub(crate) async fn enabled_stdio_servers(db: &Db, project_id: Option<&str>) -> Vec<McpServer> {
+    let sql = match project_id {
+        Some(_) => format!(
+            "SELECT {} FROM mcp_servers WHERE enabled = 1 AND transport = 'stdio' AND id IN \
+             (SELECT server_id FROM project_mcp_servers WHERE project_id = ?) ORDER BY name",
+            SELECT_COLS
+        ),
+        None => format!(
+            "SELECT {} FROM mcp_servers WHERE enabled = 1 AND transport = 'stdio' ORDER BY name",
+            SELECT_COLS
+        ),
+    };
+    let mut q = sqlx::query(&sql);
+    if let Some(p) = project_id {
+        q = q.bind(p);
+    }
+    q.fetch_all(db)
+        .await
+        .map(|rows| rows.iter().map(row_to_server).collect())
+        .unwrap_or_default()
 }
 
 // ---- Built-in servers ------------------------------------------------------
@@ -1759,6 +1828,7 @@ mod tests {
             broker_sock: "/tmp/b.sock".into(),
             project_id: "p1".into(),
             run_id: "r1".into(),
+            browser: None,
         }
     }
 

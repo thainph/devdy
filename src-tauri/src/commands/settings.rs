@@ -121,6 +121,26 @@ pub struct AppSettings {
     pub increase_contrast: String,
     /// Time-of-day appearance schedule as JSON `ScheduleSlot[]`.
     pub appearance_schedule: String,
+    /// Devdy Browser on for this machine (per-machine consent): `@playwright/mcp` servers are pointed at the shared browser. "false" (default) | "true".
+    pub browser_enabled: String,
+    /// The one-time Devdy Browser consent banner was dismissed on this machine.
+    pub browser_consent_dismissed: String,
+    /// Devdy Browser tab isolation between runs; "false" = pass-through (debug kill switch).
+    pub browser_tab_isolation: String,
+    /// Let agents bring Devdy Browser tabs/windows to front. "false" (default).
+    pub browser_steal_focus: String,
+    /// Close a run's tabs this many minutes after its last connection ended ("0" = never).
+    pub browser_close_tabs_after_minutes: String,
+    /// Close Devdy Browser after this many idle minutes ("0" = never).
+    pub browser_idle_close_minutes: String,
+    /// Pinned browser executable (set on first successful launch or by the user).
+    pub browser_executable: String,
+    /// Family of the pinned executable (chrome, edge, …); selects the profile dir.
+    pub browser_family: String,
+    /// Run Devdy Browser headless. "false" (default).
+    pub browser_headless: String,
+    /// Leave Devdy Browser running when Devdy quits (re-adopted next start).
+    pub browser_keep_on_quit: String,
 }
 
 /// `AppSettings` keys carried by a settings backup. Engine paths (`claude_path`, `codex_path`,
@@ -186,6 +206,17 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     "focus.morning_time",
     "focus.notify_enabled",
     "focus.notify_kinds",
+    // Devdy Browser (browser::).
+    "browser_enabled",
+    "browser_consent_dismissed",
+    "browser_tab_isolation",
+    "browser_steal_focus",
+    "browser_close_tabs_after_minutes",
+    "browser_idle_close_minutes",
+    "browser_executable",
+    "browser_family",
+    "browser_headless",
+    "browser_keep_on_quit",
 ];
 
 /// Portable settings that still describe THIS machine (its terminal, windows,
@@ -208,6 +239,13 @@ pub const MACHINE_LOCAL_SETTING_KEYS: &[&str] = &[
     "codex_auto_balance_swap_threshold_pct",
     "focus.notify_enabled",
     "focus.notify_kinds",
+    // Devdy Browser: consent, executable and process behavior are per machine.
+    "browser_enabled",
+    "browser_consent_dismissed",
+    "browser_executable",
+    "browser_family",
+    "browser_headless",
+    "browser_keep_on_quit",
 ];
 
 /// Whether a device sync carries setting `key`.
@@ -361,6 +399,16 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         tahoe_softness: "0".to_string(),
         increase_contrast: "system".to_string(),
         appearance_schedule: r#"[{"start":"07:00","mode":"light","tone":"cool","softness":-1},{"start":"12:00","mode":"light","tone":"neutral","softness":0},{"start":"17:00","mode":"light","tone":"paper","softness":1},{"start":"20:00","mode":"dark","tone":"paper","softness":1}]"#.to_string(),
+        browser_enabled: "false".to_string(),
+        browser_consent_dismissed: "false".to_string(),
+        browser_tab_isolation: "true".to_string(),
+        browser_steal_focus: "false".to_string(),
+        browser_close_tabs_after_minutes: "1440".to_string(),
+        browser_idle_close_minutes: "0".to_string(),
+        browser_executable: "".to_string(),
+        browser_family: "".to_string(),
+        browser_headless: "false".to_string(),
+        browser_keep_on_quit: "false".to_string(),
     };
 
     for row in rows {
@@ -420,6 +468,16 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
             "tahoe_softness" => settings.tahoe_softness = normalize_tahoe_softness(&value),
             "increase_contrast" => settings.increase_contrast = normalize_contrast_pref(&value),
             "appearance_schedule" => settings.appearance_schedule = value,
+            "browser_enabled" => settings.browser_enabled = value,
+            "browser_consent_dismissed" => settings.browser_consent_dismissed = value,
+            "browser_tab_isolation" => settings.browser_tab_isolation = value,
+            "browser_steal_focus" => settings.browser_steal_focus = value,
+            "browser_close_tabs_after_minutes" => settings.browser_close_tabs_after_minutes = value,
+            "browser_idle_close_minutes" => settings.browser_idle_close_minutes = value,
+            "browser_executable" => settings.browser_executable = value,
+            "browser_family" => settings.browser_family = value,
+            "browser_headless" => settings.browser_headless = value,
+            "browser_keep_on_quit" => settings.browser_keep_on_quit = value,
             _ => {}
         }
     }
@@ -472,6 +530,8 @@ pub async fn update_setting(
     }
     let _sync = crate::sync_freeze::shared().await?;
     set_setting(db.inner(), &key, &value).await?;
+    // Devdy Browser: on/off and the isolation switch re-assemble MCP configs.
+    crate::browser::on_setting_changed(&key, &value);
     crate::remote::live_lists::emit_setting_changed(&app, &key);
     Ok(())
 }
@@ -492,6 +552,31 @@ mod tests {
         normalize_color_theme, normalize_contrast_pref, normalize_tahoe_softness,
         normalize_tahoe_tone, parse_hex_color, window_background_rgb,
     };
+
+    #[test]
+    fn browser_settings_sync_classification() {
+        use super::{is_sync_setting, MACHINE_LOCAL_SETTING_KEYS, PORTABLE_SETTING_KEYS};
+        for k in [
+            "browser_enabled",
+            "browser_consent_dismissed",
+            "browser_executable",
+            "browser_family",
+            "browser_headless",
+            "browser_keep_on_quit",
+        ] {
+            assert!(PORTABLE_SETTING_KEYS.contains(&k), "{k}");
+            assert!(MACHINE_LOCAL_SETTING_KEYS.contains(&k), "{k}");
+            assert!(!is_sync_setting(k), "{k}");
+        }
+        for k in [
+            "browser_tab_isolation",
+            "browser_steal_focus",
+            "browser_close_tabs_after_minutes",
+            "browser_idle_close_minutes",
+        ] {
+            assert!(is_sync_setting(k), "{k}");
+        }
+    }
 
     #[test]
     fn all_color_themes_normalise_to_tahoe() {

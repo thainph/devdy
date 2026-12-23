@@ -4,6 +4,7 @@ mod azure_sandbox;
 mod cloudflare;
 mod cloudflare_sandbox;
 mod blocking;
+mod browser;
 mod commands;
 mod conductor;
 mod db;
@@ -325,6 +326,9 @@ pub fn run() {
             // Background-process tracker: sweeps what a previous session left
             // behind, then follows every process Devdy spawns from here on.
             procs::commands::install(app, &app_data_dir);
+            // Devdy Browser: actor + gateway handle; nothing is bound or
+            // launched until a run or the user needs it.
+            browser::init(app.handle(), &app_data_dir, db.clone());
             // Codex account homes: register their root before any run or probe
             // touches one, then reconcile it with the accounts (half-done
             // deletes, long-orphaned homes) in the background.
@@ -833,6 +837,18 @@ pub fn run() {
             set_file_tree_watch,
             stop_file_tree_watch,
             preview_server::preview_url,
+            browser::commands::browser_status,
+            browser::commands::browser_open,
+            browser::commands::browser_restart,
+            browser::commands::browser_stop,
+            browser::commands::browser_reset_profile,
+            browser::commands::browser_detect_executables,
+            browser::commands::browser_set_executable,
+            browser::commands::browser_close_restored_tabs,
+            browser::commands::browser_run_tabs,
+            browser::commands::browser_show_run_tabs,
+            browser::commands::browser_mcp_status,
+            browser::commands::browser_consent_needed,
             read_project_file,
             commands::file_preview::structured::parse_structured,
             commands::file_preview::archive::list_archive,

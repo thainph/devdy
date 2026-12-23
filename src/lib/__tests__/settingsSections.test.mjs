@@ -8,7 +8,9 @@ import { desktopSectionFromQuery, desktopSettingsGroups, webSettingsGroups } fro
 const ids = (groups) => Object.fromEntries(groups.map((g) => [g.id, g.sections.map((s) => s.id)]))
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')
 
-const AI = ['claude', 'codex', 'ai', 'engine', 'prompts', 'usage']
+const AI = ['claude', 'codex', 'ai', 'engine', 'browser', 'prompts', 'usage']
+/** Browser is desktop-only. */
+const WEB_AI = AI.filter((id) => id !== 'browser')
 const CODE = ['github', 'gitlab', 'aws', 'azure', 'cloudflare']
 
 test('desktop: four groups, in order', () => {
@@ -23,8 +25,8 @@ test('desktop: four groups, in order', () => {
 
 test('web: the same plus Layout last in App; an older Host has Slack customers instead of Slack and Discord', () => {
   const app = ['general', 'focus', 'devices', 'backup', 'layout']
-  assert.deepEqual(ids(webSettingsGroups(true)), { app, ai: AI, code: CODE, chat: ['slack', 'discord', 'google', 'inbox'] })
-  assert.deepEqual(ids(webSettingsGroups(false)), { app, ai: AI, code: CODE, chat: ['slackCustomers', 'google', 'inbox'] })
+  assert.deepEqual(ids(webSettingsGroups(true)), { app, ai: WEB_AI, code: CODE, chat: ['slack', 'discord', 'google', 'inbox'] })
+  assert.deepEqual(ids(webSettingsGroups(false)), { app, ai: WEB_AI, code: CODE, chat: ['slackCustomers', 'google', 'inbox'] })
 })
 
 test('?section= links: every section, the old names, nothing else', () => {
@@ -42,7 +44,7 @@ test('every group and section has a name in both languages and an icon', () => {
       ['settings', 'remoteDesktop'].map((ns) => [ns, JSON.parse(read(`i18n/locales/${l}/${ns}.json`))]),
     )
     const text = (key) => key.split('.').reduce((o, k) => o?.[k], messages)
-    for (const g of [...webSettingsGroups(true), ...webSettingsGroups(false)]) {
+    for (const g of [...desktopSettingsGroups(), ...webSettingsGroups(true), ...webSettingsGroups(false)]) {
       for (const { labelKey } of [g, ...g.sections]) assert.equal(typeof text(labelKey), 'string', `${l} ${labelKey}`)
       for (const s of g.sections) assert.match(icons, new RegExp(`^  ${s.id}: \\w+,$`, 'm'))
     }

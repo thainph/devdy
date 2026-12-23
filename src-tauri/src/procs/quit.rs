@@ -9,7 +9,7 @@
 //! the user.
 
 use super::commands::{snapshot, BgEntry};
-use super::{ps, terminate_blocking, Counts, ProcState, ProcTracker};
+use super::{ps, terminate_blocking, Counts, ProcKind, ProcState, ProcTracker};
 use crate::db::Db;
 use crate::runs::sidecar::kill_process_group;
 use crate::runs::RunRegistry;
@@ -191,6 +191,11 @@ fn finish(app: &AppHandle, action: QuitAction) {
     }
     qs.set_pending(false);
 
+    // Devdy Browser first, before any kill path: close run-owned tabs,
+    // `Browser.close`, then SIGTERM / SIGKILL — or leave it running with
+    // `browser_keep_on_quit`.
+    crate::browser::shutdown_on_quit();
+
     let tracker = app.state::<ProcTracker>().inner().clone();
     if let Some(rows) = ps::snapshot() {
         tracker.apply_sample(&rows);
@@ -200,7 +205,7 @@ fn finish(app: &AppHandle, action: QuitAction) {
     let targets: Vec<_> = tracker
         .targets(None)
         .into_iter()
-        .filter(|t| action == QuitAction::StopAll || t.state == ProcState::Active)
+        .filter(|t| stop_on_quit(t.kind, t.state, action))
         .collect();
 
     stop_app_sidecars(app);
@@ -217,6 +222,13 @@ fn finish(app: &AppHandle, action: QuitAction) {
         tracker.apply_sample(&rows);
     }
     tracker.persist_now();
+}
+
+/// Whether quitting with `action` signals a tracked entry. Devdy Browser is
+/// never in the stop list: it was closed gracefully (or kept on purpose) by
+/// `browser::shutdown_on_quit`.
+fn stop_on_quit(kind: ProcKind, state: ProcState, action: QuitAction) -> bool {
+    kind != ProcKind::Browser && (action == QuitAction::StopAll || state == ProcState::Active)
 }
 
 /// `RunEvent::Exit`. The question could not be asked when the exit did not go
@@ -280,4 +292,21 @@ pub fn stop_app_sidecars(app: &AppHandle) {
             focus_ai.shutdown().await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_browser_is_never_in_the_quit_stop_list() {
+        for action in [QuitAction::StopAll, QuitAction::KeepLeftovers] {
+            for state in [ProcState::Active, ProcState::Leftover, ProcState::Orphan] {
+                assert!(!stop_on_quit(ProcKind::Browser, state, action));
+            }
+        }
+        assert!(stop_on_quit(ProcKind::Run, ProcState::Active, QuitAction::KeepLeftovers));
+        assert!(!stop_on_quit(ProcKind::Run, ProcState::Orphan, QuitAction::KeepLeftovers));
+        assert!(stop_on_quit(ProcKind::Run, ProcState::Orphan, QuitAction::StopAll));
+    }
 }

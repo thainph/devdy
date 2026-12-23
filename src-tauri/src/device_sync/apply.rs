@@ -2448,6 +2448,8 @@ fn emit_changed(app: &tauri::AppHandle) {
     crate::item_links::emit_changed(app, Some(crate::item_links::ItemKind::Note));
     crate::slack_threads::emit_all_changed(app);
     crate::remote::live_lists::emit_appearance_changed(app);
+    // Settings rows are written directly: re-apply Devdy Browser's.
+    crate::browser::settings_imported();
 }
 
 // ---- History -----------------------------------------------------------------------
