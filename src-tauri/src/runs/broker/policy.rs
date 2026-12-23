@@ -1308,8 +1308,16 @@ fn classify_wrangler(argv: &[String]) -> (PolicyDecision, CredentialNeed) {
     };
     // Shapes the parser could not settle.
     let mut problems = p.problems.clone();
+    // Plan §4.7 / invariant 9: wrangler only works inside the project (its
+    // config, `.env*` filtering and account guard are read from there).
     if p.flags.iter().any(|f| f.name == "cwd" && f.value.as_deref().is_some_and(wrangler_cwd_escapes)) {
-        problems.push("`--cwd` points outside the project (absolute path or `..`) — needs confirmation");
+        out = merge_wrangler(
+            out,
+            (
+                deny("wrangler `--cwd` points outside the project (absolute path, `~` or `..`) — `cd` into that folder inside the project and run wrangler there instead"),
+                CredentialNeed::None,
+            ),
+        );
     }
     if p.count("cwd") > 1 || p.count("env") > 1 {
         problems.push("repeated --cwd/--env — needs confirmation");
@@ -1384,9 +1392,25 @@ const KV_PUT_VALUE_FLAGS: &[&str] = &[
     "env",
 ];
 
+/// Flags whose whole value is a secret (or holds one, like a connection string
+/// with a password): D1 `--command` / `--sql`, secrets-store `secret
+/// create|update --value`, Hyperdrive `--connection-string` /
+/// `--origin-password` / `--access-client-secret`, pipelines / R2 Data Catalog
+/// `--secret-access-key` / `--r2-secret-access-key`.
+const WRANGLER_SECRET_VALUE_FLAGS: &[&str] = &[
+    "command",
+    "sql",
+    "value",
+    "connection-string",
+    "origin-password",
+    "access-client-secret",
+    "secret-access-key",
+    "r2-secret-access-key",
+];
+
 fn redact_wrangler(argv: &[String]) -> Vec<String> {
     let mut out: Vec<String> = argv.to_vec();
-    // `--var K:V [K2:V2…]` / `--var=K:V`, `--command` / `--sql` values.
+    // `--var K:V [K2:V2…]` / `--var=K:V`, and the secret-valued flags.
     let mut i = 0;
     while i < out.len() {
         if let Some((name, eq)) = long_flag(&argv[i]) {
@@ -1407,11 +1431,11 @@ fn redact_wrangler(argv: &[String]) -> Vec<String> {
                     i = j;
                     continue;
                 }
-                ("command" | "sql", Some(v)) => {
+                (n, Some(v)) if WRANGLER_SECRET_VALUE_FLAGS.contains(&n) => {
                     let prefix = &argv[i][..argv[i].len() - v.len()];
                     out[i] = format!("{prefix}{REDACTED}");
                 }
-                ("command" | "sql", None) => {
+                (n, None) if WRANGLER_SECRET_VALUE_FLAGS.contains(&n) => {
                     if let Some(next) = argv.get(i + 1) {
                         let is_flag = next.starts_with("--") && !next.contains(char::is_whitespace);
                         if !is_flag {
@@ -2499,21 +2523,25 @@ mod wrangler_tests {
     }
 
     #[test]
-    fn cwd_outside_project_asks() {
+    fn cwd_outside_project_denies() {
         use E::*;
         check(&[
             ("types --cwd sub", Allow0),
             ("types --cwd ./sub/dir", Allow0),
             ("types --cwd a/../b", Allow0),
-            ("types --cwd /tmp", Ask0),
-            ("types --cwd=/tmp", Ask0),
-            ("types --cwd ../x", Ask0),
-            ("types --cwd=a/../../b", Ask0),
-            ("types --cwd ~/x", Ask0),
-            ("--cwd .. types", Ask0),
-            ("whoami --cwd /tmp", AskC),
-            ("deploy --cwd /tmp", AskC),
+            ("types --cwd /tmp", Deny),
+            ("types --cwd=/tmp", Deny),
+            ("types --cwd ../x", Deny),
+            ("types --cwd=a/../../b", Deny),
+            ("types --cwd ~/x", Deny),
+            ("--cwd .. types", Deny),
+            ("whoami --cwd /tmp", Deny),
+            ("deploy --cwd /tmp", Deny),
         ]);
+        match evaluate_wrangler(&sv("deploy --cwd /tmp")) {
+            PolicyDecision::Deny { reason } => assert!(reason.contains("`cd`"), "{reason}"),
+            d => panic!("{d:?}"),
+        }
         assert!(wrangler_cwd_escapes(""));
         assert!(!wrangler_cwd_escapes("."));
     }
@@ -2627,9 +2655,29 @@ mod wrangler_tests {
             ("d1 execute DB --file q.sql", "d1 execute DB --file q.sql"),
             ("kv key get k1", "kv key get k1"),
             ("whoami", "whoami"),
+            // secrets-store values.
+            ("secrets-store secret create S --name n --value v1 --scopes workers", "secrets-store secret create S --name n --value *** --scopes workers"),
+            ("secrets-store secret update S --secret-id i --value=v1", "secrets-store secret update S --secret-id i --value=***"),
+            // Hyperdrive: the whole connection string (it carries the password).
+            ("hyperdrive create h --connection-string postgres://u:pw@db:5432/x", "hyperdrive create h --connection-string ***"),
+            ("hyperdrive create h --connection-string=postgres://u:pw@db/x", "hyperdrive create h --connection-string=***"),
+            ("hyperdrive update h --origin-password pw", "hyperdrive update h --origin-password ***"),
+            ("hyperdrive update h --origin-password=pw", "hyperdrive update h --origin-password=***"),
+            ("hyperdrive create h --access-client-secret cs --access-client-id id", "hyperdrive create h --access-client-secret *** --access-client-id id"),
+            ("hyperdrive create h --accessClientSecret=cs", "hyperdrive create h --accessClientSecret=***"),
+            // Pipelines / R2 credentials.
+            ("pipelines create p --secret-access-key sk --access-key-id ak", "pipelines create p --secret-access-key *** --access-key-id ak"),
+            ("pipelines create p --r2-secret-access-key=sk", "pipelines create p --r2-secret-access-key=***"),
         ];
         for (input, want) in cases {
             assert_eq!(redacted_argv("wrangler", &sv(input)).join(" "), *want, "{input}");
+        }
+        // No secret survives any of these shapes.
+        for flag in ["value", "connection-string", "origin-password", "access-client-secret", "secret-access-key", "r2-secret-access-key"] {
+            for argv in [sv(&format!("x --{flag} TOPSECRET")), sv(&format!("x --{flag}=TOPSECRET"))] {
+                let shown = redacted_argv("wrangler", &argv).join(" ");
+                assert!(!shown.contains("TOPSECRET"), "{shown}");
+            }
         }
         // Whitespace inside a value is one token.
         let argv = vec!["d1".into(), "execute".into(), "DB".into(), "--command".into(), "DROP TABLE users".into()];
