@@ -81,12 +81,28 @@ impl ReadError {
 /// Directories never read from, wherever they sit under the root.
 /// `.devdy` holds run logs (full transcripts) and per-run state; `.codex` the
 /// Codex CLI's config and auth; `codex-accounts` the per-account CODEX_HOME
-/// directories (each holds an `auth.json` with OAuth tokens).
-const BLOCKED_DIRS: [&str; 9] = [".git", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".devdy", ".codex", "codex-accounts"];
+/// directories (each holds an `auth.json` with OAuth tokens); `.wrangler` a
+/// wrangler config dir (OAuth refresh token) or a project's local state;
+/// `cloudflare-accounts` Devdy's per-account wrangler config dirs.
+const BLOCKED_DIRS: [&str; 11] = [
+    ".git",
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".devdy",
+    ".codex",
+    "codex-accounts",
+    ".wrangler",
+    "cloudflare-accounts",
+];
 
 /// Whole file names that hold credentials.
-const BLOCKED_NAMES: [&str; 12] = [
+/// `.dev.vars` holds a Worker's local secrets (wrangler).
+const BLOCKED_NAMES: [&str; 13] = [
     ".netrc",
+    ".dev.vars",
     ".npmrc",
     ".yarnrc.yml",
     ".pypirc",
@@ -101,8 +117,8 @@ const BLOCKED_NAMES: [&str; 12] = [
 ];
 
 /// Name prefixes of credential files (`terraform.tfstate.backup`,
-/// `kubeconfig-prod`, `secrets.yaml`, …).
-const BLOCKED_PREFIXES: [&str; 3] = ["terraform.tfstate", "kubeconfig", "secrets."];
+/// `kubeconfig-prod`, `secrets.yaml`, `.dev.vars.staging`, …).
+const BLOCKED_PREFIXES: [&str; 4] = ["terraform.tfstate", "kubeconfig", "secrets.", ".dev.vars."];
 
 /// Name suffixes of credential files.
 const BLOCKED_SUFFIXES: [&str; 4] = [".tfstate", ".tfstate.backup", ".tfvars", ".tfvars.json"];
@@ -937,6 +953,10 @@ mod tests {
             "id_xmss.pub",
             "credentials.yml",
             "Credentials.INI",
+            ".wrangler",
+            "cloudflare-accounts",
+            ".dev.vars",
+            ".dev.vars.staging",
         ] {
             assert!(is_blocked_name(n), "{n}");
         }
@@ -951,6 +971,8 @@ mod tests {
             "monkey.rs",
             "id_utils.ts",
             "credentials.ts",
+            "wrangler.toml",
+            "dev.vars.ts",
         ] {
             assert!(!is_blocked_name(n), "{n}");
         }
