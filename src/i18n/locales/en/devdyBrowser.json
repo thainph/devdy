@@ -65,7 +65,8 @@
     "skippedHint": "This server keeps its own browser in sessions.",
     "reasons": {
       "unsupportedVersion": "unsupported version",
-      "notInstalled": "tested version not installed yet",
+      "notInstalled": "tested version is being installed",
+      "installFailed": "tested version could not be installed",
       "envOverride": "PLAYWRIGHT_MCP_ environment variables set",
       "unsupportedArgs": "unsupported arguments",
       "disabled": "Devdy Browser is off"

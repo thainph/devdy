@@ -81,6 +81,13 @@ test('skipReasonKind classifies backend reasons', () => {
   assert.equal(skipReasonKind('PLAYWRIGHT_MCP_HEADLESS is set'), 'envOverride')
   assert.equal(skipReasonKind('unsupported arg --user-data-dir'), 'unsupportedArgs')
   assert.equal(skipReasonKind('Devdy Browser disabled'), 'disabled')
+  // The exact backend texts (browser/commands.rs, rewrite.rs).
+  assert.equal(skipReasonKind('Devdy Browser is off'), 'disabled')
+  assert.equal(skipReasonKind('tested @playwright/mcp is being installed'), 'notInstalled')
+  assert.equal(skipReasonKind('tested @playwright/mcp could not be installed'), 'installFailed')
+  assert.equal(skipReasonKind('unsupported version 0.0.40'), 'unsupportedVersion')
+  assert.equal(skipReasonKind('unsupported argument --config'), 'unsupportedArgs')
+  assert.equal(skipReasonKind('environment variable PLAYWRIGHT_MCP_HEADLESS is set'), 'envOverride')
   assert.equal(skipReasonKind('something else'), null)
   assert.equal(skipReasonKind(undefined), null)
   assert.equal(skipReasonKind(''), null)

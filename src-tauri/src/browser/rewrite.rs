@@ -57,6 +57,9 @@ pub enum SkipReason {
     UnsupportedVersion(String),
     /// The tested version isn't installed yet (install started in background).
     NotInstalled,
+    /// Installing the tested version failed (retried when Devdy Browser is
+    /// switched on again).
+    InstallFailed,
 }
 
 impl SkipReason {
@@ -66,6 +69,7 @@ impl SkipReason {
             SkipReason::PlaywrightEnv(n) => format!("environment variable {n} is set"),
             SkipReason::UnsupportedVersion(v) => format!("unsupported version {v}"),
             SkipReason::NotInstalled => "tested @playwright/mcp is being installed".to_string(),
+            SkipReason::InstallFailed => "tested @playwright/mcp could not be installed".to_string(),
         }
     }
 }

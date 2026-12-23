@@ -1,7 +1,8 @@
 //! Tauri commands of Devdy Browser (contract: `devdy-browser-contract.md`).
 
 use super::manager::{detect_executables, BrowserExecutable, BrowserStatus};
-use super::rewrite::{evaluate, Evaluation};
+use super::rewrite::{evaluate, Evaluation, SkipReason, TESTED_PW_MCP};
+use crate::commands::mcp_packages::{ensure_package, PackageState};
 use super::{browser_enabled, manager::get_setting, service, BrowserService, KEY_CONSENT_DISMISSED};
 use crate::db::Db;
 use serde::Serialize;
@@ -24,7 +25,9 @@ pub struct BrowserMcpServerStatus {
     pub reason: Option<String>,
 }
 
-/// Display status of one stdio server under the rewrite rules.
+/// Display status of one stdio server under the rewrite rules. A rewritable
+/// server only reads "rewritten" once the tested `@playwright/mcp` is installed
+/// — until then the next turn still launches the user's own config.
 pub fn server_status(
     server_id: &str,
     name: &str,
@@ -32,12 +35,19 @@ pub fn server_status(
     args: &[String],
     env_names: &[String],
     enabled: bool,
+    tested: PackageState,
 ) -> BrowserMcpServerStatus {
     let (status, reason) = match evaluate(command, args, env_names) {
         Evaluation::NotPlaywright => ("not-playwright", None),
         Evaluation::Skipped(r) => ("skipped", Some(r.message())),
         Evaluation::Rewritable { .. } if !enabled => ("skipped", Some("Devdy Browser is off".to_string())),
-        Evaluation::Rewritable { .. } => ("rewritten", None),
+        Evaluation::Rewritable { .. } => match tested {
+            PackageState::Installed => ("rewritten", None),
+            PackageState::Failed => ("skipped", Some(SkipReason::InstallFailed.message())),
+            PackageState::Installing | PackageState::Unavailable => {
+                ("skipped", Some(SkipReason::NotInstalled.message()))
+            }
+        },
     };
     BrowserMcpServerStatus {
         server_id: server_id.to_string(),
@@ -131,17 +141,21 @@ pub async fn browser_mcp_status(
 ) -> Result<Vec<BrowserMcpServerStatus>, String> {
     let enabled = browser_enabled(db.inner()).await;
     let servers = crate::commands::mcp::enabled_stdio_servers(db.inner(), project_id.as_deref()).await;
+    // Asking for the status also starts the tested version's install, so the
+    // badge and the next turn converge without waiting for a run to need it.
+    let mut tested = None;
     Ok(servers
         .iter()
         .map(|s| {
-            server_status(
-                &s.id,
-                &s.name,
-                s.command.as_deref().unwrap_or_default(),
-                &s.args,
-                &s.env_keys,
-                enabled,
-            )
+            let command = s.command.as_deref().unwrap_or_default();
+            let state = if enabled
+                && matches!(evaluate(command, &s.args, &s.env_keys), Evaluation::Rewritable { .. })
+            {
+                *tested.get_or_insert_with(|| ensure_package(TESTED_PW_MCP, false))
+            } else {
+                PackageState::Unavailable
+            };
+            server_status(&s.id, &s.name, command, &s.args, &s.env_keys, enabled, state)
         })
         .collect())
 }
@@ -167,17 +181,32 @@ mod tests {
 
     #[test]
     fn server_status_for_display() {
-        let r = server_status("1", "pw", "npx", &s(&["@playwright/mcp@latest"]), &[], true);
+        let ok = PackageState::Installed;
+        let r = server_status("1", "pw", "npx", &s(&["@playwright/mcp@latest"]), &[], true, ok);
         assert_eq!((r.status.as_str(), r.reason.is_none()), ("rewritten", true));
-        let r = server_status("1", "pw", "npx", &s(&["@playwright/mcp@latest"]), &[], false);
+        let r = server_status("1", "pw", "npx", &s(&["@playwright/mcp@latest"]), &[], false, ok);
         assert_eq!(r.status, "skipped");
-        let r = server_status("1", "pw", "npx", &s(&["@playwright/mcp", "--config", "c.json"]), &[], true);
+        assert_eq!(r.reason.as_deref(), Some("Devdy Browser is off"));
+        let r = server_status("1", "pw", "npx", &s(&["@playwright/mcp", "--config", "c.json"]), &[], true, ok);
         assert_eq!(r.reason.as_deref(), Some("unsupported argument --config"));
-        let r = server_status("2", "x", "npx", &s(&["slack-mcp"]), &[], true);
+        let r = server_status("2", "x", "npx", &s(&["slack-mcp"]), &[], true, ok);
         assert_eq!(r.status, "not-playwright");
         let v = serde_json::to_value(&r).unwrap();
         assert_eq!(v["serverId"], "2");
         assert!(v.get("reason").is_none());
+    }
+
+    #[test]
+    fn rewritten_only_once_the_tested_version_is_installed() {
+        let args = s(&["@playwright/mcp@latest"]);
+        for (state, reason) in [
+            (PackageState::Installing, "tested @playwright/mcp is being installed"),
+            (PackageState::Unavailable, "tested @playwright/mcp is being installed"),
+            (PackageState::Failed, "tested @playwright/mcp could not be installed"),
+        ] {
+            let r = server_status("1", "pw", "npx", &args, &[], true, state);
+            assert_eq!((r.status.as_str(), r.reason.as_deref()), ("skipped", Some(reason)));
+        }
     }
 
     #[test]

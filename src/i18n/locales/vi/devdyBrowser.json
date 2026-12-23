@@ -65,7 +65,8 @@
     "skippedHint": "Trong các phiên, server này vẫn dùng trình duyệt riêng của nó.",
     "reasons": {
       "unsupportedVersion": "phiên bản không được hỗ trợ",
-      "notInstalled": "chưa cài phiên bản đã kiểm thử",
+      "notInstalled": "đang cài phiên bản đã kiểm thử",
+      "installFailed": "không cài được phiên bản đã kiểm thử",
       "envOverride": "có biến môi trường PLAYWRIGHT_MCP_",
       "unsupportedArgs": "tham số không được hỗ trợ",
       "disabled": "Devdy Browser đang tắt"

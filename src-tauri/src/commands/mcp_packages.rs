@@ -30,6 +30,60 @@ static ROOT: OnceLock<PathBuf> = OnceLock::new();
 /// Specs with an install in flight, so concurrent runs don't race npm.
 static INSTALLING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
+/// Specs whose last install attempt failed (cleared when one starts again).
+static FAILED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+/// Install state of a package spec (see [`ensure_package`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageState {
+    Installed,
+    Installing,
+    /// The last install failed; not retried until asked to.
+    Failed,
+    /// No install root (not set up) or not an installable spec.
+    Unavailable,
+}
+
+/// State of the exact npx `spec` (e.g. `@playwright/mcp@0.0.88`), starting its
+/// background install when it is missing. A failed install is only retried
+/// with `retry_failed` (an explicit user action), so polling a status doesn't
+/// loop npm.
+pub fn ensure_package(spec: &str, retry_failed: bool) -> PackageState {
+    let Some(call) = parse_npx("npx", &[spec.to_string()]) else {
+        return PackageState::Unavailable;
+    };
+    let Some(root) = ROOT.get() else {
+        return PackageState::Unavailable;
+    };
+    let dir = install_dir(root, &call.spec);
+    let installed = installed_bin(&dir, &call).is_some();
+    let installing = INSTALLING
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .contains(&call.spec);
+    let failed = FAILED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .contains(&call.spec);
+    let state = package_state(installed, installing, failed && !retry_failed);
+    if state == PackageState::Installing && !installing {
+        schedule_install(call.spec, dir, String::new());
+    }
+    state
+}
+
+fn package_state(installed: bool, installing: bool, failed: bool) -> PackageState {
+    if installed {
+        PackageState::Installed
+    } else if installing || !failed {
+        PackageState::Installing
+    } else {
+        PackageState::Failed
+    }
+}
+
 /// Set once at startup to `<app data>/mcp-packages`.
 pub fn set_root(dir: PathBuf) {
     let _ = ROOT.set(dir);
@@ -271,8 +325,15 @@ fn schedule_install(spec: String, dir: PathBuf, node_bin: String) {
     if !installing.lock().unwrap().insert(spec.clone()) {
         return;
     }
+    let failed = FAILED.get_or_init(Default::default);
+    failed.lock().unwrap().remove(&spec);
     tokio::spawn(async move {
         let result = install(&spec, &dir, &node_bin).await;
+        // Marked failed before leaving the in-flight set, so a status read in
+        // between never sees "missing, not installing" and restarts it.
+        if result.is_err() {
+            failed.lock().unwrap().insert(spec.clone());
+        }
         installing.lock().unwrap().remove(&spec);
         match result {
             Ok(()) => tracing::info!(event = "mcp_package_installed", spec = %spec),
@@ -365,6 +426,16 @@ async fn install_into(spec: &str, dir: &Path, node_bin: &str) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_state_never_reports_a_failed_install_as_in_progress() {
+        use PackageState::*;
+        assert_eq!(package_state(true, false, true), Installed);
+        assert_eq!(package_state(false, true, true), Installing);
+        assert_eq!(package_state(false, false, false), Installing);
+        assert_eq!(package_state(false, false, true), Failed);
+        assert_eq!(ensure_package("./local", false), Unavailable);
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

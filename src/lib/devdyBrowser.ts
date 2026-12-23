@@ -134,7 +134,13 @@ export function isLive(state: BrowserState | undefined): boolean {
   return state === 'running' || state === 'starting'
 }
 
-export type SkipReason = 'unsupportedVersion' | 'notInstalled' | 'envOverride' | 'unsupportedArgs' | 'disabled'
+export type SkipReason =
+  | 'unsupportedVersion'
+  | 'notInstalled'
+  | 'installFailed'
+  | 'envOverride'
+  | 'unsupportedArgs'
+  | 'disabled'
 
 /**
  * Classify a backend skip reason (free text, see rewrite.rs) so it can be shown
@@ -143,10 +149,11 @@ export type SkipReason = 'unsupportedVersion' | 'notInstalled' | 'envOverride' |
 export function skipReasonKind(reason: string | undefined): SkipReason | null {
   const r = (reason ?? '').toLowerCase()
   if (!r) return null
+  if (r.includes('could not be installed') || r.includes('install failed')) return 'installFailed'
   if (r.includes('version')) return 'unsupportedVersion'
   if (r.includes('install')) return 'notInstalled'
   if (r.includes('playwright_mcp_') || r.includes('env')) return 'envOverride'
-  if (r.includes('disabled') || r.includes('not enabled') || r.includes('consent')) return 'disabled'
+  if (r.includes('is off') || r.includes('disabled') || r.includes('not enabled') || r.includes('consent')) return 'disabled'
   if (r.includes('arg') || r.includes('flag') || r.includes('option') || r.includes('config')) return 'unsupportedArgs'
   return null
 }
