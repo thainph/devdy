@@ -980,8 +980,15 @@ fn cloudflare_account_guard(
     {
         return decision;
     }
+    // The id comes from a project file: echo it only in the shape of a real
+    // Cloudflare account id (32 hex chars), never arbitrary text.
+    let shown = if target.len() == 32 && target.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F')) {
+        target.to_string()
+    } else {
+        "(invalid account_id)".to_string()
+    };
     let warning = format!(
-        "warning: the wrangler config targets Cloudflare account {target}, not {} — needs confirmation",
+        "warning: the wrangler config targets Cloudflare account {shown}, not {} — needs confirmation",
         token::cloudflare_display(meta)
     );
     match decision {
@@ -2403,7 +2410,9 @@ mod tests {
         assert_eq!(resp.decision, "allow");
         let reasons = approver.0.lock().unwrap().clone();
         assert_eq!(reasons.len(), 1);
-        assert!(reasons[0].contains("cf-other") && reasons[0].contains("warning"), "{reasons:?}");
+        // Not an account id shape: never echoed.
+        assert!(reasons[0].contains("(invalid account_id)") && reasons[0].contains("warning"), "{reasons:?}");
+        assert!(!reasons[0].contains("cf-other"), "{reasons:?}");
         let resp = round_trip(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["whoami"]"#, r#","cf_config_account_id":"CF-1""#)).await;
         assert_eq!(resp.decision, "allow");
         // A rejected guard Ask hands out nothing.
@@ -2411,6 +2420,35 @@ mod tests {
         assert_eq!(resp.decision, "deny");
         assert!(resp.cloudflare_api_token.is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The guard echoes a config `account_id` only in the 32-hex shape of a
+    /// real one, and never shows an empty Cloudflare account name.
+    #[test]
+    fn account_guard_warning_shapes() {
+        let meta = |name: Option<&str>| token::CloudflareRuntimeMetadata {
+            account_id: "a1".into(),
+            account_label: "CF".into(),
+            cf_account_id: Some("0123456789abcdef0123456789abcdef".into()),
+            cf_account_name: name.map(str::to_string),
+        };
+        let reason = |d: PolicyDecision| match d {
+            PolicyDecision::Ask { reason } => reason,
+            d => panic!("{d:?}"),
+        };
+        let real = "fedcba9876543210fedcba9876543210";
+        let r = reason(cloudflare_account_guard(PolicyDecision::Allow, Some(real), &meta(Some("Main"))));
+        assert!(r.contains(real) && r.contains("\"CF\" (Main)"), "{r}");
+        for bad in ["cf-other", "x; rm -rf /", "FEDCBA9876543210FEDCBA987654321", "<script>alert(1)</script>"] {
+            let r = reason(cloudflare_account_guard(PolicyDecision::Allow, Some(bad), &meta(Some("Main"))));
+            assert!(r.contains("(invalid account_id)") && !r.contains(bad), "{r}");
+        }
+        // An empty stored name falls back to the id, never `""`.
+        let r = reason(cloudflare_account_guard(PolicyDecision::Allow, Some(real), &meta(Some(""))));
+        assert!(r.contains("\"CF\" (0123456789abcdef0123456789abcdef)"), "{r}");
+        // Same account (any case): no warning.
+        let same = cloudflare_account_guard(PolicyDecision::Allow, Some("0123456789ABCDEF0123456789ABCDEF"), &meta(None));
+        assert_eq!(same, PolicyDecision::Allow);
     }
 
     /// Invariant 7: a failed resolve is denied with a code only — no token, no

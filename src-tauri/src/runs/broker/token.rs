@@ -940,7 +940,10 @@ pub async fn pick_cloudflare_account(
 /// `"label" (Cloudflare account name)` for prompts, deny reasons and the
 /// account context: never Devdy's internal id or the user's email.
 pub fn cloudflare_display(a: &CloudflareRuntimeMetadata) -> String {
-    match a.cf_account_name.as_deref().or(a.cf_account_id.as_deref()) {
+    fn non_empty(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim).filter(|v| !v.is_empty())
+    }
+    match non_empty(a.cf_account_name.as_deref()).or(non_empty(a.cf_account_id.as_deref())) {
         Some(n) => format!("\"{}\" ({n})", a.account_label),
         None => format!("\"{}\"", a.account_label),
     }

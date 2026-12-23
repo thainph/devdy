@@ -247,10 +247,10 @@ async fn whoami(runner: &dyn WranglerRunner, dir: &Path) -> Result<WhoamiJson, S
 fn selected_cf_account(pinned: Option<&str>, visible: &[CfAccountRef]) -> (Option<String>, Option<String>) {
     match pinned {
         Some(cur) => match visible.iter().find(|a| a.id == cur) {
-            Some(a) => (Some(a.id.clone()), Some(a.name.clone())),
+            Some(a) => (Some(a.id.clone()), clean_optional(Some(a.name.clone()))),
             None => (None, None),
         },
-        None if visible.len() == 1 => (Some(visible[0].id.clone()), Some(visible[0].name.clone())),
+        None if visible.len() == 1 => (Some(visible[0].id.clone()), clean_optional(Some(visible[0].name.clone()))),
         None => (None, None),
     }
 }
@@ -381,9 +381,10 @@ pub async fn update_cloudflare_account_inner(
     cf_account_id: Option<String>,
     runner: &dyn WranglerRunner,
 ) -> Result<CloudflareAccount, String> {
-    let current = fetch_account(db, root, id).await?;
     let lock = account_lock(id);
     let _guard = lock.lock().await;
+    // Read under the lock: a concurrent login / validation may change the pin.
+    let current = fetch_account(db, root, id).await?;
     let label = clean_optional(label).unwrap_or(current.label.clone());
     let cf_account_id = clean_optional(cf_account_id);
     let cf_name = match cf_account_id.as_deref() {
@@ -404,7 +405,7 @@ pub async fn update_cloudflare_account_inner(
             let found = list.iter().find(|a| a.id == want).ok_or_else(|| {
                 format!("Cloudflare account {want} is not accessible to this sign-in — validate the account and pick one of its accounts")
             })?;
-            Some(found.name.clone())
+            clean_optional(Some(found.name.clone()))
         }
     };
     sqlx::query(
@@ -748,6 +749,9 @@ mod tests {
         assert_eq!(selected_cf_account(None, &[r("y", "Y")]), (Some("y".into()), Some("Y".into())));
         assert_eq!(selected_cf_account(None, &two), (None, None));
         assert_eq!(selected_cf_account(Some("x"), &[]), (None, None));
+        // An empty Cloudflare account name is stored as NULL, not ''.
+        assert_eq!(selected_cf_account(None, &[r("y", " ")]), (Some("y".into()), None));
+        assert_eq!(selected_cf_account(Some("x"), &[r("x", "")]), (Some("x".into()), None));
     }
 
     /// Re-login as another Cloudflare user (A sees X, B only Y) clears the pin.
@@ -808,6 +812,23 @@ mod tests {
         let e = r.err().expect("local removal failure must be an error");
         assert!(e.contains("could not remove the local session"), "{e}");
         assert!(sandbox::is_logged_in(&dir));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Picking a Cloudflare account without a name stores NULL, not ''.
+    #[tokio::test]
+    async fn update_never_stores_an_empty_account_name() {
+        let db = mem_db().await;
+        let root = root();
+        let a = create_cloudflare_account_inner(&db, &root, "Main", None).await.unwrap();
+        let w = FakeWrangler::new(Refresh::Fail);
+        *w.whoami.lock().unwrap() = r#"{"loggedIn":true,"email":"me@example.com","accounts":[{"id":"cf-1","name":""},{"id":"cf-2","name":"Two"}]}"#.into();
+        cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref()).await.unwrap();
+        let acc = update_cloudflare_account_inner(&db, &root, &a.id, None, None, Some("cf-1".into()), w.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(acc.cf_account_id.as_deref(), Some("cf-1"));
+        assert_eq!(acc.cf_account_name, None);
         let _ = std::fs::remove_dir_all(root);
     }
 }
