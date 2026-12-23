@@ -245,9 +245,9 @@ test('loginFor maps each signed-out account to its login command', () => {
     { key: 'claude:c1', command: 'login_claude_account', args: { id: 'c1' } })
   assert.deepEqual(loginFor({ code: 'cloudflare_login_needed', params: { account: 'Edge', id: 'f1' } }),
     { key: 'cloudflare:f1', command: 'cloudflare_login', args: { id: 'f1', scopePreset: 'read' } })
-  assert.deepEqual(loginFor({ code: 'cloudflare_login_needed', params: { account: 'Edge', id: 'f1', preset: 'deploy' } }).args,
-    { id: 'f1', scopePreset: 'deploy' })
-  assert.equal(loginFor({ code: 'cloudflare_login_needed', params: { account: 'Edge', id: 'f1', preset: 'bogus' } }).args.scopePreset, 'read')
+  // Always the narrowest preset: the report carries no scope.
+  assert.deepEqual(loginFor({ code: 'cloudflare_login_needed', params: { account: 'Edge', id: 'f1', preset: 'full' } }).args,
+    { id: 'f1', scopePreset: 'read' })
   assert.equal(loginFor({ code: 'cloudflare_login_needed', params: { account: 'Edge' } }), null)
   assert.equal(loginFor({ code: 'claude_login_needed', params: { account: 'Work' } }), null)
   assert.equal(loginFor({ code: 'item_failed', params: {} }), null)

@@ -56,7 +56,7 @@ export interface SyncReport {
  * `undo_partial` / `item_partial` / `dependencies_changed` / `undo_aws_profile_left` / `undo_secret_left` /
  * `undo_not_exact` {section, name}, `undo_link_kept_newer` {section, name, error}, `history_failed` / `undo_link_failed` {section, name, error}, `aws_profile_added` {profile, account, url},
  * `aws_keys_added` {profile, account}, `aws_profile_conflict` {profile, section}, `aws_profile_failed` {profile, error},
- * `azure_login_needed` / `claude_login_needed` {account, id}, `cloudflare_login_needed` {account, id, preset?}, `other` {message}.
+ * `azure_login_needed` / `claude_login_needed` {account, id}, `cloudflare_login_needed` {account, id}, `other` {message}.
  */
 export interface SyncWarning {
   code: string
@@ -120,9 +120,6 @@ export interface SyncLogin {
   args: Record<string, string>
 }
 
-/** Scope preset a Cloudflare re-login uses: the one the report names, else the narrowest. */
-const CLOUDFLARE_PRESETS = ['read', 'deploy', 'full']
-
 /** Login for an account the pull left signed out here (AWS profile, Azure, Cloudflare, Claude), else `null`. */
 export function loginFor(w: SyncWarning): SyncLogin | null {
   const p = w.params
@@ -130,10 +127,10 @@ export function loginFor(w: SyncWarning): SyncLogin | null {
     return { key: `aws:${p.profile}`, command: 'aws_sso_login_profile', args: { profileName: p.profile } }
   if (w.code === 'azure_login_needed' && p.id)
     return { key: `azure:${p.id}`, command: 'azure_login', args: { id: p.id } }
-  if (w.code === 'cloudflare_login_needed' && p.id) {
-    const scopePreset = CLOUDFLARE_PRESETS.includes(p.preset) ? p.preset : 'read'
-    return { key: `cloudflare:${p.id}`, command: 'cloudflare_login', args: { id: p.id, scopePreset } }
-  }
+  // The report names no scope: re-login with the narrowest preset (the user
+  // can sign in wider from Settings → Cloudflare).
+  if (w.code === 'cloudflare_login_needed' && p.id)
+    return { key: `cloudflare:${p.id}`, command: 'cloudflare_login', args: { id: p.id, scopePreset: 'read' } }
   if (w.code === 'claude_login_needed' && p.id)
     return { key: `claude:${p.id}`, command: 'login_claude_account', args: { id: p.id } }
   if (w.code === 'codex_login_needed' && p.id)
