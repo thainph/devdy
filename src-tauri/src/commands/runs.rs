@@ -6891,7 +6891,6 @@ mod warm_key_tests {
         assert_ne!(reference, warm_key_of(&base(), "ENV=1".into(), "ctx2".into()), "context files");
     }
 
-    #[test]
     /// Invariant 1: the E2 edits applied to a command leave no real Cloudflare
     /// credential and set the sentinel; the fingerprint is stable.
     #[test]
@@ -6930,6 +6929,7 @@ mod warm_key_tests {
         assert!(fp.contains("CLOUDFLARE_API_TOKEN=devdy-blocked:use-the-wrangler-command"));
     }
 
+    #[test]
     fn env_fingerprints_compare_as_used() {
         let mut a = Command::new("x");
         a.env("B", "2").env("A", "1").env_remove("GH_TOKEN");
