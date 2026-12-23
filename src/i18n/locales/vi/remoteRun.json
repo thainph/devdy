@@ -64,7 +64,8 @@
     "github": "Account GitHub: {label}",
     "gitlab": "Account GitLab: {label}",
     "aws": "AWS: {label}",
-    "azure": "Azure: {label}"
+    "azure": "Azure: {label}",
+    "cloudflare": "Cloudflare: {label}"
   },
   "fetchError": {
     "no_account": "Dự án này chưa link tài khoản GitHub / GitLab (có token) trên desktop — hãy link trong cài đặt dự án.",

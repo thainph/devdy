@@ -56,7 +56,7 @@ export interface SyncReport {
  * `undo_partial` / `item_partial` / `dependencies_changed` / `undo_aws_profile_left` / `undo_secret_left` /
  * `undo_not_exact` {section, name}, `undo_link_kept_newer` {section, name, error}, `history_failed` / `undo_link_failed` {section, name, error}, `aws_profile_added` {profile, account, url},
  * `aws_keys_added` {profile, account}, `aws_profile_conflict` {profile, section}, `aws_profile_failed` {profile, error},
- * `azure_login_needed` / `claude_login_needed` {account, id}, `other` {message}.
+ * `azure_login_needed` / `claude_login_needed` {account, id}, `cloudflare_login_needed` {account, id, preset?}, `other` {message}.
  */
 export interface SyncWarning {
   code: string
@@ -69,6 +69,7 @@ const WARNING_GROUP: Record<string, SyncWarningGroup> = {
   aws_profile_added: 'login',
   aws_keys_added: 'ready',
   azure_login_needed: 'login',
+  cloudflare_login_needed: 'login',
   claude_login_needed: 'login',
   codex_login_needed: 'login',
   project_folder_missing: 'folders',
@@ -119,13 +120,20 @@ export interface SyncLogin {
   args: Record<string, string>
 }
 
-/** Login for an account the pull left signed out here (AWS profile, Azure, Claude), else `null`. */
+/** Scope preset a Cloudflare re-login uses: the one the report names, else the narrowest. */
+const CLOUDFLARE_PRESETS = ['read', 'deploy', 'full']
+
+/** Login for an account the pull left signed out here (AWS profile, Azure, Cloudflare, Claude), else `null`. */
 export function loginFor(w: SyncWarning): SyncLogin | null {
   const p = w.params
   if (w.code === 'aws_profile_added' && p.profile)
     return { key: `aws:${p.profile}`, command: 'aws_sso_login_profile', args: { profileName: p.profile } }
   if (w.code === 'azure_login_needed' && p.id)
     return { key: `azure:${p.id}`, command: 'azure_login', args: { id: p.id } }
+  if (w.code === 'cloudflare_login_needed' && p.id) {
+    const scopePreset = CLOUDFLARE_PRESETS.includes(p.preset) ? p.preset : 'read'
+    return { key: `cloudflare:${p.id}`, command: 'cloudflare_login', args: { id: p.id, scopePreset } }
+  }
   if (w.code === 'claude_login_needed' && p.id)
     return { key: `claude:${p.id}`, command: 'login_claude_account', args: { id: p.id } }
   if (w.code === 'codex_login_needed' && p.id)
@@ -287,7 +295,7 @@ export function compactReport(report: SyncReport): { rows: SyncReportRow[], colu
 }
 
 /** Account kinds whose sign-in does not travel: they need a new login once synced. */
-const RELOGIN_SECTIONS = ['claudeAccounts', 'awsAccounts', 'azureAccounts']
+const RELOGIN_SECTIONS = ['claudeAccounts', 'awsAccounts', 'azureAccounts', 'cloudflareAccounts']
 
 /** Whether the pull added or updated an account that needs signing in again here. */
 export function needsRelogin(report: SyncReport): boolean {

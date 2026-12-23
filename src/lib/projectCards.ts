@@ -15,7 +15,7 @@ import { foldText } from './controllerProjectScope.ts'
 export const MAX_SERVER_CHIPS = 2
 
 export type ProjectChipTone = 'info' | 'warning' | 'success' | 'error' | 'neutral' | 'primary'
-export type ProjectChipKind = 'github' | 'gitlab' | 'server' | 'aws' | 'azure'
+export type ProjectChipKind = 'github' | 'gitlab' | 'server' | 'aws' | 'azure' | 'cloudflare'
 
 export interface ProjectChip {
   key: string
@@ -66,6 +66,7 @@ export interface ProjectChipInput {
   servers?: readonly ServerChipInput[]
   aws?: CloudAccountChipInput | null
   azure?: CloudAccountChipInput | null
+  cloudflare?: CloudAccountChipInput | null
 }
 
 function serverTone(status: string | null): ProjectChipTone {
@@ -73,7 +74,7 @@ function serverTone(status: string | null): ProjectChipTone {
 }
 
 /** A card's footer chips, in the desktop's order: GitHub, GitLab, servers
- * (+N), AWS, Azure. `unknownLabel` names a default account that is gone. */
+ * (+N), AWS, Azure, Cloudflare. `unknownLabel` names a default account that is gone. */
 export function buildProjectChips(input: ProjectChipInput, unknownLabel: string): ProjectCardChip[] {
   const out: ProjectCardChip[] = []
   const extra = (count: number) => Math.max(0, count - 1)
@@ -102,6 +103,9 @@ export function buildProjectChips(input: ProjectChipInput, unknownLabel: string)
   }
   if (input.azure) {
     out.push({ key: 'azure', kind: 'azure', tone: 'primary', label: input.azure.label, extra: extra(input.azure.count), title: input.azure.title })
+  }
+  if (input.cloudflare) {
+    out.push({ key: 'cloudflare', kind: 'cloudflare', tone: 'primary', label: input.cloudflare.label, extra: extra(input.cloudflare.count), title: input.cloudflare.title })
   }
   return out
 }

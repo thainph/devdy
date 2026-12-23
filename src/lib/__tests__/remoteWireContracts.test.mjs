@@ -114,6 +114,7 @@ test('settings_snapshot: parses the Host frame as serialized', () => {
     gitlab_accounts: [],
     aws_accounts: [{ id: 'a1', label: 'prod', is_default: false }],
     azure_accounts: [],
+    cloudflare_accounts: [{ id: 'f1', label: 'edge', detail: 'Acme', is_default: false }],
     google_accounts: [],
     claude_accounts: [
       { id: 'c1', label: 'Personal', is_default: true, usage_pct: 42.5 },
@@ -134,6 +135,7 @@ test('settings_snapshot: parses the Host frame as serialized', () => {
     gitlab_accounts: [],
     aws_accounts: [{ id: 'a1', label: 'prod', detail: null, is_default: false }],
     azure_accounts: [],
+    cloudflare_accounts: [{ id: 'f1', label: 'edge', detail: 'Acme', is_default: false }],
     google_accounts: [],
     claude_accounts: [
       { id: 'c1', label: 'Personal', is_default: true, usage_pct: 42.5 },

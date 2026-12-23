@@ -9,6 +9,7 @@ import { useGitlabAccountsStore } from '@/stores/gitlabAccounts'
 import { useServersStore, type ProjectServer } from '@/stores/servers'
 import { useAwsAccountsStore } from '@/stores/awsAccounts'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
+import { useCloudflareAccountsStore, cloudflareAccountDisplay } from '@/stores/cloudflareAccounts'
 import { open } from '@tauri-apps/plugin-dialog'
 import { invoke } from '@/lib/tauri'
 import { buildProjectChips, searchProjects, type ProjectCardChip } from '@/lib/projectCards'
@@ -30,6 +31,7 @@ const glStore = useGitlabAccountsStore()
 const serversStore = useServersStore()
 const awsStore = useAwsAccountsStore()
 const azureStore = useAzureAccountsStore()
+const cloudflareStore = useCloudflareAccountsStore()
 const { confirm } = useConfirm()
 const { toast } = useToast()
 const adding = ref(false)
@@ -57,6 +59,12 @@ function azureAccount(accountId: string | null) {
   return azureStore.accounts.find(a => a.id === accountId) ?? null
 }
 
+// The Cloudflare account linked to a project (label + Cloudflare account in its chip tooltip).
+function cloudflareAccount(accountId: string | null) {
+  if (!accountId) return null
+  return cloudflareStore.accounts.find(a => a.id === accountId) ?? null
+}
+
 // Mapped VPS servers per project (project_servers has no bulk endpoint, so we
 // fan out list_project_servers once after the projects load).
 const projectServers = ref<Record<string, ProjectServer[]>>({})
@@ -80,6 +88,7 @@ const projectChips = computed(() => {
   for (const p of store.projects) {
     const aws = awsAccount(p.aws_account_id)
     const azure = azureAccount(p.azure_account_id)
+    const cloudflare = cloudflareAccount(p.cloudflare_account_id)
     map[p.id] = buildProjectChips({
       github: p.github_account_id ? { label: accountLabel(p.github_account_id), count: p.github_account_ids.length } : null,
       gitlab: p.gitlab_account_id ? { label: gitlabAccountLabel(p.gitlab_account_id), count: p.gitlab_account_ids.length } : null,
@@ -95,6 +104,13 @@ const projectChips = computed(() => {
             label: azure.label,
             count: p.azure_account_ids.length,
             title: t('projects.azureChipTitle', { label: azure.label, subscription: azure.subscription_name ?? azure.subscription_id ?? '—' }),
+          }
+        : null,
+      cloudflare: cloudflare
+        ? {
+            label: cloudflare.label,
+            count: p.cloudflare_account_ids.length,
+            title: t('projects.cloudflareChipTitle', { label: cloudflare.label, account: cloudflareAccountDisplay(cloudflare) ?? '—' }),
           }
         : null,
     }, t('projects.unknownAccount'))
@@ -136,6 +152,7 @@ onMounted(async () => {
   if (glStore.accounts.length === 0) glStore.fetch()
   if (awsStore.accounts.length === 0) awsStore.fetch()
   if (azureStore.accounts.length === 0) azureStore.fetch()
+  if (cloudflareStore.accounts.length === 0) cloudflareStore.fetch()
   loadProjectServers()
 })
 

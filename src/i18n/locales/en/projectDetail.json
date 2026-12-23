@@ -18,7 +18,8 @@
     "claude": "Claude",
     "codex": "Codex",
     "tools": "Tool Permissions",
-    "azure": "Azure"
+    "azure": "Azure",
+    "cloudflare": "Cloudflare"
   },
   "targetBoth": "Both",
   "toastSaved": "Saved",
@@ -83,6 +84,7 @@
   "gitlabAccounts": "GitLab accounts",
   "awsAccounts": "AWS accounts",
   "azureAccounts": "Azure accounts",
+  "cloudflareAccounts": "Cloudflare accounts",
   "gitAccountsHint": "Turn on every account this project may use. Devdy uses the default account for issues and PRs, and sessions use it for gh / glab / git unless the agent picks another enabled account with",
   "defaultAccount": "Default",
   "makeDefault": "Make default",
@@ -118,6 +120,10 @@
   "azureAccountHint": "Turn on every Azure account this project may use. Sessions sign az and terraform in with the default account unless the agent picks another enabled account with",
   "noAzureAccounts": "No Azure accounts yet.",
   "azureNotSignedIn": "not signed in",
+  "cloudflareAccountHint": "Turn on every Cloudflare account this project may use. Sessions run wrangler with the default account unless the agent picks another enabled account with",
+  "noCloudflareAccounts": "No Cloudflare accounts yet.",
+  "cloudflareNotSignedIn": "not signed in",
+  "cloudflareNoCfAccount": "no Cloudflare account selected",
   "instructionWarningsTitle": "Instruction file warnings",
   "warnAgentsMdTooLarge": "AGENTS.md is {size} KB but Codex only reads the first {limit} KB — the rest is ignored. Move long rules to Codex skills (codex_mode: skill) or raise project_doc_max_bytes in ~/.codex/config.toml.",
   "warnClaudeReadsAgentsMd": "This project has no CLAUDE.md, so Claude Code also reads AGENTS.md (Codex's file) and sees those rules twice. Add a CLAUDE.md, or switch the AGENTS.md fallback off in Claude Code's /config.",

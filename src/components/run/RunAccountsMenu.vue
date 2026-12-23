@@ -2,9 +2,9 @@
 // Accounts / servers / cloud this session can use: one bare icon + count per
 // kind in the session header (details on hover), the grouped list on click.
 import { useI18n } from 'vue-i18n'
-import { Cloud, CloudCog, HardDrive } from 'lucide-vue-next'
+import { Cloud, CloudCog, CloudLightning, HardDrive } from 'lucide-vue-next'
 import { DropdownMenu } from '@/components/ui'
-import type { RunAccountBadge, RunAwsChip, RunAzureChip, RunServerChip, RunServerTone } from './types'
+import type { RunAccountBadge, RunAwsChip, RunAzureChip, RunCloudflareChip, RunServerChip, RunServerTone } from './types'
 
 defineProps<{
   accounts: readonly RunAccountBadge[]
@@ -13,6 +13,7 @@ defineProps<{
   serversTitle: string
   aws: RunAwsChip | null
   azure: RunAzureChip | null
+  cloudflare?: RunCloudflareChip | null
 }>()
 
 const { t } = useI18n()
@@ -64,6 +65,10 @@ const TONE_DOT: Record<RunServerTone, string> = {
           <CloudCog class="h-3.5 w-3.5" :stroke-width="1.75" />
           {{ azure.count }}
         </span>
+        <span v-if="cloudflare" class="inline-flex items-center gap-1" :title="cloudflare.title">
+          <CloudLightning class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ cloudflare.count }}
+        </span>
       </button>
     </template>
     <div class="w-72 max-w-[calc(100vw-2rem)] text-xs">
@@ -93,7 +98,7 @@ const TONE_DOT: Record<RunServerTone, string> = {
           <span class="ml-auto min-w-0 truncate font-mono text-meta text-muted-foreground">{{ chip.host }}</span>
         </div>
       </template>
-      <template v-if="aws || azure">
+      <template v-if="aws || azure || cloudflare">
         <p class="px-2.5 pb-0.5 pt-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{{ t('run.accountsGroupCloud') }}</p>
         <div v-if="aws" class="flex items-center gap-2 rounded px-2.5 py-1.5" :title="aws.title">
           <Cloud class="h-3.5 w-3.5 shrink-0 text-primary" :stroke-width="1.75" />
@@ -106,6 +111,12 @@ const TONE_DOT: Record<RunServerTone, string> = {
           <span class="min-w-0 truncate text-popover-foreground">Azure {{ azure.label }}</span>
           <span v-if="azure.subscription" class="ml-auto min-w-0 truncate text-meta text-muted-foreground">{{ azure.subscription }}</span>
           <span v-if="azure.tag" class="shrink-0 text-2xs uppercase tracking-wide text-muted-foreground">{{ azure.tag }}</span>
+        </div>
+        <div v-if="cloudflare" class="flex items-center gap-2 rounded px-2.5 py-1.5" :title="cloudflare.title">
+          <CloudLightning class="h-3.5 w-3.5 shrink-0 text-primary" :stroke-width="1.75" />
+          <span class="min-w-0 truncate text-popover-foreground">Cloudflare {{ cloudflare.label }}</span>
+          <span v-if="cloudflare.cfAccount" class="ml-auto min-w-0 truncate text-meta text-muted-foreground">{{ cloudflare.cfAccount }}</span>
+          <span v-if="cloudflare.tag" class="shrink-0 text-2xs uppercase tracking-wide text-muted-foreground">{{ cloudflare.tag }}</span>
         </div>
       </template>
     </div>

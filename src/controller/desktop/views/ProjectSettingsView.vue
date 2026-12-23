@@ -14,7 +14,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  AlertTriangle, ArrowLeft, CheckCircle2, Cloud, CloudCog, ExternalLink, GitBranch, Github, Gitlab, GitMerge,
+  AlertTriangle, ArrowLeft, CheckCircle2, Cloud, CloudCog, CloudLightning, ExternalLink, GitBranch, Github, Gitlab, GitMerge,
   KanbanSquare, Plus, Puzzle, Rocket, ScrollText, Server, Settings, ShieldCheck, Trash2, UserCircle, X, XCircle,
 } from 'lucide-vue-next'
 import { Badge, Banner, Button, Card, Input, PageHeader, ToggleSwitch } from '@/components/ui'
@@ -40,7 +40,7 @@ const { dataStore } = session
 const hasData = computed(() => hostHas(session.hostFeatures.value, 'data'))
 const hasAdmin = computed(() => props.admin.available.value)
 
-type ToggleSectionId = 'skills' | 'rules' | 'mcp' | 'deploy' | 'github' | 'gitlab' | 'aws' | 'azure' | 'claude'
+type ToggleSectionId = 'skills' | 'rules' | 'mcp' | 'deploy' | 'github' | 'gitlab' | 'aws' | 'azure' | 'cloudflare' | 'claude'
 type SectionId = ToggleSectionId | 'overview' | 'board' | 'tools' | 'conflicts'
 
 /** The desktop's sections that are switches. */
@@ -53,6 +53,7 @@ const TOGGLE_SECTIONS = [
   { id: 'gitlab', icon: Gitlab, kind: 'gitlab_account', title: 'projectDetail.gitlabAccounts', empty: 'projectDetail.noGitlabAccounts', hint: 'projectDetail.gitAccountsHint', envVar: 'DEVDY_GIT_ACCOUNT' },
   { id: 'aws', icon: Cloud, kind: 'aws_account', title: 'projectDetail.awsAccounts', empty: 'projectDetail.noAwsAccounts', hint: 'projectDetail.awsAccountHint', envVar: 'DEVDY_AWS_ACCOUNT' },
   { id: 'azure', icon: CloudCog, kind: 'azure_account', title: 'projectDetail.azureAccounts', empty: 'projectDetail.noAzureAccounts', hint: 'projectDetail.azureAccountHint', envVar: 'DEVDY_AZURE_ACCOUNT' },
+  { id: 'cloudflare', icon: CloudLightning, kind: 'cloudflare_account', title: 'projectDetail.cloudflareAccounts', empty: 'projectDetail.noCloudflareAccounts', hint: 'projectDetail.cloudflareAccountHint', envVar: 'DEVDY_CLOUDFLARE_ACCOUNT' },
   { id: 'claude', icon: UserCircle, kind: 'claude_account', title: 'projectDetail.linkedClaudeAccount', empty: 'projectDetail.noClaudeAccounts' },
 ] as const satisfies readonly {
   id: ToggleSectionId
@@ -127,6 +128,7 @@ const rows = computed<Row[]>(() => {
     case 'gitlab': return mark(tg.gitlab_accounts, defaults.gitlab)
     case 'aws': return mark(tg.aws_accounts, defaults.aws)
     case 'azure': return mark(tg.azure_accounts, defaults.azure)
+    case 'cloudflare': return mark(tg.cloudflare_accounts ?? [], defaults.cloudflare)
     case 'claude': return tg.claude_accounts.map((a) => ({ ...a, isDefault: a.is_default }))
   }
   return []

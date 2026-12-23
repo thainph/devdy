@@ -17,13 +17,14 @@ import { useGithubBoardsStore } from '@/stores/githubBoards'
 import { useGitlabAccountsStore } from '@/stores/gitlabAccounts'
 import { useAwsAccountsStore } from '@/stores/awsAccounts'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
+import { useCloudflareAccountsStore } from '@/stores/cloudflareAccounts'
 import { useClaudeAccountsStore } from '@/stores/claudeAccounts'
 import { useCodexAccountsStore } from '@/stores/codexAccounts'
 import { codexPlanLabel } from '@/lib/codexAccounts'
 import { useToolPermissionsStore } from '@/stores/toolPermissions'
 import { useLiveRunsStore } from '@/stores/liveRuns'
 import {
-  AlertTriangle, Puzzle, ScrollText, Server, Github, Gitlab, Cloud, CloudCog,
+  AlertTriangle, Puzzle, ScrollText, Server, Github, Gitlab, Cloud, CloudCog, CloudLightning,
   GitMerge, CheckCircle2, XCircle, Trash2, Plus, GitBranch, Settings,
   Rocket, ShieldCheck, KanbanSquare, ExternalLink, UserCircle, Globe, Star
 } from 'lucide-vue-next'
@@ -51,6 +52,7 @@ const ghStore = useGithubAccountsStore()
 const glStore = useGitlabAccountsStore()
 const awsStore = useAwsAccountsStore()
 const azureStore = useAzureAccountsStore()
+const cloudflareStore = useCloudflareAccountsStore()
 const claudeStore = useClaudeAccountsStore()
 const codexStore = useCodexAccountsStore()
 const toolPerms = useToolPermissionsStore()
@@ -62,7 +64,7 @@ const { toast } = useToast()
 const projectId = computed(() => route.params.projectId as string)
 const project = computed(() => projectStore.projects.find(p => p.id === projectId.value))
 
-const activeTab = ref<'overview' | 'skills' | 'rules' | 'mcp' | 'deploy' | 'github' | 'board' | 'gitlab' | 'aws' | 'azure' | 'claude' | 'codex' | 'tools' | 'conflicts'>('overview')
+const activeTab = ref<'overview' | 'skills' | 'rules' | 'mcp' | 'deploy' | 'github' | 'board' | 'gitlab' | 'aws' | 'azure' | 'cloudflare' | 'claude' | 'codex' | 'tools' | 'conflicts'>('overview')
 
 // ── Tool permissions (allow/deny always) for this project ──────────────────
 const allowTools = computed(() => toolPerms.getAllow(projectId.value))
@@ -103,6 +105,7 @@ const SECTIONS = [
   { id: 'gitlab', icon: Gitlab },
   { id: 'aws', icon: Cloud },
   { id: 'azure', icon: CloudCog },
+  { id: 'cloudflare', icon: CloudLightning },
   { id: 'claude', icon: UserCircle },
   { id: 'codex', icon: Globe },
   { id: 'tools', icon: ShieldCheck },
@@ -435,7 +438,7 @@ async function toggleBoard(boardId: string, on: boolean) {
   }
 }
 
-// --- AWS / Azure accounts (several per project, toggled like Git accounts) ---
+// --- AWS / Azure / Cloudflare accounts (several per project, toggled like Git accounts) ---
 const awsAccountRows = computed<AccountRow[]>(() => awsStore.accounts.map(a => ({
   id: a.id,
   label: a.label,
@@ -449,9 +452,20 @@ const azureAccountRows = computed<AccountRow[]>(() => azureStore.accounts.map(a 
   detail: [a.subscription_name, a.subscription_id].filter(Boolean).join(' · ') || null,
   warning: a.logged_in ? null : t('projectDetail.azureNotSignedIn'),
 })))
+// The linked Cloudflare account is only the runs' default (a command targeting
+// another one asks first), so a missing pick is a warning, not an error.
+const cloudflareAccountRows = computed<AccountRow[]>(() => cloudflareStore.accounts.map(a => ({
+  id: a.id,
+  label: a.label,
+  username: null,
+  detail: [a.cfAccountName, a.cfAccountId].filter(Boolean).join(' · ') || null,
+  warning: !a.loggedIn
+    ? t('projectDetail.cloudflareNotSignedIn')
+    : a.cfAccountId ? null : t('projectDetail.cloudflareNoCfAccount'),
+})))
 const busyCloudAccountId = ref<string | null>(null)
 
-async function handleToggleCloudAccount(provider: 'aws' | 'azure', account: AccountRow, enabled: boolean) {
+async function handleToggleCloudAccount(provider: 'aws' | 'azure' | 'cloudflare', account: AccountRow, enabled: boolean) {
   if (busyCloudAccountId.value) return
   busyCloudAccountId.value = account.id
   try {
@@ -464,12 +478,13 @@ async function handleToggleCloudAccount(provider: 'aws' | 'azure', account: Acco
   }
 }
 
-async function handleMakeDefaultCloudAccount(provider: 'aws' | 'azure', account: AccountRow) {
+async function handleMakeDefaultCloudAccount(provider: 'aws' | 'azure' | 'cloudflare', account: AccountRow) {
   if (busyCloudAccountId.value) return
   busyCloudAccountId.value = account.id
   try {
     if (provider === 'aws') await projectStore.setProjectAwsAccount(projectId.value, account.id)
-    else await projectStore.setProjectAzureAccount(projectId.value, account.id)
+    else if (provider === 'azure') await projectStore.setProjectAzureAccount(projectId.value, account.id)
+    else await projectStore.setProjectCloudflareAccount(projectId.value, account.id)
     toast.success(t('projectDetail.toastDefaultAccount', { name: account.label }))
   } catch (e) {
     toast.error(String(e))
@@ -575,6 +590,9 @@ onMounted(async () => {
   }
   if (azureStore.accounts.length === 0) {
     await azureStore.fetch()
+  }
+  if (cloudflareStore.accounts.length === 0) {
+    await cloudflareStore.fetch()
   }
   if (claudeStore.accounts.length === 0) {
     await claudeStore.fetch()
@@ -1384,6 +1402,19 @@ async function handleToggleSkill(skill: { id: string; manual: boolean }) {
             :busy="busyCloudAccountId"
             @toggle="(a, on) => handleToggleCloudAccount('azure', a, on)"
             @make-default="(a) => handleMakeDefaultCloudAccount('azure', a)"
+          />
+        </div>
+
+        <!-- Cloudflare tab -->
+        <div v-if="activeTab === 'cloudflare'" class="max-w-lg space-y-4">
+          <ProjectAccountsList
+            provider="cloudflare"
+            :accounts="cloudflareAccountRows"
+            :enabled-ids="project?.cloudflare_account_ids ?? []"
+            :default-id="project?.cloudflare_account_id ?? null"
+            :busy="busyCloudAccountId"
+            @toggle="(a, on) => handleToggleCloudAccount('cloudflare', a, on)"
+            @make-default="(a) => handleMakeDefaultCloudAccount('cloudflare', a)"
           />
         </div>
 

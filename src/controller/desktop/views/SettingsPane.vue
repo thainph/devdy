@@ -58,7 +58,7 @@ function setLayout(c: LayoutChoice): void {
 
 /** Sections that require `settings_mirror` for meaningful content. */
 const MIRROR_SECTIONS: SettingsSectionId[] = [
-  'github', 'gitlab', 'aws', 'azure', 'claude', 'codex', 'google', 'slack', 'inbox', 'slackCustomers',
+  'github', 'gitlab', 'aws', 'azure', 'cloudflare', 'claude', 'codex', 'google', 'slack', 'inbox', 'slackCustomers',
 ]
 
 const hasSlackAccounts = computed(() => hostHas(session.hostFeatures.value, FEATURE_SLACK_ACCOUNTS))
@@ -97,17 +97,17 @@ const fingerprint = computed(
 const fingerprintShort = computed(() => (fingerprint.value ? shortFingerprint(fingerprint.value) : ''))
 
 /** The accounts sections, keyed like the snapshot's lists. */
-const ACCOUNT_SECTIONS: AccountProvider[] = ['github', 'gitlab', 'aws', 'azure', 'google']
+const ACCOUNT_SECTIONS: AccountProvider[] = ['github', 'gitlab', 'aws', 'azure', 'cloudflare', 'google']
 function isAccountSection(s: SettingsSectionId): s is AccountProvider {
   return (ACCOUNT_SECTIONS as string[]).includes(s)
 }
 function accountsOf(p: AccountProvider) {
   return mirror.snapshot.value?.[`${p}_accounts`] ?? []
 }
-/** The desktop nav shows how many accounts GitHub / GitLab / AWS / Azure hold. */
+/** The desktop nav shows how many accounts GitHub / GitLab / AWS / Azure / Cloudflare hold. */
 const navCounts = computed(() =>
   hasMirror.value
-    ? Object.fromEntries((['github', 'gitlab', 'aws', 'azure'] as const).map((p) => [p, accountsOf(p).length]))
+    ? Object.fromEntries((['github', 'gitlab', 'aws', 'azure', 'cloudflare'] as const).map((p) => [p, accountsOf(p).length]))
     : {},
 )
 

@@ -64,7 +64,8 @@
     "github": "GitHub account: {label}",
     "gitlab": "GitLab account: {label}",
     "aws": "AWS: {label}",
-    "azure": "Azure: {label}"
+    "azure": "Azure: {label}",
+    "cloudflare": "Cloudflare: {label}"
   },
   "fetchError": {
     "no_account": "No GitHub / GitLab account with a token is linked to this project on the desktop — link one in its project settings.",

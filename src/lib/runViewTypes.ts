@@ -84,6 +84,15 @@ export interface RunAzureChip {
   count: number
 }
 
+export interface RunCloudflareChip {
+  label: string
+  /** Name (or id) of the Cloudflare account runs default to; empty when unknown. */
+  cfAccount: string
+  title: string
+  tag?: string
+  count: number
+}
+
 /** A file picked for the composer's `@` palette. */
 export interface RunMentionItem {
   path: string

@@ -7,7 +7,7 @@
  */
 import type { ProjectTogglesKind, ToggleItem, ToggleKind } from './protocol'
 
-export type ToggleGroup = 'skill' | 'rule' | 'mcp' | 'server' | 'github' | 'gitlab' | 'aws' | 'azure' | 'claude'
+export type ToggleGroup = 'skill' | 'rule' | 'mcp' | 'server' | 'github' | 'gitlab' | 'aws' | 'azure' | 'cloudflare' | 'claude'
 
 /** The switch kinds each project screen shows, in the desktop's section order. */
 export const TOGGLE_GROUPS: Record<ToggleGroup, readonly ToggleKind[]> = {
@@ -19,6 +19,7 @@ export const TOGGLE_GROUPS: Record<ToggleGroup, readonly ToggleKind[]> = {
   gitlab: ['gitlab_account'],
   aws: ['aws_account'],
   azure: ['azure_account'],
+  cloudflare: ['cloudflare_account'],
   claude: ['claude_account'],
 }
 
@@ -61,6 +62,7 @@ export function toggleRows(tg: ProjectTogglesKind, group: ToggleGroup): ToggleRo
     case 'gitlab': return rows('gitlab_account', tg.gitlab_accounts, defaults.gitlab)
     case 'aws': return rows('aws_account', tg.aws_accounts, defaults.aws)
     case 'azure': return rows('azure_account', tg.azure_accounts, defaults.azure)
+    case 'cloudflare': return rows('cloudflare_account', tg.cloudflare_accounts ?? [], defaults.cloudflare)
     case 'claude':
       return tg.claude_accounts.map((a) => ({ kind: 'claude_account', id: a.id, name: a.name, enabled: a.enabled, isDefault: a.is_default }))
   }

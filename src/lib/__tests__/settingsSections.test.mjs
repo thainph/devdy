@@ -9,7 +9,7 @@ const ids = (groups) => Object.fromEntries(groups.map((g) => [g.id, g.sections.m
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')
 
 const AI = ['claude', 'codex', 'ai', 'engine', 'prompts', 'usage']
-const CODE = ['github', 'gitlab', 'aws', 'azure']
+const CODE = ['github', 'gitlab', 'aws', 'azure', 'cloudflare']
 
 test('desktop: four groups, in order', () => {
   assert.deepEqual(desktopSettingsGroups().map((g) => g.id), ['app', 'ai', 'code', 'chat'])
