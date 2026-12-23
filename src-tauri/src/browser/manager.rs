@@ -276,8 +276,31 @@ pub fn parse_lsof_pids(text: &str) -> Vec<u32> {
         .collect()
 }
 
-/// Pids listening on loopback TCP `port` (empty when none or `lsof` failed).
-async fn listener_pids(port: u16) -> Vec<u32> {
+/// Who listens on the `DevToolsActivePort` port.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Listeners {
+    /// Not looked up (no discovery file, or the port didn't answer).
+    #[default]
+    Unknown,
+    /// `lsof` could not tell (spawn error, timeout, non-zero exit).
+    Failed,
+    /// The listening pids (`lsof` succeeded).
+    Pids(Vec<u32>),
+}
+
+/// Whether the answering port is served by our verified Chrome `pid`. When
+/// `lsof` failed, fall back to the earlier check: the pid is our profile's
+/// main Chrome (ps) and the discovery port answered `/json/version`.
+pub fn served_by(listeners: &Listeners, pid: u32, probe_ok: bool) -> bool {
+    match listeners {
+        Listeners::Pids(pids) => pids.contains(&pid),
+        Listeners::Failed => probe_ok,
+        Listeners::Unknown => false,
+    }
+}
+
+/// Pids listening on loopback TCP `port`.
+async fn listener_pids(port: u16) -> Listeners {
     let out = tokio::process::Command::new("/usr/sbin/lsof")
         .args(["-nP", "-a", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-Fp"])
         .stdin(std::process::Stdio::null())
@@ -285,9 +308,37 @@ async fn listener_pids(port: u16) -> Vec<u32> {
         .kill_on_drop(true)
         .output();
     match tokio::time::timeout(Duration::from_secs(3), out).await {
-        Ok(Ok(o)) => parse_lsof_pids(&String::from_utf8_lossy(&o.stdout)),
-        _ => Vec::new(),
+        Ok(Ok(o)) if o.status.success() => {
+            Listeners::Pids(parse_lsof_pids(&String::from_utf8_lossy(&o.stdout)))
+        }
+        _ => {
+            tracing::warn!(event = "browser_lsof_failed", port);
+            Listeners::Failed
+        }
     }
+}
+
+/// One step of getting rid of a live profile Chrome Devdy couldn't adopt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvictStep {
+    /// `Browser.close` over its own CDP port (only when that port is its).
+    CdpClose,
+    Term,
+    Kill,
+}
+
+/// Steps for evicting `pid`: nothing unless it is still our profile's main
+/// Chrome (pid reuse), a graceful CDP close first when its port answers.
+pub fn evict_plan(still_ours: bool, port_is_its: bool) -> Vec<EvictStep> {
+    if !still_ours {
+        return Vec::new();
+    }
+    let mut steps = Vec::new();
+    if port_is_its {
+        steps.push(EvictStep::CdpClose);
+    }
+    steps.extend([EvictStep::Term, EvictStep::Kill]);
+    steps
 }
 
 /// Pid in a `SingletonLock` symlink target (`<host>-<pid>`).
@@ -305,10 +356,10 @@ pub struct AdoptInput {
     /// `SingletonLock` pid, if any, and whether it's alive with our profile.
     pub lock_pid: Option<u32>,
     pub lock_pid_is_ours: bool,
-    /// Pids listening on the `DevToolsActivePort` port (`lsof`; empty when
-    /// unknown). Adoption needs our verified Chrome among them, so a stale
-    /// file whose port now belongs to another process is never trusted.
-    pub listener_pids: Vec<u32>,
+    /// Listeners of the `DevToolsActivePort` port. Adoption needs our verified
+    /// Chrome among them, so a stale file whose port now belongs to another
+    /// process is never trusted (see [`served_by`] for an `lsof` failure).
+    pub listeners: Listeners,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -323,7 +374,7 @@ pub enum AdoptDecision {
 
 pub fn decide_adopt(i: &AdoptInput) -> AdoptDecision {
     if let (Some(_), true, Some(pid)) = (&i.dtap, i.probe_ok, i.verified_pid) {
-        if i.listener_pids.contains(&pid) {
+        if served_by(&i.listeners, pid, i.probe_ok) {
             return AdoptDecision::Adopt { pid };
         }
     }
@@ -586,8 +637,8 @@ impl Manager {
                     let _ = reply.send(r);
                 }
                 Cmd::Stop(reply) => {
-                    self.graceful_close(CLOSE_NORMAL).await;
-                    let _ = reply.send(Ok(()));
+                    let r = self.stop_any(CLOSE_NORMAL).await;
+                    let _ = reply.send(r);
                 }
                 Cmd::Restart(headless, reply) => {
                     if let (Some(h), Some(db)) = (headless, &self.shared.db) {
@@ -598,13 +649,17 @@ impl Manager {
                         )
                         .await;
                     }
-                    self.graceful_close(CLOSE_NORMAL).await;
-                    let r = self.do_ensure().await.map(|_| ());
+                    let r = match self.stop_any(CLOSE_NORMAL).await {
+                        Ok(()) => self.do_ensure().await.map(|_| ()),
+                        Err(e) => Err(e),
+                    };
                     let _ = reply.send(r);
                 }
                 Cmd::ResetProfile(reply) => {
-                    self.graceful_close(CLOSE_NORMAL).await;
-                    let r = self.reset_profile_dir().await;
+                    let r = match self.stop_any(CLOSE_NORMAL).await {
+                        Ok(()) => self.reset_profile_dir().await,
+                        Err(e) => Err(e),
+                    };
                     let _ = reply.send(r);
                 }
                 Cmd::SetExecutable(path, reply) => {
@@ -697,22 +752,19 @@ impl Manager {
             }
             AdoptDecision::Busy { pid } => {
                 tracing::info!(event = "browser_profile_busy", pid);
-                let (dtap, version) = wait_for_discovery(&profile, Some(pid))
-                    .await
-                    .map_err(|_| format!("browser profile is in use by process {pid}"))?;
-                (dtap, Some(pid), Some(version))
-            }
-            AdoptDecision::Launch { clean } => {
-                if clean {
-                    remove_stale_files(&profile);
+                match wait_for_discovery(&profile, Some(pid)).await {
+                    Ok((dtap, version)) => (dtap, Some(pid), Some(version)),
+                    Err(_) => {
+                        // Our profile's Chrome lives but never became
+                        // adoptable: close it (CDP, then signals) and launch
+                        // instead of staying unavailable.
+                        tracing::warn!(event = "browser_profile_busy_timeout", pid);
+                        evict(pid, &profile, CLOSE_NORMAL).await?;
+                        launch_fresh(&exe, &profile, headless, true).await?
+                    }
                 }
-                let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
-                spawn_chrome(&exe, &profile, headless)?;
-                let (dtap, version) = wait_for_discovery(&profile, None).await?;
-                let pid = find_pid_with_retry(&profile).await;
-                tracing::info!(event = "browser_launched", family = %exe.family, headless);
-                (dtap, pid, Some(version))
             }
+            AdoptDecision::Launch { clean } => launch_fresh(&exe, &profile, headless, clean).await?,
         };
         exe.version = version
             .as_ref()
@@ -801,6 +853,31 @@ impl Manager {
         }
         tracing::info!(event = "browser_stopped");
         self.shared.emit_if_changed();
+    }
+
+    /// Stop / Restart / Reset: the adopted Chrome gracefully, or else a live
+    /// Chrome on our profile that was never adopted (e.g. it didn't answer).
+    async fn stop_any(&self, timings: CloseTimings) -> Result<(), String> {
+        if lock(&self.shared.core).state == BrowserState::Running {
+            self.graceful_close(timings).await;
+            return Ok(());
+        }
+        if let Some(family) = self.current_family().await {
+            let profile = profile_dir(&self.shared.app_data, &family);
+            let rows = tokio::task::spawn_blocking(crate::procs::ps::snapshot)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if let Some(pid) = find_browser_pid(&rows, &profile) {
+                tracing::info!(event = "browser_evict_unadopted", pid);
+                evict(pid, &profile, timings).await?;
+            }
+        }
+        if lock(&self.shared.core).state == BrowserState::Unavailable {
+            self.set_state(BrowserState::Stopped, None);
+        }
+        Ok(())
     }
 
     async fn graceful_close(&self, timings: CloseTimings) {
@@ -1339,9 +1416,9 @@ async fn adopt_input(profile: &Path) -> AdoptInput {
         Some(d) => probe(d.port).await.is_ok(),
         None => false,
     };
-    let listener_pids = match (&dtap, probe_ok) {
+    let listeners = match (&dtap, probe_ok) {
         (Some(d), true) => listener_pids(d.port).await,
-        _ => Vec::new(),
+        _ => Listeners::Unknown,
     };
     let rows = tokio::task::spawn_blocking(crate::procs::ps::snapshot)
         .await
@@ -1362,8 +1439,83 @@ async fn adopt_input(profile: &Path) -> AdoptInput {
         verified_pid,
         lock_pid,
         lock_pid_is_ours,
-        listener_pids,
+        listeners,
     }
+}
+
+/// Launch Chrome on `profile` and wait for its discovery file.
+async fn launch_fresh(
+    exe: &BrowserExecutable,
+    profile: &Path,
+    headless: bool,
+    clean: bool,
+) -> Result<(DevToolsActivePort, Option<u32>, Option<Value>), String> {
+    if clean {
+        remove_stale_files(profile);
+    }
+    let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
+    spawn_chrome(exe, profile, headless)?;
+    let (dtap, version) = wait_for_discovery(profile, None).await?;
+    let pid = find_pid_with_retry(profile).await;
+    tracing::info!(event = "browser_launched", family = %exe.family, headless);
+    Ok((dtap, pid, Some(version)))
+}
+
+/// `Browser.close` on a Chrome's own CDP endpoint (best effort, bounded).
+async fn cdp_browser_close(port: u16, ws_path: &str, wait: Duration) {
+    use tokio_tungstenite::tungstenite::Message;
+    let url = format!("ws://127.0.0.1:{port}{ws_path}");
+    let _ = tokio::time::timeout(wait, async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.ok()?;
+        let close = json!({ "id": 1, "method": "Browser.close" }).to_string();
+        ws.send(Message::Text(close)).await.ok()?;
+        let _ = ws.next().await;
+        Some(())
+    })
+    .await;
+}
+
+/// Get rid of a live profile Chrome Devdy didn't adopt (see [`evict_plan`]).
+/// Errors only when it is still alive afterwards.
+async fn evict(pid: u32, profile: &Path, timings: CloseTimings) -> Result<(), String> {
+    let rows = tokio::task::spawn_blocking(crate::procs::ps::snapshot)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let still_ours = rows
+        .iter()
+        .any(|r| r.pid == pid && !r.is_zombie() && is_browser_process_for(&r.command, profile));
+    let dtap = read_dtap(profile);
+    let mut port_is_its = false;
+    if let (true, Some(d)) = (still_ours, &dtap) {
+        let probe_ok = probe(d.port).await.is_ok();
+        port_is_its = probe_ok && served_by(&listener_pids(d.port).await, pid, probe_ok);
+    }
+    for step in evict_plan(still_ours, port_is_its) {
+        let gone = match (step, &dtap) {
+            (EvictStep::CdpClose, Some(d)) => {
+                cdp_browser_close(d.port, &d.ws_path, timings.browser_close).await;
+                wait_dead(pid, timings.exit_wait).await
+            }
+            (EvictStep::CdpClose, None) => false,
+            (EvictStep::Term, _) => {
+                signal(pid, libc_sig::TERM);
+                wait_dead(pid, timings.term_wait).await
+            }
+            (EvictStep::Kill, _) => {
+                signal(pid, libc_sig::KILL);
+                wait_dead(pid, Duration::from_secs(2)).await
+            }
+        };
+        if gone {
+            return Ok(());
+        }
+    }
+    if still_ours && alive(pid) {
+        return Err(format!("browser profile is in use by process {pid}"));
+    }
+    Ok(())
 }
 
 fn remove_stale_files(profile: &Path) {
@@ -1383,7 +1535,7 @@ async fn wait_for_discovery(
         if let Some(d) = read_dtap(profile) {
             if let Ok(v) = probe(d.port).await {
                 let served = match expect_pid {
-                    Some(pid) => listener_pids(d.port).await.contains(&pid),
+                    Some(pid) => served_by(&listener_pids(d.port).await, pid, true),
                     None => true,
                 };
                 if served {
@@ -1558,18 +1710,21 @@ mod tests {
             dtap: dtap(),
             probe_ok: true,
             verified_pid: Some(7),
-            listener_pids: vec![7],
+            listeners: Listeners::Pids(vec![7]),
             ..Default::default()
         };
         assert_eq!(decide_adopt(&i), AdoptDecision::Adopt { pid: 7 });
+        // lsof failed: fall back to ps-verified pid + answering port.
+        let i = AdoptInput { listeners: Listeners::Failed, ..i };
+        assert_eq!(decide_adopt(&i), AdoptDecision::Adopt { pid: 7 });
         // Our Chrome lives but the port is served by someone else (stale file,
         // reused port) or the listener is unknown → never adopt that endpoint.
-        for listeners in [vec![99], vec![]] {
+        for listeners in [Listeners::Pids(vec![99]), Listeners::Pids(vec![]), Listeners::Unknown] {
             let i = AdoptInput {
                 dtap: dtap(),
                 probe_ok: true,
                 verified_pid: Some(7),
-                listener_pids: listeners,
+                listeners,
                 ..Default::default()
             };
             assert_eq!(decide_adopt(&i), AdoptDecision::Busy { pid: 7 });
@@ -1599,6 +1754,25 @@ mod tests {
         let err = resolve_executable("/gone", "chrome", &det, |_| false).unwrap_err();
         assert!(err.contains("pinned browser not found"));
         assert!(resolve_executable("", "", &[], |_| true).is_err());
+    }
+
+    #[test]
+    fn listener_check_falls_back_only_when_lsof_failed() {
+        assert!(served_by(&Listeners::Pids(vec![3, 7]), 7, true));
+        assert!(!served_by(&Listeners::Pids(vec![3]), 7, true));
+        assert!(!served_by(&Listeners::Pids(vec![]), 7, true));
+        assert!(served_by(&Listeners::Failed, 7, true));
+        assert!(!served_by(&Listeners::Failed, 7, false));
+        assert!(!served_by(&Listeners::Unknown, 7, true));
+    }
+
+    #[test]
+    fn eviction_closes_over_cdp_first_and_never_touches_a_reused_pid() {
+        use EvictStep::*;
+        assert_eq!(evict_plan(true, true), vec![CdpClose, Term, Kill]);
+        assert_eq!(evict_plan(true, false), vec![Term, Kill]);
+        assert!(evict_plan(false, true).is_empty());
+        assert!(evict_plan(false, false).is_empty());
     }
 
     #[test]
