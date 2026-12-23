@@ -88,6 +88,8 @@ import { useConductorStore } from '@/stores/conductor'
 import { useClaudeConnectorsStore } from '@/stores/claudeConnectors'
 import { CLAUDE_CONNECTORS_URL } from '@/lib/claudeConnectors'
 import ConnectorWarningBanner from '@/components/run/ConnectorWarningBanner.vue'
+import BrowserConsentBanner from '@/components/devdyBrowser/BrowserConsentBanner.vue'
+import BrowserTabsChip from '@/components/devdyBrowser/BrowserTabsChip.vue'
 import { Button, Modal, ContextMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
 import { menuPoint } from '@/components/dashboard/SessionMenu.vue'
 import { historyAgo, historyType } from '@/lib/runHistory'
@@ -4512,6 +4514,7 @@ function handleRefInput(val: string) {
               @connect="openUrl(CLAUDE_CONNECTORS_URL)"
               @hide="connectorStore.hideRunWarning(currentRunId)"
             />
+            <BrowserConsentBanner :project-id="projectId" :active="currentStatus === 'running'" />
           </template>
           <template #usage>
             <ContextMeter
@@ -4522,6 +4525,7 @@ function handleRefInput(val: string) {
             />
             <span v-if="contextTokens > 0" class="shrink-0 text-2xs text-subtle-foreground">·</span>
             <BudgetBadge />
+            <BrowserTabsChip :run-id="currentRunId" :active="currentStatus === 'running'" />
           </template>
           <template #tools>
             <SavedPromptPicker

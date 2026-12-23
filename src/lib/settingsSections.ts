@@ -5,7 +5,7 @@
 
 const GROUPS = [
   { id: 'app', sections: ['general', 'focus', 'devices', 'backup', 'layout'] },
-  { id: 'ai', sections: ['claude', 'codex', 'ai', 'engine', 'prompts', 'usage'] },
+  { id: 'ai', sections: ['claude', 'codex', 'ai', 'engine', 'browser', 'prompts', 'usage'] },
   { id: 'code', sections: ['github', 'gitlab', 'aws', 'azure'] },
   { id: 'chat', sections: ['slack', 'discord', 'slackCustomers', 'google', 'inbox'] },
 ] as const
@@ -24,6 +24,8 @@ export const DEFAULT_SETTINGS_SECTION: SettingsSectionId = 'general'
 
 /** Not on the desktop: `layout` is the web's own, `slackCustomers` a part of Slack. */
 const WEB_ONLY: SettingsSectionId[] = ['layout', 'slackCustomers']
+/** Not on the web: the shared browser runs on (and is driven from) the desktop only. */
+const DESKTOP_ONLY: SettingsSectionId[] = ['browser']
 /** On the web, only with a Host that has the `slack_accounts` feature. */
 const NEEDS_SLACK_ACCOUNTS: SettingsSectionId[] = ['slack', 'discord']
 
@@ -45,6 +47,7 @@ export function desktopSettingsGroups(): SettingsGroup[] {
 /** An older Host, without `slack_accounts`, shows Slack customers as their own section. */
 export function webSettingsGroups(slackAccounts: boolean): SettingsGroup[] {
   return build((id) => {
+    if (DESKTOP_ONLY.includes(id)) return false
     if (NEEDS_SLACK_ACCOUNTS.includes(id)) return slackAccounts
     return id !== 'slackCustomers' || !slackAccounts
   })

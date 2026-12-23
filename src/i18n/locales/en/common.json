@@ -25,7 +25,11 @@
     "failed": "Failed",
     "cancelled": "Cancelled",
     "fetched": "Fetched",
-    "draft": "Draft"
+    "draft": "Draft",
+    "stopped": "Stopped",
+    "starting": "Starting",
+    "stopping": "Stopping",
+    "unavailable": "Unavailable"
   },
   "sort": "Sort",
   "sortByName": "Name (A–Z)",
