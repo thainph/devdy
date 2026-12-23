@@ -1039,6 +1039,7 @@ async fn assemble_run_mcp(
             .clone(),
         project_id: project_id.to_string(),
         run_id: run_id.to_string(),
+        browser: crate::browser::endpoint_for_run(db, run_id).await,
     };
     let (map, skipped) = mcp::resolve_project_mcp_servers(db, project_id, engine, &launch).await;
     let map = if mcp::builtin_mcp_enabled(db, "devdy", project_id).await {
@@ -4279,6 +4280,8 @@ pub(crate) async fn delete_run_tree(
     }
     outcome.deleted_ids.push(run_id.to_string());
     outcome.deleted = outcome.deleted_ids.len() as u32;
+    // Devdy Browser: revoke their gateway tokens and close their tabs.
+    crate::browser::on_runs_deleted(outcome.deleted_ids.clone());
     Ok(outcome)
 }
 
