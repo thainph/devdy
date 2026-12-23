@@ -1,0 +1,59 @@
+{"t":1798032456351,"MARK":"initialized (no tool yet)"}
+{"t":1798032457852,"MARK":"call browser_tabs list"}
+{"t":1798032457876,"http":"GET /r/tok/json/version/","host":"127.0.0.1:47811"}
+{"t":1798032457888,"conn":1,"upgrade":"/r/tok/devtools/browser/b73d257b-9894-477f-a4e0-a89953ac45c6","upstreamPath":"/devtools/browser/b73d257b-9894-477f-a4e0-a89953ac45c6"}
+{"t":1798032457891,"conn":1,"dir":"C>B","msg":{"id":1,"method":"Browser.getVersion"}}
+{"t":1798032457892,"conn":1,"dir":"B>C","msg":{"id":1,"result":{"protocolVersion":"1.3","product":"Chrome/161.0.8219.4","revision":"@3dacba2955826493d51e29f0f3ef29a9812225af","userAgent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/161.0.0.0 Safari/537.36","jsVersion":"16.1.169"}}}
+{"t":1798032457893,"conn":1,"dir":"C>B","msg":{"id":2,"method":"Target.setAutoAttach","params":{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}}}
+{"t":1798032457894,"conn":1,"dir":"B>C","msg":{"method":"Target.attachedToTarget","params":{"sessionId":"2361616EA5EA3E29E85B2186E2B89B07","targetInfo":{"targetId":"5DE550B200D55B46B8C840503D1132D5","type":"page","title":"New Tab","url":"chrome://newtab/","attached":true,"canAccessOpener":false,"browserContextId":"F695E8841DC9B5F4025C2BB7683661C0"},"waitingForDebugger":false}}}
+{"t":1798032457894,"conn":1,"dir":"B>C","msg":{"method":"Target.attachedToTarget","params":{"sessionId":"4682F79134F44229D799886F046296B2","targetInfo":{"targetId":"D2C93A393CA42A087ACCE05C67588F65","type":"service_worker","title":"Service Worker chrome-extension://admccjkmockfdflocgggjfgdacdodkdf/background.js","url":"chrome-extension://admccjkmockfdflocgggjfgdacdodkdf/background.js","attached":true,"canAccessOpener":false,"browserContextId":"F695E8841DC9B5F4025C2BB7683661C0"},"waitingForDebugger":false}}}
+{"t":1798032457894,"conn":1,"dir":"B>C","msg":{"method":"Target.attachedToTarget","params":{"sessionId":"79DD54E80DEF601215178CF444A08DAC","targetInfo":{"targetId":"7134915318A3A5EDBC82169FFE1165C4","type":"service_worker","title":"Service Worker chrome-extension://glbjnfimcajjenihimblfaponejbkoph/background.js","url":"chrome-extension://glbjnfimcajjenihimblfaponejbkoph/background.js","attached":true,"canAccessOpener":false,"browserContextId":"F695E8841DC9B5F4025C2BB7683661C0"},"waitingForDebugger":false}}}
+{"t":1798032457894,"conn":1,"dir":"B>C","msg":{"id":2,"result":{}}}
+{"t":1798032457896,"conn":1,"dir":"C>B","msg":{"id":10,"method":"Target.setAutoAttach","params":{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true},"sessionId":"2361616EA5EA3E29E85B2186E2B89B07"}}
+{"t":1798032457896,"conn":1,"dir":"C>B","msg":{"id":13,"method":"Runtime.runIfWaitingForDebugger","sessionId":"2361616EA5EA3E29E85B2186E2B89B07"}}
+{"t":1798032457897,"conn":1,"dir":"C>B","msg":{"id":17,"method":"Runtime.runIfWaitingForDebugger","sessionId":"4682F79134F44229D799886F046296B2"}}
+{"t":1798032457897,"conn":1,"dir":"C>B","msg":{"id":21,"method":"Runtime.runIfWaitingForDebugger","sessionId":"79DD54E80DEF601215178CF444A08DAC"}}
+{"t":1798032457897,"conn":1,"dir":"C>B","msg":{"id":22,"method":"Target.getTargetInfo"}}
+{"t":1798032457897,"conn":1,"dir":"B>C","msg":{"method":"Target.attachedToTarget","params":{"sessionId":"DB40EFDCE9674EE6948F0151A9F43D3F","targetInfo":{"targetId":"7B0678B7210BB39842A4DE3CB7F2DA84","type":"iframe","title":"chrome-untrusted://new-tab-page/one-google-bar?paramsencoded=","url":"chrome-untrusted://new-tab-page/one-google-bar?paramsencoded=","attached":true,"parentId":"5DE550B200D55B46B8C840503D1132D5","canAccessOpener":false,"parentFrameId":"5DE550B200D55B46B8C840503D1132D5","browserContextId":"F695E8841DC9B5F4025C2BB7683661C0"},"waitingForDebugger":false},"sessionId":"2361616EA5EA3E29E85B2186E2B89B07"}}
+{"t":1798032457899,"conn":1,"dir":"B>C","msg":{"id":22,"result":{"targetInfo":{"targetId":"e9581080-3381-40a0-a33c-91e42eb22c0d","type":"browser","title":"","url":"","attached":true,"canAccessOpener":false}}}}
+{"t":1798032457899,"conn":1,"dir":"B>C","msg":{"id":10,"result":{},"sessionId":"2361616EA5EA3E29E85B2186E2B89B07"}}
+{"t":1798032457900,"conn":1,"dir":"C>B","msg":{"id":30,"method":"Target.setAutoAttach","params":{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true},"sessionId":"DB40EFDCE9674EE6948F0151A9F43D3F"}}
+{"t":1798032457900,"conn":1,"dir":"C>B","msg":{"id":31,"method":"Runtime.runIfWaitingForDebugger","sessionId":"DB40EFDCE9674EE6948F0151A9F43D3F"}}
+{"t":1798032457900,"conn":1,"dir":"B>C","msg":{"id":13,"result":{},"sessionId":"2361616EA5EA3E29E85B2186E2B89B07"}}
+{"t":1798032457900,"conn":1,"dir":"B>C","msg":{"id":21,"result":{},"sessionId":"79DD54E80DEF601215178CF444A08DAC"}}
+{"t":1798032457900,"conn":1,"dir":"B>C","msg":{"id":17,"result":{},"sessionId":"4682F79134F44229D799886F046296B2"}}
+{"t":1798032457901,"conn":1,"dir":"B>C","msg":{"id":30,"result":{},"sessionId":"DB40EFDCE9674EE6948F0151A9F43D3F"}}
+{"t":1798032457901,"conn":1,"dir":"B>C","msg":{"id":31,"result":{},"sessionId":"DB40EFDCE9674EE6948F0151A9F43D3F"}}
+{"t":1798032457922,"MARK":"call browser_tabs new"}
+{"t":1798032457923,"conn":1,"dir":"C>B","msg":{"id":40,"method":"Target.createTarget","params":{"url":"about:blank"}}}
+{"t":1798032457936,"conn":1,"dir":"B>C","msg":{"method":"Target.attachedToTarget","params":{"sessionId":"52050E4F2DC80A61B0F284FD6D4189CB","targetInfo":{"targetId":"CF55A766BD7BF4F959627F9961DBE489","type":"page","title":"","url":"about:blank","attached":true,"canAccessOpener":false,"browserContextId":"F695E8841DC9B5F4025C2BB7683661C0"},"waitingForDebugger":true}}}
+{"t":1798032457937,"conn":1,"dir":"C>B","msg":{"id":48,"method":"Target.setAutoAttach","params":{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true},"sessionId":"52050E4F2DC80A61B0F284FD6D4189CB"}}
+{"t":1798032457937,"conn":1,"dir":"C>B","msg":{"id":50,"method":"Runtime.runIfWaitingForDebugger","sessionId":"52050E4F2DC80A61B0F284FD6D4189CB"}}
+{"t":1798032457950,"conn":1,"dir":"B>C","msg":{"id":40,"result":{"targetId":"CF55A766BD7BF4F959627F9961DBE489"}}}
+{"t":1798032457966,"conn":1,"dir":"B>C","msg":{"id":48,"result":{},"sessionId":"52050E4F2DC80A61B0F284FD6D4189CB"}}
+{"t":1798032457967,"conn":1,"dir":"B>C","msg":{"id":50,"result":{},"sessionId":"52050E4F2DC80A61B0F284FD6D4189CB"}}
+{"t":1798032457978,"MARK":"call navigate /login"}
+{"t":1798032458025,"MARK":"call navigate /popup"}
+{"t":1798032458053,"MARK":"call click popup"}
+{"t":1798032458122,"conn":1,"dir":"B>C","msg":{"method":"Target.attachedToTarget","params":{"sessionId":"61E300CE34B5B6611581C5A2E974C3B1","targetInfo":{"targetId":"3A58860601CDDE02E4AA27E9F68DA79C","type":"page","title":"","url":"","attached":true,"openerId":"CF55A766BD7BF4F959627F9961DBE489","canAccessOpener":true,"openerFrameId":"CF55A766BD7BF4F959627F9961DBE489","browserContextId":"F695E8841DC9B5F4025C2BB7683661C0"},"waitingForDebugger":true}}}
+{"t":1798032458123,"conn":1,"dir":"C>B","msg":{"id":105,"method":"Target.setAutoAttach","params":{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true},"sessionId":"61E300CE34B5B6611581C5A2E974C3B1"}}
+{"t":1798032458123,"conn":1,"dir":"C>B","msg":{"id":107,"method":"Runtime.runIfWaitingForDebugger","sessionId":"61E300CE34B5B6611581C5A2E974C3B1"}}
+{"t":1798032458131,"conn":1,"dir":"B>C","msg":{"id":105,"result":{},"sessionId":"61E300CE34B5B6611581C5A2E974C3B1"}}
+{"t":1798032458131,"conn":1,"dir":"B>C","msg":{"id":107,"result":{},"sessionId":"61E300CE34B5B6611581C5A2E974C3B1"}}
+{"t":1798032459647,"MARK":"call navigate /sw"}
+{"t":1798032459679,"conn":1,"dir":"B>C","msg":{"method":"Target.attachedToTarget","params":{"sessionId":"AE7BA491EF8B2295DE5A7CD5CB7F6A1C","targetInfo":{"targetId":"55CC016515A166B145CC4D91F2951ECC","type":"service_worker","title":"Service Worker http://127.0.0.1:47801/sw.js","url":"http://127.0.0.1:47801/sw.js","attached":true,"canAccessOpener":false,"browserContextId":"F695E8841DC9B5F4025C2BB7683661C0"},"waitingForDebugger":true}}}
+{"t":1798032459679,"conn":1,"dir":"B>C","msg":{"method":"Target.attachedToTarget","params":{"sessionId":"FE8ACCAA849FA2F64C7FF874182CCC40","targetInfo":{"targetId":"55CC016515A166B145CC4D91F2951ECC","type":"service_worker","title":"Service Worker http://127.0.0.1:47801/sw.js","url":"http://127.0.0.1:47801/sw.js","attached":true,"canAccessOpener":false,"browserContextId":"F695E8841DC9B5F4025C2BB7683661C0"},"waitingForDebugger":true},"sessionId":"52050E4F2DC80A61B0F284FD6D4189CB"}}
+{"t":1798032459680,"conn":1,"dir":"B>C","msg":{"method":"Target.attachedToTarget","params":{"sessionId":"2029E18786835D0EEDBD555A7358A618","targetInfo":{"targetId":"55CC016515A166B145CC4D91F2951ECC","type":"service_worker","title":"Service Worker http://127.0.0.1:47801/sw.js","url":"http://127.0.0.1:47801/sw.js","attached":true,"canAccessOpener":false,"browserContextId":"F695E8841DC9B5F4025C2BB7683661C0"},"waitingForDebugger":true},"sessionId":"61E300CE34B5B6611581C5A2E974C3B1"}}
+{"t":1798032459680,"conn":1,"dir":"C>B","msg":{"id":127,"method":"Runtime.runIfWaitingForDebugger","sessionId":"AE7BA491EF8B2295DE5A7CD5CB7F6A1C"}}
+{"t":1798032459680,"conn":1,"dir":"C>B","msg":{"id":128,"method":"Target.detachFromTarget","params":{"sessionId":"FE8ACCAA849FA2F64C7FF874182CCC40"},"sessionId":"52050E4F2DC80A61B0F284FD6D4189CB"}}
+{"t":1798032459680,"conn":1,"dir":"C>B","msg":{"id":129,"method":"Target.detachFromTarget","params":{"sessionId":"2029E18786835D0EEDBD555A7358A618"},"sessionId":"61E300CE34B5B6611581C5A2E974C3B1"}}
+{"t":1798032459680,"conn":1,"dir":"B>C","msg":{"method":"Target.detachedFromTarget","params":{"sessionId":"FE8ACCAA849FA2F64C7FF874182CCC40","targetId":"55CC016515A166B145CC4D91F2951ECC"},"sessionId":"52050E4F2DC80A61B0F284FD6D4189CB"}}
+{"t":1798032459680,"conn":1,"dir":"B>C","msg":{"id":128,"result":{},"sessionId":"52050E4F2DC80A61B0F284FD6D4189CB"}}
+{"t":1798032459680,"conn":1,"dir":"B>C","msg":{"method":"Target.detachedFromTarget","params":{"sessionId":"2029E18786835D0EEDBD555A7358A618","targetId":"55CC016515A166B145CC4D91F2951ECC"},"sessionId":"61E300CE34B5B6611581C5A2E974C3B1"}}
+{"t":1798032459680,"conn":1,"dir":"B>C","msg":{"id":129,"result":{},"sessionId":"61E300CE34B5B6611581C5A2E974C3B1"}}
+{"t":1798032459686,"conn":1,"dir":"B>C","msg":{"id":127,"result":{},"sessionId":"AE7BA491EF8B2295DE5A7CD5CB7F6A1C"}}
+{"t":1798032461692,"MARK":"call tabs list 2"}
+{"t":1798032461697,"MARK":"close stdin"}
+{"t":1798032461701,"conn":1,"closed":"client","code":1006}
+{"t":1798032461701,"MARK":"exited"}
+{"t":1798032461702,"conn":1,"closed":"upstream","code":1000}
