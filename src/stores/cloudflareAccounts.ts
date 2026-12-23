@@ -2,9 +2,11 @@ import { defineStore } from 'pinia'
 import { invoke } from '@/lib/tauri'
 import { ref } from 'vue'
 import {
+  cloudflareUpdateArgs,
   normalizeCloudflareAccount,
   normalizeManagedWranglerStatus,
   type CloudflareAccount,
+  type CloudflareAccountUpdate,
   type CloudflareScopePreset,
   type CloudflareValidation,
   type ManagedWranglerStatus,
@@ -23,12 +25,7 @@ export {
   type ManagedWranglerStatus,
 } from '@/lib/cloudflareAccounts'
 
-export interface CloudflareAccountUpdatePayload {
-  label?: string
-  tags?: string
-  /** Must be one of the ids from the last validation; `null` clears the pin. */
-  cfAccountId?: string | null
-}
+export type { CloudflareAccountUpdate as CloudflareAccountUpdatePayload } from '@/lib/cloudflareAccounts'
 
 export const useCloudflareAccountsStore = defineStore('cloudflareAccounts', () => {
   const accounts = ref<CloudflareAccount[]>([])
@@ -60,9 +57,16 @@ export const useCloudflareAccountsStore = defineStore('cloudflareAccounts', () =
     }
   }
 
-  async function update(id: string, payload: CloudflareAccountUpdatePayload): Promise<CloudflareAccount> {
+  async function update(id: string, payload: CloudflareAccountUpdate): Promise<CloudflareAccount> {
+    // The command clears any field it does not receive: send the current values too.
+    let current = accounts.value.find((a) => a.id === id)
+    if (!current) {
+      await fetch()
+      current = accounts.value.find((a) => a.id === id)
+    }
+    if (!current) throw new Error(`Cloudflare account ${id} not found`)
     const account = normalizeCloudflareAccount(
-      await invoke<unknown>('update_cloudflare_account', { id, ...payload }),
+      await invoke<unknown>('update_cloudflare_account', cloudflareUpdateArgs(current, payload)),
     )
     await fetch()
     return account

@@ -145,3 +145,27 @@ export function withCloudflareLinks<T extends object>(project: T): T & {
     cloudflare_account_ids: Array.isArray(ids) ? ids.map(String) : [],
   }
 }
+
+export interface CloudflareAccountUpdate {
+  label?: string
+  tags?: string | null
+  /** Must be one of the ids from the last validation; `null` clears the pin. */
+  cfAccountId?: string | null
+}
+
+/**
+ * Full argument set for `update_cloudflare_account`. The command treats a
+ * missing or null `tags` / `cfAccountId` as "clear", so every call carries the
+ * current value of the fields the caller is not changing.
+ */
+export function cloudflareUpdateArgs(
+  current: Pick<CloudflareAccount, 'id' | 'label' | 'tags' | 'cfAccountId'>,
+  change: CloudflareAccountUpdate,
+): { id: string; label: string; tags: string | null; cfAccountId: string | null } {
+  return {
+    id: current.id,
+    label: change.label !== undefined && change.label.trim() !== '' ? change.label : current.label,
+    tags: change.tags !== undefined ? change.tags : current.tags,
+    cfAccountId: change.cfAccountId !== undefined ? change.cfAccountId : current.cfAccountId,
+  }
+}

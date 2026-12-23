@@ -360,6 +360,9 @@ pub async fn update_cloudflare_account_inner(
     let cf_account_id = clean_optional(cf_account_id);
     let cf_name = match cf_account_id.as_deref() {
         None => None,
+        // Callers resend the current pin with every edit: it was checked when
+        // it was set, so a label/tags edit needs no fresh sign-in check.
+        Some(want) if Some(want) == current.cf_account_id.as_deref() => current.cf_account_name.clone(),
         Some(want) => {
             let known = last_validated()
                 .lock()
@@ -674,6 +677,36 @@ mod tests {
             .get(0);
         assert_eq!(p, None);
         assert!(dir.exists(), "rows-only delete keeps the dir");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The UI resends the current pin and tags with every edit: an unchanged pin
+    /// is kept without a fresh validation (no wrangler call, works signed out).
+    #[tokio::test]
+    async fn update_with_the_current_pin_skips_validation() {
+        let db = mem_db().await;
+        let root = root();
+        let a = create_cloudflare_account_inner(&db, &root, "Main", Some("prod".into())).await.unwrap();
+        let w = FakeWrangler::new(Refresh::Fail);
+        cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref()).await.unwrap();
+        cloudflare_logout_inner(&db, &root, &a.id, w.as_ref()).await.unwrap();
+        let calls = w.other.lock().unwrap().len();
+        let acc = update_cloudflare_account_inner(
+            &db,
+            &root,
+            &a.id,
+            Some("Renamed".into()),
+            Some("prod".into()),
+            Some("cf-acc-1".into()),
+            w.as_ref(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(acc.label, "Renamed");
+        assert_eq!(acc.tags.as_deref(), Some("prod"));
+        assert_eq!(acc.cf_account_id.as_deref(), Some("cf-acc-1"));
+        assert_eq!(acc.cf_account_name.as_deref(), Some("Main"));
+        assert_eq!(w.other.lock().unwrap().len(), calls, "no wrangler call");
         let _ = std::fs::remove_dir_all(root);
     }
 }

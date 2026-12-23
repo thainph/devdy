@@ -84,3 +84,15 @@ test('withCloudflareLinks fills project link fields from either casing or an old
   )
   assert.deepEqual(withCloudflareLinks({ id: 'p' }), { id: 'p', cloudflare_account_id: null, cloudflare_account_ids: [] })
 })
+
+test('update args always carry the fields the caller is not changing', async () => {
+  const { cloudflareUpdateArgs } = await import('../cloudflareAccounts.ts')
+  const cur = { id: 'a1', label: 'Work', tags: 'prod', cfAccountId: 'cf1' }
+  assert.deepEqual(cloudflareUpdateArgs(cur, { cfAccountId: 'cf2' }), { id: 'a1', label: 'Work', tags: 'prod', cfAccountId: 'cf2' })
+  assert.deepEqual(cloudflareUpdateArgs(cur, { label: 'New', tags: 'x' }), { id: 'a1', label: 'New', tags: 'x', cfAccountId: 'cf1' })
+  // Explicit clears still go through.
+  assert.deepEqual(cloudflareUpdateArgs(cur, { cfAccountId: null, tags: '' }), { id: 'a1', label: 'Work', tags: '', cfAccountId: null })
+  // A blank label keeps the current one.
+  assert.equal(cloudflareUpdateArgs(cur, { label: '  ' }).label, 'Work')
+  assert.deepEqual(cloudflareUpdateArgs({ ...cur, tags: null, cfAccountId: null }, {}), { id: 'a1', label: 'Work', tags: null, cfAccountId: null })
+})

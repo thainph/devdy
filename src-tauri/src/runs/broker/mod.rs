@@ -1266,29 +1266,7 @@ mod tests {
     }
 
     async fn round_trip(db: Db, approver: Arc<dyn Approver>, req_json: &str) -> BrokerResponse {
-        let socket_label = uuid::Uuid::new_v4().to_string();
-        let resolver: Arc<dyn ApproverResolver> = Arc::new(StaticResolver(approver));
-        let handle = start_broker(
-            db,
-            BrokerConfig {
-                socket_label,
-                resolver,
-                app: None,
-            },
-        )
-        .await
-        .unwrap();
-        let stream = UnixStream::connect(&handle.path).await.unwrap();
-        let (r, mut w) = stream.into_split();
-        let mut line = req_json.to_string();
-        line.push('\n');
-        w.write_all(line.as_bytes()).await.unwrap();
-        w.flush().await.unwrap();
-        let mut lines = BufReader::new(r).lines();
-        let resp_line = lines.next_line().await.unwrap().unwrap();
-        serde_json::from_str::<serde_json::Value>(&resp_line).unwrap();
-        // parse into typed for asserts
-        let v: serde_json::Value = serde_json::from_str(&resp_line).unwrap();
+        let v = round_trip_raw(db, approver, req_json).await;
         let field = |k: &str| v.get(k).and_then(|x| x.as_str()).map(|s| s.to_string());
         BrokerResponse {
             decision: v["decision"].as_str().unwrap().to_string(),
@@ -1314,6 +1292,31 @@ mod tests {
             cloudflare_empty_dir: field("cloudflare_empty_dir"),
             ..Default::default()
         }
+    }
+
+    /// The broker's response line as the shim receives it (raw JSON).
+    async fn round_trip_raw(db: Db, approver: Arc<dyn Approver>, req_json: &str) -> serde_json::Value {
+        let socket_label = uuid::Uuid::new_v4().to_string();
+        let resolver: Arc<dyn ApproverResolver> = Arc::new(StaticResolver(approver));
+        let handle = start_broker(
+            db,
+            BrokerConfig {
+                socket_label,
+                resolver,
+                app: None,
+            },
+        )
+        .await
+        .unwrap();
+        let stream = UnixStream::connect(&handle.path).await.unwrap();
+        let (r, mut w) = stream.into_split();
+        let mut line = req_json.to_string();
+        line.push('\n');
+        w.write_all(line.as_bytes()).await.unwrap();
+        w.flush().await.unwrap();
+        let mut lines = BufReader::new(r).lines();
+        let resp_line = lines.next_line().await.unwrap().unwrap();
+        serde_json::from_str(&resp_line).unwrap()
     }
 
     /// Register a test Azure account root (process-wide, first call wins) and
@@ -2178,6 +2181,67 @@ mod tests {
         assert_eq!(resp.decision, "deny");
         assert!(resp.wrangler_node.is_none() && resp.cloudflare_api_token.is_none());
         assert_eq!(fake.auth_calls(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Shim ↔ broker wire (contracts §2), checked against the shim sources
+    /// themselves: every field `wrangler-shim.mjs` requires or reads from an
+    /// allow is in the real broker's raw response, and every request field
+    /// `shim.mjs` sets for wrangler reaches the broker.
+    #[tokio::test]
+    async fn wrangler_wire_matches_the_shim_field_names() {
+        const WRANGLER_SHIM: &str = include_str!("../../../../sidecar-proxy/wrangler-shim.mjs");
+        const SHIM: &str = include_str!("../../../../sidecar-proxy/shim.mjs");
+
+        // `export const WRANGLER_REQUIRED_FIELDS = ['a', 'b', …]`
+        let decl = WRANGLER_SHIM
+            .lines()
+            .find(|l| l.contains("WRANGLER_REQUIRED_FIELDS = ["))
+            .expect("WRANGLER_REQUIRED_FIELDS in wrangler-shim.mjs");
+        let list = &decl[decl.find('[').unwrap() + 1..decl.rfind(']').unwrap()];
+        let required: Vec<&str> = list.split(',').map(|f| f.trim().trim_matches('\'')).filter(|f| !f.is_empty()).collect();
+        assert_eq!(required.len(), 5, "{required:?}");
+        // Optional fields the child env reads (`resp.<name>`).
+        let mut read: Vec<String> = Vec::new();
+        for part in WRANGLER_SHIM.split("resp.").skip(1) {
+            let name: String = part.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if name.starts_with("cloudflare_") && !read.contains(&name) {
+                read.push(name);
+            }
+        }
+        assert!(read.contains(&"cloudflare_api_token".to_string()) && read.contains(&"cloudflare_account_id".to_string()), "{read:?}");
+
+        let db = mem_db().await;
+        let (dir, _fake) = link_cloudflare(&db, "p1", true, true).await;
+        let v = round_trip_raw(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["whoami"]"#, "")).await;
+        assert_eq!(v["decision"], "allow", "{v}");
+        for f in required.iter().copied().chain(read.iter().map(String::as_str)) {
+            assert!(v.get(f).and_then(|x| x.as_str()).is_some_and(|s| !s.is_empty()), "broker response lacks `{f}`: {v}");
+        }
+
+        // Request side: the names `shim.mjs` assigns (`req.<name> =`) in its wrangler block.
+        let block = &SHIM[SHIM.find("DEVDY_CLOUDFLARE_ACCOUNT").expect("wrangler block in shim.mjs")..];
+        let block = &block[..block.find("if (tool === ").unwrap_or(block.len())];
+        let mut sent: Vec<String> = Vec::new();
+        for part in block.split("req.").skip(1) {
+            let name: String = part.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if !sent.contains(&name) {
+                sent.push(name);
+            }
+        }
+        sent.sort();
+        assert_eq!(sent, ["cf_config_account_id", "cf_env_file_error", "cloudflare_account"], "shim request fields");
+        let req: BrokerRequest = serde_json::from_str(
+            r#"{"project_id":"p1","tool":"wrangler","argv":[],"cloudflare_account":"CF","cf_config_account_id":"cf-9","cf_env_file_error":true}"#,
+        )
+        .unwrap();
+        assert_eq!(req.cloudflare_account.as_deref(), Some("CF"));
+        assert_eq!(req.cf_config_account_id.as_deref(), Some("cf-9"));
+        assert_eq!(req.cf_env_file_error, Some(true));
+        // …and the broker acts on them.
+        let v = round_trip_raw(db, Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["whoami"]"#, r#","cf_env_file_error":true"#)).await;
+        assert_eq!(v["decision"], "deny");
+        assert!(v["reason"].as_str().unwrap_or("").contains("cloudflare_env_file_unreadable"), "{v}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
