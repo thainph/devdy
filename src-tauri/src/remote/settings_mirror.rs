@@ -111,6 +111,10 @@ pub struct SettingsSnapshot {
     pub gitlab_accounts: Vec<AccountInfo>,
     pub aws_accounts: Vec<AccountInfo>,
     pub azure_accounts: Vec<AccountInfo>,
+    /// Cloudflare accounts (label only). There is no app-wide default: a
+    /// project picks its own, so `is_default` is always false (as AWS).
+    #[serde(default)]
+    pub cloudflare_accounts: Vec<AccountInfo>,
     pub google_accounts: Vec<AccountInfo>,
     pub claude_accounts: Vec<ClaudeAccountInfo>,
     pub claude_auto_balance: bool,
@@ -178,6 +182,21 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
     // `projects.azure_account_id`), so `is_default` is always false here.
     let aws_accounts = cloud_account_infos(db, "aws_accounts").await?;
     let azure_accounts = cloud_account_infos(db, "azure_accounts").await?;
+
+    // Cloudflare accounts — label only: no session, signed-in email, scopes or
+    // Cloudflare account id. No `is_default` column (the default is per project).
+    let cloudflare_accounts = sqlx::query("SELECT id, label FROM cloudflare_accounts ORDER BY label")
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|r| AccountInfo {
+            id: r.get("id"),
+            label: r.get("label"),
+            detail: None,
+            is_default: false,
+        })
+        .collect();
 
     // Google accounts — no OAuth token exposed; the email only where the
     // labels alone cannot tell two accounts apart (see `google_details`).
@@ -253,6 +272,7 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         gitlab_accounts,
         aws_accounts,
         azure_accounts,
+        cloudflare_accounts,
         google_accounts,
         claude_accounts,
         claude_auto_balance,
@@ -618,6 +638,7 @@ mod tests {
             gitlab_accounts: vec![],
             aws_accounts: vec![],
             azure_accounts: vec![],
+            cloudflare_accounts: vec![],
             google_accounts: vec![],
             claude_accounts: vec![ClaudeAccountInfo {
                 id: "c1".into(),
@@ -682,6 +703,7 @@ mod tests {
                 is_default: false,
             }],
             azure_accounts: vec![],
+            cloudflare_accounts: vec![],
             google_accounts: vec![AccountInfo {
                 id: "go1".into(),
                 label: "Work".into(),
@@ -727,6 +749,7 @@ mod tests {
             gitlab_accounts: vec![],
             aws_accounts: vec![AccountInfo { id: "a1".into(), label: "prod".into(), detail: None, is_default: false }],
             azure_accounts: vec![],
+            cloudflare_accounts: vec![AccountInfo { id: "cf1".into(), label: "edge".into(), detail: None, is_default: false }],
             google_accounts: vec![],
             claude_accounts: vec![
                 ClaudeAccountInfo { id: "c1".into(), label: "Personal".into(), is_default: true, usage_pct: Some(42.5) },
@@ -761,6 +784,7 @@ mod tests {
                 "gitlab_accounts": [],
                 "aws_accounts": [{ "id": "a1", "label": "prod", "is_default": false }],
                 "azure_accounts": [],
+                "cloudflare_accounts": [{ "id": "cf1", "label": "edge", "is_default": false }],
                 "google_accounts": [],
                 "claude_accounts": [
                     { "id": "c1", "label": "Personal", "is_default": true, "usage_pct": 42.5 },

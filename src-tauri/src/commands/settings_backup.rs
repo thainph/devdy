@@ -3,7 +3,7 @@
 //!
 //! The file is JSON (`*.devdy-backup`). It holds the portable app settings, the Skills / Rules
 //! library (file contents included) with their groups, MCP servers, VPS servers, account metadata
-//! (GitHub, GitLab, AWS, Azure, Google, Claude), notes / todos and Slack threads (messages and
+//! (GitHub, GitLab, AWS, Azure, Cloudflare, Google, Claude), notes / todos and Slack threads (messages and
 //! translations; attachments are re-downloaded) and projects with their repos, enabled
 //! Skills / Rules / groups / MCP / VPS servers, account links. Sessions and
 //! usage history stay on the machine.
@@ -95,6 +95,8 @@ pub(crate) struct Bundle {
     #[serde(default)]
     pub(crate) azure_accounts: Vec<AzureEntry>,
     #[serde(default)]
+    pub(crate) cloudflare_accounts: Vec<CloudflareEntry>,
+    #[serde(default)]
     pub(crate) google_accounts: Vec<GoogleEntry>,
     #[serde(default)]
     pub(crate) claude_accounts: Vec<ClaudeEntry>,
@@ -156,15 +158,19 @@ pub(crate) struct ProjectEntry {
     pub(crate) github_accounts: Vec<String>,
     #[serde(default)]
     pub(crate) gitlab_accounts: Vec<String>,
-    /// Every AWS / Azure account enabled for the project (labels).
+    /// Every AWS / Azure / Cloudflare account enabled for the project (labels).
     #[serde(default)]
     pub(crate) aws_accounts: Vec<String>,
     #[serde(default)]
     pub(crate) azure_accounts: Vec<String>,
     #[serde(default)]
+    pub(crate) cloudflare_accounts: Vec<String>,
+    #[serde(default)]
     pub(crate) aws_account: Option<String>,
     #[serde(default)]
     pub(crate) azure_account: Option<String>,
+    #[serde(default)]
+    pub(crate) cloudflare_account: Option<String>,
     #[serde(default)]
     pub(crate) claude_account: Option<String>,
     #[serde(default)]
@@ -350,6 +356,21 @@ pub(crate) struct AzureEntry {
     pub(crate) subscription_id: Option<String>,
     #[serde(default)]
     pub(crate) subscription_name: Option<String>,
+    #[serde(default)]
+    pub(crate) tags: Option<String>,
+}
+
+/// Cloudflare account metadata only: the wrangler OAuth session (refresh token) lives in the
+/// account dir and never leaves the machine; the imported account arrives signed out.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct CloudflareEntry {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    /// The Cloudflare account the runs target (re-checked against the next sign-in).
+    #[serde(default)]
+    pub(crate) cf_account_id: Option<String>,
+    #[serde(default)]
+    pub(crate) cf_account_name: Option<String>,
     #[serde(default)]
     pub(crate) tags: Option<String>,
 }
@@ -694,6 +715,7 @@ impl Bundle {
             ("gitlabAccounts", self.gitlab_accounts.len()),
             ("awsAccounts", self.aws_accounts.len()),
             ("azureAccounts", self.azure_accounts.len()),
+            ("cloudflareAccounts", self.cloudflare_accounts.len()),
             ("googleAccounts", self.google_accounts.len()),
             ("claudeAccounts", self.claude_accounts.len()),
             ("codexAccounts", self.codex_accounts.len()),
@@ -952,13 +974,14 @@ impl Sections {
 
 /// Account metadata (+ GitHub / GitLab / Google tokens, the Google OAuth client and
 /// access-key AWS profiles' keys when `with_secrets`). AWS SSO profiles carry their
-/// `~/.aws/config` definition, no token. Claude and Azure carry metadata only: their
-/// logins live in per-account CLI config and never leave the machine.
+/// `~/.aws/config` definition, no token. Claude, Azure and Cloudflare carry metadata only:
+/// their logins live in per-account CLI config and never leave the machine.
 pub(crate) struct AccountsPart {
     pub github: Vec<GithubEntry>,
     pub gitlab: Vec<GitlabEntry>,
     pub aws: Vec<AwsEntry>,
     pub azure: Vec<AzureEntry>,
+    pub cloudflare: Vec<CloudflareEntry>,
     pub google: Vec<GoogleEntry>,
     pub claude: Vec<ClaudeEntry>,
     pub codex: Vec<CodexEntry>,
@@ -1043,6 +1066,7 @@ pub(crate) async fn collect_sections_in(
         bundle.gitlab_accounts = accounts.gitlab;
         bundle.aws_accounts = accounts.aws;
         bundle.azure_accounts = accounts.azure;
+        bundle.cloudflare_accounts = accounts.cloudflare;
         bundle.google_accounts = accounts.google;
         bundle.claude_accounts = accounts.claude;
         bundle.codex_accounts = accounts.codex;
@@ -1329,6 +1353,24 @@ pub(crate) async fn collect_accounts(
     })
     .collect();
 
+    // Never the account dir (refresh token), nor the signed-in user / scopes / validation
+    // state: those belong to this machine's session.
+    let cloudflare_accounts = sqlx::query(
+        "SELECT id, label, cf_account_id, cf_account_name, tags FROM cloudflare_accounts ORDER BY label",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(err)?
+    .iter()
+    .map(|row| CloudflareEntry {
+        id: row.get("id"),
+        label: row.get("label"),
+        cf_account_id: row.get("cf_account_id"),
+        cf_account_name: row.get("cf_account_name"),
+        tags: row.get("tags"),
+    })
+    .collect();
+
     let mut google_accounts = Vec::new();
     for row in sqlx::query(
         "SELECT id, label, email, scope, is_default FROM google_accounts ORDER BY label",
@@ -1380,6 +1422,7 @@ pub(crate) async fn collect_accounts(
         gitlab: gitlab_accounts,
         aws: aws_accounts,
         azure: azure_accounts,
+        cloudflare: cloudflare_accounts,
         google: google_accounts,
         claude: claude_accounts,
         codex: codex_accounts,
@@ -1457,7 +1500,7 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
         "SELECT p.id, p.name, p.path, p.github_owner, p.github_repo, p.default_engine, p.created_at, \
                 p.position, b.url AS github_project_board_url, b.field_mappings AS github_project_field_mappings, \
                 bgh.label AS github_board_account, gh.label AS github_account, gl.label AS gitlab_account, aws.label AS aws_account, az.label AS azure_account, \
-                cl.label AS claude_account \
+                cf.label AS cloudflare_account, cl.label AS claude_account \
          FROM projects p \
          LEFT JOIN github_boards b ON b.id = p.github_board_id \
          LEFT JOIN github_accounts bgh ON bgh.id = b.account_id \
@@ -1465,6 +1508,7 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
          LEFT JOIN gitlab_accounts gl ON gl.id = p.gitlab_account_id \
          LEFT JOIN aws_accounts aws ON aws.id = p.aws_account_id \
          LEFT JOIN azure_accounts az ON az.id = p.azure_account_id \
+         LEFT JOIN cloudflare_accounts cf ON cf.id = p.cloudflare_account_id \
          LEFT JOIN claude_accounts cl ON cl.id = p.claude_account_id \
          ORDER BY p.position, p.name",
     )
@@ -1566,6 +1610,11 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
              WHERE pa.project_id = ? ORDER BY a.label",
         )
         .await?;
+        let cloudflare_accounts = names(
+            "SELECT a.label FROM project_cloudflare_accounts pa JOIN cloudflare_accounts a ON a.id = pa.account_id \
+             WHERE pa.project_id = ? ORDER BY a.label",
+        )
+        .await?;
         let servers = sqlx::query(
             "SELECT s.label, ps.role FROM project_servers ps JOIN servers s ON s.id = ps.server_id \
              WHERE ps.project_id = ? ORDER BY ps.role, s.label",
@@ -1599,8 +1648,10 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
             gitlab_accounts,
             aws_accounts,
             azure_accounts,
+            cloudflare_accounts,
             aws_account: row.get("aws_account"),
             azure_account: row.get("azure_account"),
+            cloudflare_account: row.get("cloudflare_account"),
             claude_account: row.get("claude_account"),
             repos,
             skills,
@@ -1962,6 +2013,10 @@ async fn apply_bundle(
     for entry in &bundle.azure_accounts {
         let result = import_azure(app_data.as_deref(), db, entry).await;
         report.record("azureAccounts", &entry.label, result);
+    }
+    for entry in &bundle.cloudflare_accounts {
+        let result = import_cloudflare(app_data.as_deref(), db, entry).await;
+        report.record("cloudflareAccounts", &entry.label, result);
     }
     if let Some(vault) = secret.secret_vault.clone() {
         match secrets::with_vault(true, |local| Ok(crate::secret_vault::import(local, vault))) {
@@ -2725,6 +2780,63 @@ pub(crate) async fn import_azure(
     }
 }
 
+/// Import one Cloudflare account (metadata only). A new account gets a fresh account dir (0700,
+/// signed out); either way the broker's cached token for the resulting id is dropped, so a
+/// token cached for an earlier account with the same id is never reused.
+pub(crate) async fn import_cloudflare(
+    app_data: Option<&Path>,
+    db: &Db,
+    entry: &CloudflareEntry,
+) -> Result<Upsert, String> {
+    match id_by(db, "cloudflare_accounts", "label", &entry.label).await? {
+        Some(id) => {
+            // The target (cf_account_id) stays this machine's choice, validated by its own sign-in.
+            let lock = crate::cloudflare_sandbox::account_lock(&id);
+            let _guard = lock.lock().await;
+            crate::cloudflare::token::invalidate(&id);
+            let changed = sqlx::query("UPDATE cloudflare_accounts SET tags = ? WHERE id = ? AND tags IS NOT ?")
+                .bind(&entry.tags)
+                .bind(&id)
+                .bind(&entry.tags)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?
+                .rows_affected()
+                > 0;
+            Ok(if changed {
+                Upsert::Updated
+            } else {
+                Upsert::Unchanged
+            })
+        }
+        None => {
+            let id = free_id(db, "cloudflare_accounts", &entry.id).await;
+            let root = app_data.ok_or_else(|| "app data folder unavailable".to_string())?;
+            let dir = crate::cloudflare_sandbox::account_dir(root, &id)
+                .ok_or_else(|| "invalid account id".to_string())?;
+            let lock = crate::cloudflare_sandbox::account_lock(&id);
+            let _guard = lock.lock().await;
+            crate::cloudflare::token::invalidate(&id);
+            crate::cloudflare_sandbox::create_account_dir(&dir)
+                .map_err(|e| format!("Failed to create Cloudflare account dir: {e}"))?;
+            sqlx::query(
+                "INSERT INTO cloudflare_accounts (id, label, auth_method, cf_account_id, cf_account_name, tags, created_at) \
+                 VALUES (?, ?, 'oauth', ?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(&entry.label)
+            .bind(&entry.cf_account_id)
+            .bind(&entry.cf_account_name)
+            .bind(&entry.tags)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(Upsert::Created)
+        }
+    }
+}
+
 pub(crate) async fn import_google(
     db: &Db,
     entry: &GoogleEntry,
@@ -3346,6 +3458,7 @@ async fn import_project(
             let gitlab = id_by_label(db, "gitlab_accounts", &entry.gitlab_account).await?;
             let aws = id_by_label(db, "aws_accounts", &entry.aws_account).await?;
             let azure = id_by_label(db, "azure_accounts", &entry.azure_account).await?;
+            let cloudflare = id_by_label(db, "cloudflare_accounts", &entry.cloudflare_account).await?;
             let claude = id_by_label(db, "claude_accounts", &entry.claude_account).await?;
             let id = free_id(db, "projects", &entry.id).await;
             let position: i64 =
@@ -3357,8 +3470,8 @@ async fn import_project(
                 "INSERT INTO projects (id, name, path, github_owner, github_repo, default_engine, \
                  created_at, position, \
                  github_account_id, gitlab_account_id, aws_account_id, \
-                 azure_account_id, claude_account_id) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 azure_account_id, cloudflare_account_id, claude_account_id) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(&entry.name)
@@ -3372,6 +3485,7 @@ async fn import_project(
             .bind(&gitlab)
             .bind(&aws)
             .bind(&azure)
+            .bind(&cloudflare)
             .bind(&claude)
             .execute(db)
             .await
@@ -3443,6 +3557,7 @@ pub(crate) async fn update_project_row(
     let gitlab = id_by_label(db, "gitlab_accounts", &entry.gitlab_account).await?;
     let aws = id_by_label(db, "aws_accounts", &entry.aws_account).await?;
     let azure = id_by_label(db, "azure_accounts", &entry.azure_account).await?;
+    let cloudflare = id_by_label(db, "cloudflare_accounts", &entry.cloudflare_account).await?;
     let claude = id_by_label(db, "claude_accounts", &entry.claude_account).await?;
 
     // Account links only move when the imported account exists here.
@@ -3453,6 +3568,7 @@ pub(crate) async fn update_project_row(
          gitlab_account_id = COALESCE(?, gitlab_account_id), \
          aws_account_id = COALESCE(?, aws_account_id), \
          azure_account_id = COALESCE(?, azure_account_id), \
+         cloudflare_account_id = COALESCE(?, cloudflare_account_id), \
          claude_account_id = COALESCE(?, claude_account_id) \
          WHERE id = ? AND (default_engine IS NOT ? \
          OR (? IS NOT NULL AND github_owner IS NOT ?) OR (? IS NOT NULL AND github_repo IS NOT ?) \
@@ -3460,6 +3576,7 @@ pub(crate) async fn update_project_row(
          OR (? IS NOT NULL AND gitlab_account_id IS NOT ?) \
          OR (? IS NOT NULL AND aws_account_id IS NOT ?) \
          OR (? IS NOT NULL AND azure_account_id IS NOT ?) \
+         OR (? IS NOT NULL AND cloudflare_account_id IS NOT ?) \
          OR (? IS NOT NULL AND claude_account_id IS NOT ?))",
     );
     let values = [
@@ -3469,6 +3586,7 @@ pub(crate) async fn update_project_row(
         &gitlab,
         &aws,
         &azure,
+        &cloudflare,
         &claude,
     ];
     let mut q = changed.bind(&entry.default_engine);
@@ -3636,6 +3754,11 @@ pub(crate) async fn apply_project_links(
             "azure_accounts",
             entry.azure_accounts.iter().chain(&entry.azure_account).collect(),
         ),
+        (
+            super::project_git_accounts::CLOUDFLARE,
+            "cloudflare_accounts",
+            entry.cloudflare_accounts.iter().chain(&entry.cloudflare_account).collect(),
+        ),
     ] {
         let mut labels = labels;
         labels.sort();
@@ -3644,7 +3767,8 @@ pub(crate) async fn apply_project_links(
             "github_accounts" => "githubAccount",
             "gitlab_accounts" => "gitlabAccount",
             "aws_accounts" => "awsAccount",
-            _ => "azureAccount",
+            "azure_accounts" => "azureAccount",
+            _ => "cloudflareAccount",
         };
         for label in labels {
             match id_by(db, table, "label", label).await? {
@@ -4090,6 +4214,7 @@ mod tests {
             gitlab_accounts: vec![],
             aws_accounts: vec![],
             azure_accounts: vec![],
+            cloudflare_accounts: vec![],
             google_accounts: vec![],
             claude_accounts: vec![],
             codex_accounts: vec![],
@@ -4236,6 +4361,103 @@ mod tests {
         let (outcome, again, _) = import_project(&target, entry, false).await.unwrap();
         assert_eq!((outcome, again), (Upsert::Unchanged, id));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Cloudflare: metadata only in the backup (never the account dir / session), import creates
+    /// a signed-out 0700 account dir, project links follow by label, and every import drops the
+    /// broker's cached token of the account it lands on (invariant 10).
+    #[tokio::test]
+    async fn cloudflare_accounts_round_trip_without_session_and_invalidate_the_token() {
+        use crate::cloudflare::token::test_support::{write_state, FakeWrangler, Refresh};
+        use crate::cloudflare::token::{access_token, is_cached};
+        let warm = |id: String, dir: std::path::PathBuf| async move {
+            write_state(&dir, "T-SECRET", chrono::Utc::now() + chrono::Duration::hours(1), Some("R-SECRET"));
+            let w = FakeWrangler::new(Refresh::Fail);
+            access_token(&id, &dir, w.as_ref(), chrono::Utc::now).await.unwrap();
+            assert!(is_cached(&id));
+        };
+
+        let source = test_db().await;
+        let src_data = std::env::temp_dir().join(format!("devdy-cf-src-{}", Uuid::new_v4()));
+        let src_id = Uuid::new_v4().to_string();
+        for sql in [
+            format!(
+                "INSERT INTO cloudflare_accounts (id, label, cf_account_id, cf_account_name, user_email, scopes, \
+                 wrangler_version, tags, last_validated_at, created_at) \
+                 VALUES ('{src_id}', 'edge', 'cf-1', 'Acme', 'me-SECRET@example.com', '[\"scope-SECRET\"]', '4.0', 'prod', 'v', 'c')"
+            ),
+            "INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/old/shop', 'c')".into(),
+            format!("INSERT INTO project_cloudflare_accounts (project_id, account_id, created_at) VALUES ('p1', '{src_id}', 'c')"),
+            format!("UPDATE projects SET cloudflare_account_id = '{src_id}' WHERE id = 'p1'"),
+        ] {
+            sqlx::query(&sql).execute(&source).await.unwrap();
+        }
+        // Signed in on the source machine: its session must not reach the file.
+        let src_dir = crate::cloudflare_sandbox::account_dir(&src_data, &src_id).unwrap();
+        crate::cloudflare_sandbox::create_account_dir(&src_dir).unwrap();
+        warm(src_id.clone(), src_dir.clone()).await;
+        let accounts = collect_accounts(&source, false, &mut SecretPayload::default()).await.unwrap();
+        let mut projects = collect_projects(&source).await.unwrap();
+        let text = serde_json::to_string(&accounts.cloudflare).unwrap();
+        assert!(!text.contains("SECRET") && !text.contains("token"), "{text}");
+        assert_eq!(projects[0].cloudflare_account.as_deref(), Some("edge"));
+        assert_eq!(projects[0].cloudflare_accounts, vec!["edge".to_string()]);
+        let bundle_info = Bundle {
+            cloudflare_accounts: serde_json::from_str(&text).unwrap(),
+            ..Default::default()
+        }
+        .info();
+        assert_eq!(bundle_info.counts.get("cloudflareAccounts"), Some(&1));
+
+        // Import elsewhere. A token cached for a former account with the same id is dropped.
+        let target = test_db().await;
+        let app_data = std::env::temp_dir().join(format!("devdy-cf-dst-{}", Uuid::new_v4()));
+        let entry = &accounts.cloudflare[0];
+        let stale_dir = std::env::temp_dir().join(format!("devdy-cf-stale-{}", Uuid::new_v4()));
+        crate::cloudflare_sandbox::create_account_dir(&stale_dir).unwrap();
+        warm(entry.id.clone(), stale_dir.clone()).await;
+        assert_eq!(import_cloudflare(Some(&app_data), &target, entry).await.unwrap(), Upsert::Created);
+        assert!(!is_cached(&entry.id), "invariant 10: import (new account)");
+        let dir = crate::cloudflare_sandbox::account_dir(&app_data, &entry.id).unwrap();
+        assert!(dir.join(".wrangler").is_dir());
+        assert!(!crate::cloudflare_sandbox::is_logged_in(&dir), "arrives signed out");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        let row: (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT cf_account_id, cf_account_name, tags, user_email, scopes FROM cloudflare_accounts WHERE id = ?",
+        )
+        .bind(&entry.id)
+        .fetch_one(&target)
+        .await
+        .unwrap();
+        assert_eq!(row, (Some("cf-1".into()), Some("Acme".into()), Some("prod".into()), None, None));
+
+        // Re-import onto the existing account (signed in here meanwhile): cache dropped again.
+        warm(entry.id.clone(), dir.clone()).await;
+        assert_eq!(import_cloudflare(Some(&app_data), &target, entry).await.unwrap(), Upsert::Unchanged);
+        assert!(!is_cached(&entry.id), "invariant 10: import (existing account)");
+        assert!(crate::cloudflare_sandbox::is_logged_in(&dir), "the local session is kept");
+
+        // The project's enabled / default Cloudflare account follow by label.
+        let home = std::env::temp_dir().join(format!("devdy-cf-home-{}", Uuid::new_v4()));
+        projects[0].path = home.join("shop").to_string_lossy().into_owned();
+        let (_, pid, warnings) = import_project(&target, &projects[0], true).await.unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let links: (Option<String>, i64) = sqlx::query_as(
+            "SELECT cloudflare_account_id, (SELECT COUNT(*) FROM project_cloudflare_accounts WHERE project_id = ?1) \
+             FROM projects WHERE id = ?1",
+        )
+        .bind(&pid)
+        .fetch_one(&target)
+        .await
+        .unwrap();
+        assert_eq!(links, (Some(entry.id.clone()), 1));
+        for d in [&src_data, &app_data, &stale_dir, &home] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     #[test]

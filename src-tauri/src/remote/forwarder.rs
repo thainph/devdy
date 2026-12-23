@@ -1270,7 +1270,10 @@ pub async fn build_project_list(db: &Db, with_links: bool) -> Vec<ProjectInfo> {
                 (SELECT COUNT(*) FROM project_aws_accounts WHERE project_id = p.id) AS aws_count,
                 p.azure_account_id AS az_id,
                 (SELECT label FROM azure_accounts WHERE id = p.azure_account_id) AS az_label,
-                (SELECT COUNT(*) FROM project_azure_accounts WHERE project_id = p.id) AS az_count
+                (SELECT COUNT(*) FROM project_azure_accounts WHERE project_id = p.id) AS az_count,
+                p.cloudflare_account_id AS cf_id,
+                (SELECT label FROM cloudflare_accounts WHERE id = p.cloudflare_account_id) AS cf_label,
+                (SELECT COUNT(*) FROM project_cloudflare_accounts WHERE project_id = p.id) AS cf_count
          FROM projects p LEFT JOIN runs r ON r.project_id = p.id
          GROUP BY p.id {}",
         crate::commands::projects::PROJECT_ORDER_BY
@@ -1306,6 +1309,7 @@ pub async fn build_project_list(db: &Db, with_links: bool) -> Vec<ProjectInfo> {
                     gitlab: git("gl_id", "gl_label", "gl_count"),
                     aws: cloud("aws_id", "aws_label", "aws_count"),
                     azure: cloud("az_id", "az_label", "az_count"),
+                    cloudflare: cloud("cf_id", "cf_label", "cf_count"),
                     servers: servers.remove(&id).unwrap_or_default(),
                 }
             });
@@ -2525,6 +2529,10 @@ mod tests {
             "UPDATE projects SET aws_account_id = 'a1' WHERE id = 'p1'",
             "INSERT INTO azure_accounts (id, label, tenant, tenant_id, subscription_id, subscription_name, user_name, created_at) \
              VALUES ('z1', 'az', 'tenant-SECRET', 'tid-SECRET', 'sub-SECRET', 'subname-SECRET', 'user-SECRET', 'c')",
+            "INSERT INTO cloudflare_accounts (id, label, cf_account_id, cf_account_name, user_email, scopes, created_at) \
+             VALUES ('cf1', 'edge', 'cfid-SECRET', 'Acme', 'mail-SECRET', 'scopes-SECRET', 'c')",
+            "INSERT INTO project_cloudflare_accounts (project_id, account_id, created_at) VALUES ('p1', 'cf1', 'c')",
+            "UPDATE projects SET cloudflare_account_id = 'cf1' WHERE id = 'p1'",
             "INSERT INTO servers (id, label, host, port, username, auth_method, private_key_path, status, created_at) \
              VALUES ('v1', 'prod', 'host-SECRET', 2222, 'user-SECRET', 'key', '/key-SECRET', 'online', 'c'), \
                     ('v2', 'box', 'host2-SECRET', 22, 'user2-SECRET', 'key', '/key2-SECRET', NULL, 'c')",
@@ -2548,6 +2556,7 @@ mod tests {
                 "gitlab": { "label": "lab", "count": 0 },
                 "aws": { "label": "aws-dev", "count": 1 },
                 // Azure: no default for p1, so no chip.
+                "cloudflare": { "label": "edge", "count": 1 },
                 "servers": [
                     { "id": "v2", "label": "box", "role": "production" },
                     { "id": "v1", "label": "prod", "role": "staging", "status": "online" },
@@ -2559,7 +2568,7 @@ mod tests {
         let text = v.to_string();
         assert!(!text.contains("SECRET"), "account / server config leaked: {text}");
         // Account ids are internal to the Host: never on this auto-pushed list.
-        for id in ["\"g1\"", "\"g2\"", "\"l1\"", "\"a1\"", "\"z1\""] {
+        for id in ["\"g1\"", "\"g2\"", "\"l1\"", "\"a1\"", "\"z1\"", "\"cf1\""] {
             assert!(!text.contains(id), "account id {id} leaked: {text}");
         }
         assert!(!text.contains("2222"), "server port leaked: {text}");

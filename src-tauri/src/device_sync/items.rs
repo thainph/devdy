@@ -97,6 +97,7 @@ pub(crate) const KINDS: &[KindInfo] = &[
     KindInfo { kind: "gitlabAccounts", category: Category::Accounts, deletes: true },
     KindInfo { kind: "awsAccounts", category: Category::Accounts, deletes: true },
     KindInfo { kind: "azureAccounts", category: Category::Accounts, deletes: true },
+    KindInfo { kind: "cloudflareAccounts", category: Category::Accounts, deletes: true },
     KindInfo { kind: "googleClient", category: Category::Accounts, deletes: false },
     KindInfo { kind: "googleAccounts", category: Category::Accounts, deletes: true },
     KindInfo { kind: "claudeAccounts", category: Category::Accounts, deletes: true },
@@ -119,7 +120,7 @@ pub(crate) fn kind_order(kind: &str) -> usize {
 
 /// Deletion order: dependents (todos, notes, groups) before what they point at.
 pub(crate) fn delete_order(kind: &str) -> usize {
-    const ORDER: [&str; 14] = [
+    const ORDER: [&str; 15] = [
         "todos",
         "notes",
         "secretNotes",
@@ -133,6 +134,7 @@ pub(crate) fn delete_order(kind: &str) -> usize {
         "gitlabAccounts",
         "awsAccounts",
         "azureAccounts",
+        "cloudflareAccounts",
         "googleAccounts",
     ];
     ORDER.iter().position(|k| *k == kind).unwrap_or(ORDER.len())
@@ -358,6 +360,13 @@ pub(crate) fn extract_items(
             // The writer only updates these on an existing account.
             let proj = pick(&entry, &["tenant", "tags"]);
             out.push(Item::new("azureAccounts", e.label.clone(), e.label.clone(), None, entry, proj, None, hmac));
+        }
+        for e in &bundle.cloudflare_accounts {
+            let entry = to_value(e);
+            // Metadata only: the wrangler session (refresh token) stays in this machine's
+            // account dir. The writer only updates these on an existing account.
+            let proj = pick(&entry, &["tags"]);
+            out.push(Item::new("cloudflareAccounts", e.label.clone(), e.label.clone(), None, entry, proj, None, hmac));
         }
         if let Some(client) = &secrets.google_client {
             let label = "Google OAuth client".to_string();
