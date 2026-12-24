@@ -3,7 +3,7 @@
  * what is remembered of it after: a pure decision, so it can be tested.
  */
 
-export const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['done', 'failed', 'cancelled'])
+export const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['done', 'failed', 'cancelled', 'interrupted'])
 
 /** A run's light state, as the prune decision sees it. */
 export interface PruneCandidate {

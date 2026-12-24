@@ -155,6 +155,7 @@ const CommandPalette = defineAsyncComponent(() => import('@/components/CommandPa
 const ImageCompareHost = defineAsyncComponent(() => import('@/components/ImageCompareHost.vue'))
 const PaneRouterView = defineAsyncComponent(() => import('@/components/PaneRouterView.vue'))
 const OrphanProcessesPrompt = defineAsyncComponent(() => import('@/components/processes/OrphanProcessesPrompt.vue'))
+const InterruptedRunsDialog = defineAsyncComponent(() => import('@/components/recovery/InterruptedRunsDialog.vue'))
 const QuitProcessesDialog = defineAsyncComponent(() => import('@/components/processes/QuitProcessesDialog.vue'))
 
 const route = useRoute()
@@ -1478,6 +1479,9 @@ onMounted(async () => {
 
     <!-- Startup prompt for processes left running by the previous app session -->
     <OrphanProcessesPrompt />
+
+    <!-- Startup prompt: sessions interrupted by a crash / power loss (resume or dismiss) -->
+    <InterruptedRunsDialog />
 
     <!-- Answers the backend's quit prompt when background processes are running -->
     <QuitProcessesDialog />

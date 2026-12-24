@@ -99,7 +99,7 @@ export function targetFromWorker(
 }
 
 /** A run status as the desktop's run record types it. */
-export type MenuRunStatus = 'done' | 'running' | 'failed' | 'cancelled' | 'fetched'
+export type MenuRunStatus = 'done' | 'running' | 'failed' | 'cancelled' | 'interrupted' | 'fetched'
 
 function viewStatus(t: WebRunTarget): MenuRunStatus {
   // RunActionItems keys Stop / Delete / Refetch / read items off `running`:
@@ -109,6 +109,7 @@ function viewStatus(t: WebRunTarget): MenuRunStatus {
     case 'done':
     case 'fetched':
     case 'cancelled':
+    case 'interrupted':
       return t.status
     case 'failed':
     case 'error':

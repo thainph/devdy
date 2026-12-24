@@ -102,7 +102,7 @@ const notified = new Set<string>()
 // (the Dashboard already marks it unread), for cancelled
 // runs (the user stopped it), and for conductor workers (only the main run).
 async function notifyRunFinished(runId: string, projectId: string, status: string) {
-  if (!permissionGranted || status === 'cancelled') return
+  if (!permissionGranted || status === 'cancelled' || status === 'interrupted') return
   try {
     // Any app window counts (e.g. a popped-out session window).
     const wins = await getAllWebviewWindows()

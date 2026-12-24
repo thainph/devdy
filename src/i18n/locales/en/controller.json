@@ -189,7 +189,8 @@
       "running": "running",
       "idle": "done",
       "failed": "failed",
-      "cancelled": "stopped"
+      "cancelled": "stopped",
+      "interrupted": "interrupted"
     },
     "open": "Open",
     "stop": "Stop worker",
@@ -293,6 +294,7 @@
       "awaiting": "Awaiting approval",
       "failed": "Failed",
       "cancelled": "Stopped",
+      "interrupted": "Interrupted",
       "idle": "Done"
     },
     "unread": "Unread",

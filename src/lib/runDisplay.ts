@@ -2,7 +2,7 @@
  * Display helpers shared by the session lists — RunView's History rows and the
  * worker panel — so a run reads the same wherever it is listed.
  */
-import { Circle, CircleCheck, CircleDot, CircleSlash, CircleX, Loader2 } from 'lucide-vue-next'
+import { Circle, CircleCheck, CircleDot, CircleSlash, CircleX, Loader2, PowerOff } from 'lucide-vue-next'
 
 /** Drop a leading "claude-" from a model id for compact rows (the account badge
  *  already implies Claude); callers keep the full id in a tooltip. */
@@ -52,6 +52,7 @@ export function runStatusIcon(status: string) {
     case 'done': return CircleCheck
     case 'failed': return CircleX
     case 'cancelled': return CircleSlash
+    case 'interrupted': return PowerOff
     case 'fetched': return CircleDot
     default: return Circle
   }
@@ -64,6 +65,7 @@ export function runStatusColorClass(status: string): string {
     case 'done': return 'text-success'
     case 'failed': return 'text-destructive'
     case 'cancelled': return 'text-warning'
+    case 'interrupted': return 'text-warning'
     case 'fetched': return 'text-primary'
     default: return 'text-muted-foreground'
   }
@@ -76,6 +78,7 @@ export function runStatusDotClass(status: string): string {
     case 'done': return 'bg-success'
     case 'failed': return 'bg-destructive'
     case 'cancelled': return 'bg-warning'
+    case 'interrupted': return 'bg-warning'
     case 'fetched': return 'bg-primary'
     default: return 'bg-muted-foreground'
   }

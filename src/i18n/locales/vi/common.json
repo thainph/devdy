@@ -24,6 +24,7 @@
     "done": "Xong",
     "failed": "Lỗi",
     "cancelled": "Đã hủy",
+    "interrupted": "Bị gián đoạn",
     "fetched": "Đã tải",
     "draft": "Nháp",
     "stopped": "Đã dừng",

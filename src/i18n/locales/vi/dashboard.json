@@ -77,7 +77,8 @@
       "status": {
         "done": "xong",
         "failed": "lỗi",
-        "cancelled": "đã huỷ"
+        "cancelled": "đã huỷ",
+        "interrupted": "bị gián đoạn"
       },
       "busiest": "bận nhất {from}–{to}",
       "now": "bây giờ",
@@ -146,7 +147,8 @@
       "running": "đang chạy",
       "done": "xong",
       "failed": "lỗi",
-      "cancelled": "đã dừng"
+      "cancelled": "đã dừng",
+      "interrupted": "bị gián đoạn"
     },
     "workers": "{n} worker | {n} worker",
     "ago": {

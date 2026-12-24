@@ -77,7 +77,8 @@
       "status": {
         "done": "done",
         "failed": "failed",
-        "cancelled": "cancelled"
+        "cancelled": "cancelled",
+        "interrupted": "interrupted"
       },
       "busiest": "busiest {from}–{to}",
       "now": "now",
@@ -146,7 +147,8 @@
       "running": "running",
       "done": "done",
       "failed": "failed",
-      "cancelled": "stopped"
+      "cancelled": "stopped",
+      "interrupted": "interrupted"
     },
     "workers": "{n} worker | {n} workers",
     "ago": {

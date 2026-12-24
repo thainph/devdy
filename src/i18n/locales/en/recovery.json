@@ -1,0 +1,21 @@
+{
+  "title": "Sessions interrupted | {n} session was interrupted | {n} sessions were interrupted",
+  "message": "Devdy stopped unexpectedly (crash, power loss or force quit) while these sessions were working. Resuming one tells it to check the current state first (git status, files it was editing, half-finished commands) and then continue.",
+  "workers": "{n} worker | {n} workers",
+  "notResumable": "no saved session",
+  "git": "{changed} changed · {untracked} untracked",
+  "gitClean": "no uncommitted changes",
+  "conductorHint": "A ticked conductor resumes its workers too.",
+  "resumeSelected": "Resume selected",
+  "resumeAll": "Resume all",
+  "dismiss": "Dismiss",
+  "dismissHint": "Mark the selected sessions as stopped; they stay in History and can still be resumed by sending a message.",
+  "later": "Decide later",
+  "resume": "Resume after interruption",
+  "toast": {
+    "resumed": "{n} session resumed | {n} sessions resumed",
+    "partial": "{n} could not be resumed",
+    "notResumable": "This session has no saved CLI session to resume.",
+    "dismissed": "{n} session dismissed | {n} sessions dismissed"
+  }
+}

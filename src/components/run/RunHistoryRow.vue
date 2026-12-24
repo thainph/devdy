@@ -48,6 +48,7 @@ const RUN_DOT: Record<RunDot, string> = {
   done: 'bg-muted-foreground/45',
   failed: 'bg-destructive',
   cancelled: 'bg-warning',
+  interrupted: 'bg-warning ring-2 ring-warning/30',
   draft: 'border-[1.5px] border-muted-foreground/60',
 }
 </script>

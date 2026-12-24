@@ -10,7 +10,7 @@ export type AgentState = AgentSteadyState | AgentTransient
 /** The minimal per-run shape the derivation needs (no stream content). */
 export interface AgentRunSnapshot {
   id: string
-  /** Live run status: `running` | `done` | `failed` | `cancelled` | … */
+  /** Live run status: `running` | `done` | `failed` | `cancelled` | `interrupted` | … */
   status: string
   /** A prompt (tool permission / AskUserQuestion / plan approval) is pending. */
   waiting: boolean

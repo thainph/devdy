@@ -40,7 +40,7 @@ export interface SessionLink {
   title: string | null
   runType: string
   refNumber: number | null
-  status: 'fetched' | 'running' | 'done' | 'failed' | 'cancelled'
+  status: 'fetched' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted'
   engine: string
   lastActivityAt: string | null
 }

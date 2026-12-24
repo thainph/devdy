@@ -219,7 +219,7 @@ function open(r: HistoryRun, where: 'window' | 'main' = 'window') {
 function name(r: HistoryRun): string {
   return historyTitle(r) ?? t('dashboard.untitled')
 }
-const STATUSES = ['running', 'done', 'failed', 'cancelled']
+const STATUSES = ['running', 'done', 'failed', 'cancelled', 'interrupted']
 function statusLabel(r: HistoryRun): string {
   return t(`dashboard.history.status.${STATUSES.includes(r.status) ? r.status : 'done'}`)
 }
@@ -228,6 +228,7 @@ const STATUS_DOT: Record<string, string> = {
   done: 'bg-muted-foreground/45',
   failed: 'bg-destructive',
   cancelled: 'bg-warning',
+  interrupted: 'bg-warning ring-2 ring-warning/30',
 }
 function account(r: HistoryRun): string {
   return r.engine === 'codex' ? t('dashboard.engine.codex') : r.accountName ?? t('dashboard.engine.claude')

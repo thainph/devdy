@@ -14,7 +14,7 @@ export interface FilterableRun {
 }
 
 const RUNNING_STATUSES = new Set(['running', 'streaming'])
-const FAILED_STATUSES = new Set(['failed', 'error', 'cancelled'])
+const FAILED_STATUSES = new Set(['failed', 'error', 'cancelled', 'interrupted'])
 
 /** The Host's `live` (run registry) when it reports it — a leftover `running`
  * row is not running — else the status. */

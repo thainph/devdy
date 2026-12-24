@@ -7,7 +7,7 @@ import type { SessionLink, SessionLinkSource } from '../sessionLinks.ts'
 import type { LinkedRunInfo } from '../../controller/protocol.ts'
 
 const SOURCES: readonly SessionLinkSource[] = ['manual', 'picker', 'created_from_thread', 'created_from_item', 'captured']
-const STATUSES: readonly SessionLink['status'][] = ['fetched', 'running', 'done', 'failed', 'cancelled']
+const STATUSES: readonly SessionLink['status'][] = ['fetched', 'running', 'done', 'failed', 'cancelled', 'interrupted']
 
 /** Where a target's linked sessions are kept: `<kind>:<id>`. */
 export function linkKey(kind: LinkKind, id: string): string {

@@ -1159,7 +1159,7 @@ export interface ConductorWorkerInfo {
   role_label: string | null
   /** The run title without its `[role]` prefix. */
   title: string | null
-  /** `running` | `idle` | `failed` | `cancelled`. */
+  /** `running` | `idle` | `failed` | `cancelled` | `interrupted`. */
   status: string
   /** The raw run status (`done`, `error`, `fetched` …). */
   run_status: string
@@ -1523,7 +1523,7 @@ export interface LinkedRunInfo {
   /** `session` | `analyze_issue` | `review_pr` | `pr_fix`. */
   run_type: string
   ref_number: number | null
-  /** `fetched` | `running` | `done` | `failed` | `cancelled`. */
+  /** `fetched` | `running` | `done` | `failed` | `cancelled` | `interrupted`. */
   status: string
   engine: string
   last_activity_at: string | null
