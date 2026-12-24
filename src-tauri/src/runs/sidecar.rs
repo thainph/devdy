@@ -806,11 +806,12 @@ impl LogFlusher {
     fn write(&mut self, new: &str) {
         self.pending.extend_from_slice(new.as_bytes());
         if self.fresh {
+            // `replace` fsyncs the file and the rename itself.
             if self.replace(&self.pending).is_ok() {
                 self.fresh = false;
                 self.written = self.pending.len() as u64;
                 self.pending.clear();
-                self.unsynced = true;
+                self.last_sync = std::time::Instant::now();
             }
             return;
         }
@@ -854,10 +855,22 @@ impl LogFlusher {
     fn replace(&self, bytes: &[u8]) -> std::io::Result<()> {
         let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let tmp = self.path.with_file_name(format!(".{name}.flush-tmp"));
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, &self.path).inspect_err(|_| {
+        // Durable from the first write: the temp's data, then the rename.
+        let written = (|| -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&tmp)?;
+            std::io::Write::write_all(&mut f, bytes)?;
+            f.sync_data()?;
+            drop(f);
+            std::fs::rename(&tmp, &self.path)
+        })();
+        if let Err(e) = written {
             let _ = std::fs::remove_file(&tmp);
-        })
+            return Err(e);
+        }
+        if let Some(dir) = self.path.parent() {
+            crate::durable::sync_dir(dir);
+        }
+        Ok(())
     }
 }
 
@@ -3724,10 +3737,10 @@ mod log_flusher_tests {
         let p = tmp("sync.log");
         let mut f = LogFlusher::new(p.clone(), false);
         f.flush("a\n");
-        assert!(f.unsynced, "just written, not due yet");
-        assert!(!f.needs_sync());
+        assert!(!f.unsynced, "the first write (temp + rename) is fsynced");
         f.flush("b\n");
-        assert!(f.unsynced);
+        assert!(f.unsynced, "appended, not due yet");
+        assert!(!f.needs_sync());
         // Due by time: the next flush syncs even with nothing new.
         f.last_sync -= LOG_SYNC_EVERY;
         assert!(f.needs_sync());

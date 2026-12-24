@@ -226,18 +226,8 @@ fn write_within(project_path: &str, file_path: &str, content: &str, override_enc
         None => detected.encoding,
     };
     let bytes = encoding::encode(content, enc, detected.bom_len > 0)?;
-    // Replace atomically so a crash mid-save can't truncate the user's file —
-    // except a hard-linked one, written in place so every name sees the edit.
-    #[cfg(unix)]
-    let linked = std::os::unix::fs::MetadataExt::nlink(&std::fs::metadata(&canonical).map_err(|e| format!("write {file_path}: {e}"))?) > 1;
-    #[cfg(not(unix))]
-    let linked = false;
-    if linked {
-        std::fs::write(&canonical, bytes)
-    } else {
-        crate::durable::write_atomic(&canonical, bytes)
-    }
-    .map_err(|e| format!("write {file_path}: {e}"))?;
+    // Atomic replace; hard-linked files are written in place (see write_atomic).
+    crate::durable::write_atomic(&canonical, bytes).map_err(|e| format!("write {file_path}: {e}"))?;
     Ok(())
 }
 
