@@ -12,11 +12,20 @@ pub async fn init_db(db_path: &Path) -> Result<Db> {
     let db_url = format!("sqlite://{}?mode=rwc", db_path.to_string_lossy());
     // WAL: readers no longer wait on writers, which matters because every run's
     // sidecar-mcp holds its own connection to this file. The mode persists in
-    // the file, so those connections get it too. NORMAL is durable under WAL
-    // short of power loss, and saves an fsync per commit.
+    // the file, so those connections get it too. `synchronous` does NOT persist:
+    // sidecar-mcp sets the same pragmas on its own connection (store.mjs).
+    //
+    // FULL: one fsync of the WAL per commit, so a commit that returned survives
+    // a crash / power loss (NORMAL could lose the last ones). Measured on macOS
+    // (WAL, small row): NORMAL ~0.014 ms, FULL ~0.045 ms per commit. macOS
+    // `fsync` does not flush the drive's write cache; `fullfsync` (F_FULLFSYNC
+    // per commit) would, at ~5 ms per commit, so it is left off — but
+    // checkpoints use it (`checkpoint_fullfsync`, rare and cheap), so the
+    // database file itself is never written ahead of a WAL the drive dropped.
     let options = SqliteConnectOptions::from_str(&db_url)?
         .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
+        .synchronous(SqliteSynchronous::Full)
+        .pragma("checkpoint_fullfsync", "ON")
         .busy_timeout(std::time::Duration::from_secs(5));
     let pool = SqlitePool::connect_with(options).await?;
     drop_sync_triggers(&pool).await?;
@@ -34,6 +43,20 @@ pub async fn repair_usage_ledger(pool: &Db) {
     }
     if let Err(e) = crate::runs::usage_cost::reprice_estimates(pool).await {
         eprintln!("[db] run_usage estimate re-pricing failed: {e}");
+    }
+}
+
+/// On a clean quit: fold the WAL back into the database file and truncate it,
+/// so `data.db` alone is complete (a copy / backup of just that file is whole)
+/// and the next start has no WAL to replay. Bounded wait — quitting is never
+/// held up by a busy writer; SQLite also checkpoints when the last connection
+/// closes, and an unfinished checkpoint loses nothing (the WAL stays valid).
+pub async fn checkpoint_on_quit(pool: &Db) {
+    let run = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(pool);
+    match tokio::time::timeout(std::time::Duration::from_secs(2), run).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => eprintln!("[db] WAL checkpoint on quit failed: {e}"),
+        Err(_) => eprintln!("[db] WAL checkpoint on quit timed out"),
     }
 }
 
@@ -181,6 +204,14 @@ mod tests {
         assert_eq!(count(&pool, "SELECT COUNT(*) FROM settings WHERE key = 'theme'").await, 1);
         let mode: String = sqlx::query_scalar("PRAGMA journal_mode").fetch_one(&pool).await.unwrap();
         assert_eq!(mode, "wal");
+        // FULL (2): every commit is fsynced; checkpoints use F_FULLFSYNC.
+        let sync: i64 = sqlx::query_scalar("PRAGMA synchronous").fetch_one(&pool).await.unwrap();
+        assert_eq!(sync, 2);
+        let ckpt_full: i64 = sqlx::query_scalar("PRAGMA checkpoint_fullfsync").fetch_one(&pool).await.unwrap();
+        assert_eq!(ckpt_full, 1);
+        // A quit checkpoint folds the WAL into data.db and truncates it.
+        checkpoint_on_quit(&pool).await;
+        assert_eq!(std::fs::metadata(dir.join("data.db-wal")).map(|m| m.len()).unwrap_or(0), 0);
         pool.close().await;
 
         // Idempotent: a second startup finds nothing left to drop.

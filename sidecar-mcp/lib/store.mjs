@@ -22,6 +22,7 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve, relative, sep } from 'node:path';
 import { normalizeSource } from './todo-source.mjs';
+import { writeFileAtomic } from './atomic-write.mjs';
 import { normDue, normDueTime, normInstant, normStatus, parseEstimate, parsePriority } from './todo-fields.mjs';
 
 let handle = null;
@@ -36,6 +37,13 @@ function db() {
   // (e.g. two workers appending to the shared master note) would fail with
   // SQLITE_BUSY instead of serializing; wait for the lock instead.
   handle.exec('PRAGMA busy_timeout = 5000');
+  // Same durability as the app's own pool (src-tauri/src/db.rs): `synchronous`
+  // is per connection, and the default for a WAL database is weaker than FULL
+  // in builds compiled with SQLITE_DEFAULT_WAL_SYNCHRONOUS. A commit this
+  // process returns must survive a power loss; checkpoints (any connection may
+  // run one) use F_FULLFSYNC on macOS.
+  handle.exec('PRAGMA synchronous = FULL');
+  handle.exec('PRAGMA checkpoint_fullfsync = ON');
   return handle;
 }
 
@@ -946,7 +954,7 @@ function removeAgentsBlock(projectPath, kind, name) {
   const after = content.slice(s + eRel + end.length).trimStart();
   const merged = before && after ? `${before}\n\n${after}` : before || after;
   if (!merged) rmSync(file, { force: true });
-  else writeFileSync(file, merged.endsWith('\n') ? merged : `${merged}\n`);
+  else writeFileAtomic(file, merged.endsWith('\n') ? merged : `${merged}\n`);
 }
 
 /**
@@ -1052,7 +1060,7 @@ export function updateSkill({ id, name, description, target, content } = {}) {
     renameSync(row.source_path, sourcePath);
     unlinkSkillFromProjects(id, row.name, row.source_path);
   }
-  if (content != null) writeFileSync(join(sourcePath, 'SKILL.md'), String(content));
+  if (content != null) writeFileAtomic(join(sourcePath, 'SKILL.md'), String(content));
   const now = nowIso();
   db()
     .prepare(
@@ -1163,7 +1171,7 @@ export function writeSkillFile({ id, path: relPath, content = '' } = {}) {
   }
   const created = !existsSync(target);
   mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, String(content));
+  writeFileAtomic(target, String(content));
   db().prepare('UPDATE skills SET updated_at = ? WHERE id = ?').run(nowIso(), id);
   return { skill: row.name, path: relPath, created, applied: appliedProjects('skill', id) };
 }
@@ -1247,7 +1255,7 @@ export function updateRule({ id, name, description, target, content } = {}) {
     renameSync(row.source_path, sourcePath);
     unlinkRuleFromProjects(id, row.name, row.source_path);
   }
-  if (content != null) writeFileSync(sourcePath, String(content));
+  if (content != null) writeFileAtomic(sourcePath, String(content));
   const now = nowIso();
   db()
     .prepare(

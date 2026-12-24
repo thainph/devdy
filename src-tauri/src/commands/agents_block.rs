@@ -37,7 +37,7 @@ pub fn upsert(agents_path: &Path, kind: &str, name: &str, body: &str) -> Result<
     if let Some(parent) = agents_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    fs::write(agents_path, ensure_trailing_newline(&new_content)).map_err(|e| e.to_string())
+    crate::durable::write_atomic(agents_path, ensure_trailing_newline(&new_content)).map_err(|e| e.to_string())
 }
 
 /// Extract the current body of the managed block for `kind`/`name`, if present.
@@ -72,7 +72,7 @@ pub fn remove(agents_path: &Path, kind: &str, name: &str) {
     if merged.is_empty() {
         let _ = fs::remove_file(agents_path);
     } else {
-        let _ = fs::write(agents_path, ensure_trailing_newline(&merged));
+        let _ = crate::durable::write_atomic(agents_path, ensure_trailing_newline(&merged));
     }
 }
 

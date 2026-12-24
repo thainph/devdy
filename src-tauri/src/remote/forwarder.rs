@@ -1498,7 +1498,8 @@ pub async fn replay_history(
     // on the blocking pool. Sealing / sending stays here, unchanged.
     let path = log_path.to_path_buf();
     let (total, batches) = tokio::task::spawn_blocking(move || {
-        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        // Lossy: a power cut can leave the log ending mid-character.
+        let content = crate::durable::read_lossy(&path).unwrap_or_default();
         // BR-006: cap the replay; keep the most recent lines.
         let lines = select_replay_lines(&content);
         (lines.len(), batch_replay_lines(lines))

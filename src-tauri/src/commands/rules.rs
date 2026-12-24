@@ -172,7 +172,7 @@ fn write_codex_skill_source(source_path: &str, name: &str, description: &str, bo
     // A JSON string is a valid YAML double-quoted scalar, so quoting/escaping is handled.
     let desc = serde_json::to_string(description.trim()).map_err(|e| e.to_string())?;
     let skill_md = format!("---\nname: {}\ndescription: {}\n---\n\n{}", name, desc, body);
-    fs::write(dir.join("SKILL.md"), skill_md).map_err(|e| e.to_string())?;
+    crate::durable::write_atomic(&dir.join("SKILL.md"), skill_md).map_err(|e| e.to_string())?;
     Ok(dir)
 }
 
@@ -265,7 +265,7 @@ pub(crate) async fn create_rule_inner(dir: &Path, db: &Db, payload: CreateRulePa
     let id = Uuid::new_v4().to_string();
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let source_path = dir.join(format!("{}.md", payload.name));
-    fs::write(&source_path, &payload.content).map_err(|e| e.to_string())?;
+    crate::durable::write_atomic(Path::new(&source_path), &payload.content).map_err(|e| e.to_string())?;
 
     let source_path = source_path.to_string_lossy().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -371,7 +371,7 @@ pub(crate) async fn update_rule_inner(dir: &Path, db: &Db, payload: UpdateRulePa
         old_path
     };
 
-    fs::write(&new_source_path, &payload.content).map_err(|e| e.to_string())?;
+    crate::durable::write_atomic(Path::new(&new_source_path), &payload.content).map_err(|e| e.to_string())?;
     let now = chrono::Utc::now().to_rfc3339();
 
     sqlx::query("UPDATE rules SET name = ?, description = ?, target = ?, source_path = ?, updated_at = ? WHERE id = ?")
@@ -524,7 +524,7 @@ pub(crate) async fn import_rule_inner(dir: &Path, db: &Db, content: &str, file_s
 
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let source_path = dir.join(format!("{}.md", name));
-    fs::write(&source_path, content).map_err(|e| e.to_string())?;
+    crate::durable::write_atomic(Path::new(&source_path), content).map_err(|e| e.to_string())?;
     let source_path = source_path.to_string_lossy().to_string();
     let now = chrono::Utc::now().to_rfc3339();
 
@@ -1370,7 +1370,7 @@ pub(crate) async fn import_backup_rule(
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        fs::write(&path, content).map_err(|e| e.to_string())?;
+        crate::durable::write_atomic(&path, content).map_err(|e| e.to_string())?;
     }
 
     let now = chrono::Utc::now().to_rfc3339();

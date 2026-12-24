@@ -733,7 +733,18 @@ struct LogFlusher {
     fresh: bool,
     /// An append may have left a partial write behind.
     torn: bool,
+    /// Bytes are on disk (page cache) but not fsynced yet.
+    unsynced: bool,
+    /// The next flush must fsync (a turn ended / the run ends).
+    sync_due: bool,
+    /// When the log was last fsynced (or the flusher created).
+    last_sync: std::time::Instant,
 }
+
+/// How often a streaming log is fsynced at most: a power cut loses at most
+/// this much of a live run's output, while the drain (which awaits each flush
+/// on the blocking pool) pays an fsync — F_FULLFSYNC on macOS — only this often.
+const LOG_SYNC_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl LogFlusher {
     fn new(path: PathBuf, merge_existing: bool) -> Self {
@@ -744,7 +755,39 @@ impl LogFlusher {
         if base > 0 && !ends_with_newline(&path) && Self::append_newline(&path).is_ok() {
             base += 1;
         }
-        LogFlusher { path, base, written: 0, pending: Vec::new(), fresh: !merge_existing, torn: false }
+        LogFlusher {
+            path,
+            base,
+            written: 0,
+            pending: Vec::new(),
+            fresh: !merge_existing,
+            torn: false,
+            unsynced: false,
+            sync_due: false,
+            last_sync: std::time::Instant::now(),
+        }
+    }
+
+    /// Make the next flush fsync what is on disk (turn end, run end).
+    fn request_sync(&mut self) {
+        self.sync_due = true;
+    }
+
+    /// Unsynced bytes on disk that are due for an fsync.
+    fn needs_sync(&self) -> bool {
+        self.unsynced && (self.sync_due || self.last_sync.elapsed() >= LOG_SYNC_EVERY)
+    }
+
+    /// fsync the log if due. Best effort: a failure keeps it due for the next flush.
+    fn sync_if_due(&mut self) {
+        if !self.needs_sync() {
+            return;
+        }
+        if std::fs::File::open(&self.path).and_then(|f| f.sync_data()).is_ok() {
+            self.unsynced = false;
+            self.sync_due = false;
+            self.last_sync = std::time::Instant::now();
+        }
     }
 
     fn append_newline(path: &Path) -> std::io::Result<()> {
@@ -756,12 +799,18 @@ impl LogFlusher {
     /// plus anything a failed earlier flush left pending. Blocking I/O — call
     /// through `flush_log_off_thread` from async code.
     fn flush(&mut self, new: &str) {
+        self.write(new);
+        self.sync_if_due();
+    }
+
+    fn write(&mut self, new: &str) {
         self.pending.extend_from_slice(new.as_bytes());
         if self.fresh {
             if self.replace(&self.pending).is_ok() {
                 self.fresh = false;
                 self.written = self.pending.len() as u64;
                 self.pending.clear();
+                self.unsynced = true;
             }
             return;
         }
@@ -787,6 +836,7 @@ impl LogFlusher {
             Ok(()) => {
                 self.written += self.pending.len() as u64;
                 self.pending.clear();
+                self.unsynced = true;
             }
             Err(_) => self.torn = true,
         }
@@ -830,7 +880,7 @@ async fn flush_log_off_thread(slot: &mut Option<LogFlusher>, log_buf: &Arc<Tokio
         // Only after a panicked flush; the chunk is lost with it.
         return seq;
     };
-    if chunk.is_empty() && flusher.pending.is_empty() && !flusher.fresh && !flusher.torn {
+    if chunk.is_empty() && flusher.pending.is_empty() && !flusher.fresh && !flusher.torn && !flusher.needs_sync() {
         *slot = Some(flusher);
         return seq;
     }
@@ -859,6 +909,9 @@ async fn answer_late_syncs(
     slot: &mut Option<LogFlusher>,
     log_buf: &Arc<TokioMutex<String>>,
 ) {
+    if let Some(f) = slot.as_mut() {
+        f.request_sync();
+    }
     flush_log_off_thread(slot, log_buf).await;
     while let Ok(crate::runs::RunCtl::Sync(reply)) = ctl_rx.try_recv() {
         let point = sync_point(events, app, run_id, slot, log_buf).await;
@@ -1526,6 +1579,13 @@ pub async fn drain_sidecar(
                                 events.flush(&app, &run_id);
                             }
                             let is_result = kind == "result";
+                            // A finished turn is fsynced by the next periodic
+                            // flush (≤500ms), not inline on the hot path.
+                            if is_result {
+                                if let Some(f) = log_file.as_mut() {
+                                    f.request_sync();
+                                }
+                            }
                             let mut budget_over: Option<crate::commands::stats::BudgetStatus> = None;
                             let mut queue_event = false;
                             let mut tap_remote = false;
@@ -2063,7 +2123,11 @@ pub async fn drain_sidecar(
         }
         events.flush(&app, &run_id);
 
-        // Final persist (anything appended since the last periodic flush).
+        // Final persist (anything appended since the last periodic flush),
+        // fsynced: the turn is over.
+        if let Some(f) = log_file.as_mut() {
+            f.request_sync();
+        }
         flush_log_off_thread(&mut log_file, &log_buf).await;
 
         // How the sidecar process ended. stdout EOF usually lands just before the
@@ -3611,7 +3675,7 @@ mod turn_end_input_tests {
 mod log_flusher_tests {
     use super::{
         answer_late_syncs, budget_notice, tagged_lines, calls_project_write_tool, ends_with_newline, events_payload,
-        flush_log_off_thread, sync_point, with_seq, EventBatch, LogFlusher, ProjectWrites, TranscriptEmitter,
+        flush_log_off_thread, sync_point, with_seq, EventBatch, LogFlusher, ProjectWrites, TranscriptEmitter, LOG_SYNC_EVERY,
     };
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex as StdMutex};
@@ -3650,6 +3714,37 @@ mod log_flusher_tests {
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&p).unwrap()), ino);
         assert!(!p.with_file_name(".r1.log.flush-tmp").exists());
+    }
+
+    /// Written bytes are fsynced at most every LOG_SYNC_EVERY while a run
+    /// streams, and right away once a sync is requested (turn / run end) —
+    /// even by a flush with nothing new to write.
+    #[test]
+    fn log_is_fsynced_periodically_and_on_request() {
+        let p = tmp("sync.log");
+        let mut f = LogFlusher::new(p.clone(), false);
+        f.flush("a\n");
+        assert!(f.unsynced, "just written, not due yet");
+        assert!(!f.needs_sync());
+        f.flush("b\n");
+        assert!(f.unsynced);
+        // Due by time: the next flush syncs even with nothing new.
+        f.last_sync -= LOG_SYNC_EVERY;
+        assert!(f.needs_sync());
+        f.flush("");
+        assert!(!f.unsynced && !f.needs_sync());
+        // Requested (turn end): synced on the next flush, within the interval.
+        f.flush("c\n");
+        assert!(f.unsynced && !f.needs_sync());
+        f.request_sync();
+        assert!(f.needs_sync());
+        f.flush("");
+        assert!(!f.unsynced && !f.sync_due);
+        // A request with nothing unsynced costs no fsync and stays pending
+        // until there is something to sync.
+        f.request_sync();
+        assert!(!f.needs_sync());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\nc\n");
     }
 
     #[test]
