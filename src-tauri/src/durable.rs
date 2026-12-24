@@ -29,7 +29,7 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()>
 
 /// [`write_atomic`] with explicit permission bits for a new file (e.g.
 /// `0o600` for files that hold credentials), set before any byte is written.
-/// An in-place fallback keeps the existing file's bits.
+/// An in-place fallback chmods the existing file to `mode`.
 #[cfg(unix)]
 pub fn write_atomic_mode(path: &Path, bytes: impl AsRef<[u8]>, mode: u32) -> std::io::Result<()> {
     write_atomic_inner(path, bytes.as_ref(), Some(mode))
@@ -42,6 +42,8 @@ const TMP_MARK: &str = ".devdy-tmp.";
 const TMP_STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 fn write_atomic_inner(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    // The caller's explicit mode, enforced on the in-place paths too.
+    let requested = mode;
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let resolved;
     let path = if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -59,7 +61,7 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::
     let existing = std::fs::metadata(path).ok();
     #[cfg(unix)]
     if existing.as_ref().is_some_and(|m| std::os::unix::fs::MetadataExt::nlink(m) > 1) {
-        return write_in_place(path, bytes);
+        return write_in_place(path, bytes, requested);
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     remove_stale_temps(dir, &name);
@@ -79,7 +81,7 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::
     let mut f = match opts.open(&tmp) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && existing.is_some() => {
-            return write_in_place(path, bytes);
+            return write_in_place(path, bytes, requested);
         }
         Err(e) => return Err(e),
     };
@@ -104,10 +106,21 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::
 }
 
 /// Overwrite the file's own inode (keeps hard links, owner, xattrs, ACLs) and
-/// fsync it. Not crash-atomic: only for the cases [`write_atomic`] lists.
-fn write_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut f = std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
+/// fsync it. NOT crash-safe: only for the cases [`write_atomic`] lists. The new
+/// content is written over the old before the file is cut to its length, so a
+/// crash mid-write leaves at worst old bytes trailing the new ones — never an
+/// empty file. `mode`, when given, is applied first (before the new content).
+fn write_in_place(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
     f.write_all(bytes)?;
+    f.set_len(bytes.len() as u64)?;
     f.sync_data()
 }
 
@@ -259,6 +272,27 @@ mod tests {
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
         r.unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "new");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// In place (hard-linked file): a requested mode is still enforced, and a
+    /// shorter content cuts the old tail off.
+    #[cfg(unix)]
+    #[test]
+    fn in_place_write_enforces_mode_and_truncates() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp_dir();
+        let a = d.join("token");
+        std::fs::write(&a, "a much longer old content").unwrap();
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::hard_link(&a, d.join("token-link")).unwrap();
+        write_atomic_mode(&a, "short", 0o600).unwrap();
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "short");
+        assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o7777, 0o600);
+        assert_eq!(std::os::unix::fs::MetadataExt::nlink(&std::fs::metadata(&a).unwrap()), 2);
+        // Longer than before works too.
+        write_atomic(&a, "longer than short").unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("token-link")).unwrap(), "longer than short");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -18,6 +18,7 @@ import {
   fchmodSync,
   fdatasyncSync,
   fsyncSync,
+  ftruncateSync,
   lstatSync,
   openSync,
   readdirSync,
@@ -41,11 +42,17 @@ function writeAll(fd, data) {
   while (off < data.length) off += writeSync(fd, data, off, data.length - off);
 }
 
-/** Overwrite the file's own inode (keeps hard links, owner, xattrs, ACLs) and fsync it. */
+/**
+ * Overwrite the file's own inode (keeps hard links, owner, xattrs, ACLs) and
+ * fsync it. NOT crash-safe: the new content is written over the old before the
+ * file is cut to its length, so a crash mid-write leaves at worst old bytes
+ * trailing the new ones — never an empty file.
+ */
 function writeInPlace(target, data) {
-  const fd = openSync(target, 'w');
+  const fd = openSync(target, 'r+');
   try {
     writeAll(fd, data);
+    ftruncateSync(fd, data.length);
     fdatasyncSync(fd);
   } finally {
     closeSync(fd);

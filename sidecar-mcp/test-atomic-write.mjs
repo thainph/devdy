@@ -52,6 +52,11 @@ try {
   writeFileAtomic(claude, 'new');
   assert.equal(readFileSync(agents, 'utf8'), 'new');
   assert.equal(statSync(agents).nlink, 2);
+  // In place, shorter content: the old tail is cut off.
+  writeFileAtomic(claude, 'x');
+  assert.equal(readFileSync(agents, 'utf8'), 'x');
+  writeFileAtomic(claude, 'longer again');
+  assert.equal(readFileSync(agents, 'utf8'), 'longer again');
   rmSync(claude);
   rmSync(agents);
 
