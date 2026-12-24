@@ -387,7 +387,9 @@ pub async fn rebuild_from_logs(db: &SqlitePool) -> anyhow::Result<()> {
     for run in &runs {
         let run_id: String = run.get("id");
         let path: String = run.get("output_path");
-        let Ok(content) = tokio::fs::read_to_string(&path).await else { continue };
+        // Lossy: a power cut can leave the log ending mid-character.
+        let Ok(bytes) = tokio::fs::read(&path).await else { continue };
+        let content = String::from_utf8_lossy(&bytes);
         let (turns, baseline) = turns_from_log(&content);
         if let Err(e) = rebuild_run(db, &run_id, &turns, baseline.as_ref()).await {
             eprintln!("[usage] rebuild of run {run_id} failed: {e}");

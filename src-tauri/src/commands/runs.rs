@@ -2351,13 +2351,15 @@ pub async fn get_run_log(db: State<'_, Db>, run_id: String) -> Result<RunLog, St
 
     // Whole-file reads (logs reach tens of MB) — keep them off the async workers.
     tokio::task::spawn_blocking(move || {
-        if let Ok(content) = fs::read_to_string(&conv_path) {
+        // Lossy: a log cut by a power loss may end mid-character; its torn
+        // last line is skipped by the per-line parser like any non-JSON line.
+        if let Ok(content) = crate::durable::read_lossy(&conv_path) {
             if !content.trim().is_empty() {
                 return RunLog { content };
             }
         }
         let content = output_path
-            .and_then(|p| fs::read_to_string(&p).ok())
+            .and_then(|p| crate::durable::read_lossy(Path::new(&p)).ok())
             .unwrap_or_default();
         RunLog { content }
     })
@@ -3171,7 +3173,10 @@ fn append_record_to_file(path: &Path, record: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     // A log cut mid-line (its writer was killed) must not swallow the record.
     let lead = if size > 0 && !crate::runs::sidecar::ends_with_newline(path) { "\n" } else { "" };
-    f.write_all(format!("{lead}{record}").as_bytes()).map_err(|e| e.to_string())
+    f.write_all(format!("{lead}{record}").as_bytes()).map_err(|e| e.to_string())?;
+    // A one-off record of a stopped run: no later flush would fsync it.
+    let _ = f.sync_data();
+    Ok(())
 }
 
 /// What `append_run_log_line` did with the line.

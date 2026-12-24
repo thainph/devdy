@@ -142,3 +142,11 @@ test('a saved log (no deltas) parses exactly as before', () => {
   const log = [assistant([{ type: 'text', text: 'hi' }])].map(e => JSON.stringify(e)).join('\n')
   assert.deepEqual(parseStreamLog(log)?.entries, [{ kind: 'text', text: 'hi' }])
 })
+
+test('a log cut by a power loss (torn last line, NUL padding) parses up to the cut', () => {
+  const whole = [assistant([{ type: 'text', text: 'hi' }])].map(e => JSON.stringify(e)).join('\n')
+  const torn = JSON.stringify(assistant([{ type: 'text', text: 'never finished' }])).slice(0, 30)
+  // U+FFFD: what a lossy read makes of a character cut in half.
+  assert.deepEqual(parseStreamLog(`${whole}\n${torn}�`)?.entries, [{ kind: 'text', text: 'hi' }])
+  assert.deepEqual(parseStreamLog(`${whole}\n\0\0\0\0`)?.entries, [{ kind: 'text', text: 'hi' }])
+})

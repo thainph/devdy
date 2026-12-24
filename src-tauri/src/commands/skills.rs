@@ -324,7 +324,7 @@ pub(crate) async fn create_skill_inner(dir: &Path, db: &Db, payload: CreateSkill
     let id = Uuid::new_v4().to_string();
     let skill_dir = dir.join(&payload.name);
     fs::create_dir_all(&skill_dir).map_err(|e| e.to_string())?;
-    fs::write(skill_dir.join("SKILL.md"), &payload.content).map_err(|e| e.to_string())?;
+    crate::durable::write_atomic(&skill_dir.join("SKILL.md"), &payload.content).map_err(|e| e.to_string())?;
 
     let source_path = skill_dir.to_string_lossy().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -424,7 +424,7 @@ pub(crate) async fn update_skill_inner(dir: &Path, db: &Db, payload: UpdateSkill
         old_path
     };
 
-    fs::write(Path::new(&new_source_path).join("SKILL.md"), &payload.content)
+    crate::durable::write_atomic(&Path::new(&new_source_path).join("SKILL.md"), &payload.content)
         .map_err(|e| e.to_string())?;
 
     let now = chrono::Utc::now().to_rfc3339();

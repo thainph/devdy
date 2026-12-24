@@ -226,7 +226,8 @@ fn write_within(project_path: &str, file_path: &str, content: &str, override_enc
         None => detected.encoding,
     };
     let bytes = encoding::encode(content, enc, detected.bom_len > 0)?;
-    std::fs::write(&canonical, bytes).map_err(|e| format!("write {file_path}: {e}"))?;
+    // Atomic replace; hard-linked files are written in place (see write_atomic).
+    crate::durable::write_atomic(&canonical, bytes).map_err(|e| format!("write {file_path}: {e}"))?;
     Ok(())
 }
 

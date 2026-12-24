@@ -96,7 +96,7 @@ fn write_agent<R: Runtime>(app: &AppHandle<R>, path: &Path, minimized: bool) -> 
     if std::fs::read_to_string(path).ok().as_deref() == Some(content.as_str()) {
         return Ok(());
     }
-    std::fs::write(path, content).map_err(|e| e.to_string())
+    crate::durable::write_atomic(path, content).map_err(|e| e.to_string())
 }
 
 /// Startup: an enabled agent still points at the previous executable after the

@@ -395,7 +395,7 @@ pub fn write_skill_file(root: &Path, rel: &Path, content: &[u8]) -> Result<(), R
     }
     // Re-checked after creating the parents: a race cannot have put a link there.
     let full = confined_file(root, rel)?;
-    std::fs::write(&full, content).map_err(|e| failed(e.to_string()))
+    crate::durable::write_atomic(&full, content).map_err(|e| failed(e.to_string()))
 }
 
 /// Delete the file `rel` of the skill folder (never SKILL.md, never a folder),

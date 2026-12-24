@@ -9,6 +9,7 @@ mod commands;
 mod conductor;
 mod db;
 mod device_sync;
+mod durable;
 mod engines;
 mod focus;
 mod github;
@@ -1073,6 +1074,12 @@ pub fn run() {
                         remote.keep_awake.set(false);
                     }
                     procs::quit::on_exit(app_handle);
+                    // Last: the run sidecars (and their DB connections) are
+                    // stopped by now, so the WAL can be folded back in whole.
+                    if let Some(db) = app_handle.try_state::<db::Db>() {
+                        let db = db.inner().clone();
+                        tauri::async_runtime::block_on(async move { db::checkpoint_on_quit(&db).await });
+                    }
                 }
                 _ => {}
             }

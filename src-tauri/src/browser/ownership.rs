@@ -310,15 +310,11 @@ fn save(path: &Path, tabs: &[PersistedTab]) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-        let _ = std::fs::rename(&tmp, path);
-    }
+    // Owner-only from the first byte, fsynced, then renamed into place.
+    #[cfg(unix)]
+    let _ = crate::durable::write_atomic_mode(path, bytes, 0o600);
+    #[cfg(not(unix))]
+    let _ = crate::durable::write_atomic(path, bytes);
 }
 
 #[cfg(test)]
