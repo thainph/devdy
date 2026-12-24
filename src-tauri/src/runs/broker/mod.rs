@@ -765,7 +765,7 @@ async fn process_line(
     // when at least one is linked; every linked account must resolve.
     if req.tool == "terraform" {
         if let Some(aws_multi::MultiOutcome::Multi(plan)) = aws_multi {
-            return terraform_multi_allow(db, app, &req, run_id, &sels, plan, conn).await;
+            return terraform_multi_allow(db, resolver, app, &req, run_id, &sels, plan, conn).await;
         }
         let unmatched = match aws_multi {
             Some(aws_multi::MultiOutcome::Single { unmatched }) if !unmatched.is_empty() => Some(unmatched),
@@ -930,9 +930,13 @@ fn aws_resolve_error_deny_for(
 /// Allow a multi-account terraform command (already approved): check that
 /// every account resolves (an expired SSO session is caught before terraform
 /// starts), resolve Azure as usual, then create the grant — after the last
-/// `.await`, in one synchronous step (see `aws_multi::register_grant`).
+/// `.await`, in one synchronous step (see `aws_multi::register_grant`). The
+/// run can end while the Ask prompt or an SSO resolve is pending, so its
+/// liveness is re-checked right before the grant (same synchronous step).
+#[allow(clippy::too_many_arguments)]
 async fn terraform_multi_allow(
     db: &Db,
+    resolver: &dyn ApproverResolver,
     app: Option<&AppHandle>,
     req: &BrokerRequest,
     run_id: &str,
@@ -967,6 +971,11 @@ async fn terraform_multi_allow(
     let audit_argv: Vec<String> = std::iter::once("grant".to_string()).chain(aws_multi::audit_accounts(&plan)).collect();
     let ids = plan.accounts.iter().map(|a| a.id.clone()).collect();
     // No `.await` from here on.
+    if resolver.run_project(run_id).as_deref() != Some(req.project_id.as_str()) {
+        let reason = format!("{}: the run ended before the terraform command was approved", aws_multi::AWS_MULTI_SESSION);
+        audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(&reason));
+        return BrokerResponse::deny(reason);
+    }
     let grant = aws_multi::register_grant(conn, run_id, &req.project_id, ids);
     audit::audit_request(run_id, &req.tool, &req.argv, "allow", None);
     audit::audit_request(run_id, "terraform-aws", &audit_argv, "allow", None);
@@ -3097,28 +3106,90 @@ mod tests {
         .expect("no deadlock");
     }
 
+    /// Signals `reached` when the prompt opens; approves once `go` is notified.
+    struct GatedApprover {
+        go: Arc<tokio::sync::Notify>,
+        reached: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait]
+    impl Approver for GatedApprover {
+        async fn approve(&self, _req: &BrokerRequest, _reason: &str) -> bool {
+            self.reached.notify_one();
+            self.go.notified().await;
+            true
+        }
+    }
+
     #[tokio::test]
     async fn grant_not_orphaned_when_peer_closes_early() {
-        /// Never answers: the request is pending when the peer goes away.
-        struct HangingApprover;
+        async fn wait_grants(env: &MultiEnv, want: usize) -> bool {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while env.grants_of_run() != want {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .is_ok()
+        }
+        /// A broker whose approver waits for `go`; the request is sent and the
+        /// prompt is open when this returns.
+        async fn open_prompt(env: &MultiEnv) -> (BrokerHandle, UnixStream, Arc<tokio::sync::Notify>) {
+            let (go, reached) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+            let approver = Arc::new(GatedApprover { go: go.clone(), reached: reached.clone() });
+            let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver { approver, runs: env.runs.clone() });
+            let handle = start_test_broker(env.db.clone(), resolver).await;
+            let mut stream = UnixStream::connect(&handle.path).await.unwrap();
+            let mut line = env.tf(&["apply"], json!({})).to_string();
+            line.push('\n');
+            stream.write_all(line.as_bytes()).await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified()).await.expect("prompt reached");
+            (handle, stream, go)
+        }
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let env = multi_env().await;
+
+        // 1. The peer goes away while the prompt is open: the request is
+        //    withdrawn and no grant is ever created.
+        let (_h1, stream, go) = open_prompt(&env).await;
+        drop(stream);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        go.notify_one();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(env.grants_of_run(), 0);
+
+        // 2. The grant is created, then the peer closes without reading the
+        //    reply: dropping the connection state revokes it.
+        let (_h2, stream, go) = open_prompt(&env).await;
+        go.notify_one();
+        assert!(wait_grants(&env, 1).await, "the grant was created");
+        drop(stream);
+        assert!(wait_grants(&env, 0).await, "grant revoked after the peer closed");
+    }
+
+    #[tokio::test]
+    async fn multi_run_ended_during_prompt_denied_without_grant() {
+        /// The run ends while the prompt is open; the user then approves.
+        struct EndRunApprover {
+            runs: BrokerRuns,
+            run_id: String,
+        }
         #[async_trait]
-        impl Approver for HangingApprover {
+        impl Approver for EndRunApprover {
             async fn approve(&self, _req: &BrokerRequest, _reason: &str) -> bool {
-                std::future::pending::<()>().await;
+                self.runs.lock().unwrap().remove(&self.run_id);
                 true
             }
         }
         let _l = CLOCK_TEST_LOCK.lock().await;
         let env = multi_env().await;
-        let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver { approver: Arc::new(HangingApprover), runs: env.runs.clone() });
+        let approver = Arc::new(EndRunApprover { runs: env.runs.clone(), run_id: env.run_id.clone() });
+        let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver { approver, runs: env.runs.clone() });
         let handle = start_test_broker(env.db.clone(), resolver).await;
-        let mut stream = UnixStream::connect(&handle.path).await.unwrap();
-        let mut line = env.tf(&["apply"], json!({})).to_string();
-        line.push('\n');
-        stream.write_all(line.as_bytes()).await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        drop(stream);
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let mut c = Conn::open(&handle.path).await;
+        let r = c.send(env.tf(&["apply"], json!({}))).await;
+        assert!(is_session_deny(&r, "the run ended"), "{r}");
+        assert!(r.get("aws_multi").is_none_or(|v| v.is_null()), "{r}");
         assert_eq!(env.grants_of_run(), 0);
     }
 
