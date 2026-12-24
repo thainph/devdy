@@ -12,6 +12,11 @@
 //! resume), resumes its interrupted workers under the worker cap, then resumes
 //! the conductor with a message listing which workers were resumed and which
 //! were not. Dismissing a conductor dismisses its interrupted workers.
+//!
+//! An interrupted conductor hears nothing of its workers (the wake path skips
+//! it), so whatever resumes it — recovery, or the composer / History through
+//! `resume_run_with` — its next message carries a report of every worker's
+//! status read from the DB then ([`take_status_note`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -247,8 +252,104 @@ pub fn conductor_message(results: &[ResumeResult]) -> String {
             failed.join(", ")
         ));
     }
-    msg.push_str("\nSome may already have finished: use session_list / session_read to check on them before continuing.");
     msg
+}
+
+/// One worker of a conductor, as [`worker_status_note`] reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerStatus {
+    pub run_id: String,
+    pub title: Option<String>,
+    pub status: String,
+    pub finished_at: Option<String>,
+}
+
+/// Whether timestamp `a` is later than `b` (RFC 3339 compared as instants,
+/// anything else as text).
+fn later_than(a: &str, b: &str) -> bool {
+    match (chrono::DateTime::parse_from_rfc3339(a), chrono::DateTime::parse_from_rfc3339(b)) {
+        (Ok(a), Ok(b)) => a > b,
+        _ => a > b,
+    }
+}
+
+/// What an interrupted conductor is told about its workers when it is resumed,
+/// whatever resumed it: every worker with its current status, and the ones
+/// that finished or changed since it was interrupted (`interrupted_at`) — it
+/// heard nothing of them meanwhile, the wake path skips interrupted
+/// conductors. None when it has no workers.
+pub fn worker_status_note(workers: &[WorkerStatus], interrupted_at: Option<&str>) -> Option<String> {
+    if workers.is_empty() {
+        return None;
+    }
+    let changed: Vec<&str> = workers
+        .iter()
+        .filter(|w| {
+            w.status != INTERRUPTED
+                && (w.status == "running"
+                    || match (w.finished_at.as_deref(), interrupted_at) {
+                        (Some(f), Some(at)) => later_than(f, at),
+                        (Some(_), None) => true,
+                        (None, _) => false,
+                    })
+        })
+        .map(|w| w.run_id.as_str())
+        .collect();
+    let mut note = String::from("[Devdy] Your workers while you were interrupted (you were not notified of their progress):");
+    for w in workers {
+        match w.title.as_deref().filter(|t| !t.trim().is_empty()) {
+            Some(t) => note.push_str(&format!("\n- {} ({}): {}", w.run_id, t.trim(), w.status)),
+            None => note.push_str(&format!("\n- {}: {}", w.run_id, w.status)),
+        }
+    }
+    if !changed.is_empty() {
+        note.push_str(&format!("\nFinished or changed since you were interrupted: {}", changed.join(", ")));
+    }
+    note.push_str("\nUse session_list / session_read to check on them before continuing.");
+    Some(note)
+}
+
+/// [`worker_status_note`] for `conductor_run_id`, read from the DB now.
+pub async fn conductor_status_note(db: &Db, conductor_run_id: &str, interrupted_at: Option<&str>) -> Option<String> {
+    let rows = sqlx::query(
+        "SELECT id, COALESCE(NULLIF(TRIM(title), ''), NULLIF(TRIM(ref_title), '')) AS title, status, finished_at
+         FROM runs WHERE conductor_run_id = ? AND role = 'worker' ORDER BY created_at, id",
+    )
+    .bind(conductor_run_id)
+    .fetch_all(db)
+    .await
+    .ok()?;
+    let workers: Vec<WorkerStatus> = rows
+        .into_iter()
+        .map(|r| WorkerStatus {
+            run_id: r.get("id"),
+            title: r.get("title"),
+            status: r.get("status"),
+            finished_at: r.get("finished_at"),
+        })
+        .collect();
+    worker_status_note(&workers, interrupted_at)
+}
+
+/// Conductors resumed out of `interrupted` whose next message has not gone
+/// out yet, with when they were interrupted. Every resume path records here
+/// (`commands::runs::resume_run_with`) and `send_user_message_inner` appends
+/// the worker status report to that next message — recovery's own message,
+/// or what the user typed in the composer.
+static PENDING_STATUS_NOTES: std::sync::Mutex<Option<HashMap<String, Option<String>>>> = std::sync::Mutex::new(None);
+
+/// Remember that `run_id` was just resumed out of `interrupted` at `interrupted_at`.
+pub fn note_resumed_from_interrupted(run_id: &str, interrupted_at: Option<String>) {
+    if let Ok(mut map) = PENDING_STATUS_NOTES.lock() {
+        map.get_or_insert_with(HashMap::new).insert(run_id.to_string(), interrupted_at);
+    }
+}
+
+/// The worker status report owed to `run_id`'s next message, if it was resumed
+/// out of `interrupted` and has workers. Taken once.
+pub async fn take_status_note(db: &Db, run_id: &str) -> Option<String> {
+    let pending = PENDING_STATUS_NOTES.lock().ok()?.as_mut()?.remove(run_id)?;
+    conductor_status_note(db, run_id, pending.as_deref()).await
 }
 
 /// Parse `git status --porcelain` into counts.
@@ -355,6 +456,10 @@ pub async fn interrupted_rows(db: &Db) -> Result<Vec<InterruptedRun>, String> {
 /// conductors) `cancelled`, as a user stop would have; their conductor
 /// sessions close the same way. Returns the dismissed run ids.
 pub async fn dismiss_interrupted_runs_inner(db: &Db, run_ids: &[String]) -> Result<Vec<String>, String> {
+    // Not while a recovery is resuming these runs; the rows (and each update,
+    // `AND status = 'interrupted'`) are read under the lock, so a run taken up
+    // meanwhile is skipped.
+    let _recovery = RECOVERY_LOCK.lock().await;
     let rows = interrupted_rows(db).await?;
     let targets = dismiss_targets(&rows, run_ids);
     let mut dismissed = Vec::new();
@@ -474,6 +579,16 @@ pub async fn resume_interrupted_runs_inner(
 /// launch to mark `interrupted`. Only the given (live) runs: another Devdy
 /// build sharing the DB keeps its own.
 pub async fn mark_quit_cancelled(db: &Db, run_ids: &[String]) -> Result<u64, String> {
+    // Quit must not hang on a busy DB: past this, the next launch just sees
+    // these runs as interrupted.
+    tokio::time::timeout(QUIT_MARK_TIMEOUT, mark_cancelled(db, run_ids))
+        .await
+        .map_err(|_| "timed out".to_string())?
+}
+
+const QUIT_MARK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+async fn mark_cancelled(db: &Db, run_ids: &[String]) -> Result<u64, String> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut n = 0;
     for id in run_ids {
@@ -498,7 +613,7 @@ pub async fn mark_quit_cancelled(db: &Db, run_ids: &[String]) -> Result<u64, Str
     Ok(n)
 }
 
-/// Serializes [`resume_interrupted_runs_inner`].
+/// Serializes [`resume_interrupted_runs_inner`] and [`dismiss_interrupted_runs_inner`].
 static RECOVERY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A resume's outcome: a run another path took up meanwhile (already active)
@@ -698,6 +813,75 @@ mod tests {
         assert!(msg.contains("worker cap reached"));
         assert!(!msg.contains("Failed"));
         assert_eq!(conductor_message(&[]), RECOVERY_MESSAGE);
+    }
+
+    #[test]
+    fn the_worker_report_lists_every_worker_and_what_changed() {
+        let w = |id: &str, status: &str, finished: Option<&str>| WorkerStatus {
+            run_id: id.into(),
+            title: Some(format!("t {id}")),
+            status: status.into(),
+            finished_at: finished.map(Into::into),
+        };
+        assert_eq!(worker_status_note(&[], Some("2026-12-20T10:00:00Z")), None);
+        let note = worker_status_note(
+            &[
+                w("old", "done", Some("2026-12-20T09:00:00Z")),
+                w("late", "done", Some("2026-12-20T11:00:00+01:00")),
+                w("after", "failed", Some("2026-12-20T10:30:00Z")),
+                w("live", "running", None),
+                w("still", "interrupted", Some("2026-12-20T10:00:00Z")),
+            ],
+            Some("2026-12-20T10:00:00Z"),
+        )
+        .unwrap();
+        assert!(note.contains("- old (t old): done"));
+        assert!(note.contains("- still (t still): interrupted"));
+        // 11:00+01:00 is 10:00Z: not after the interruption.
+        assert!(note.contains("Finished or changed since you were interrupted: after, live"), "{note}");
+        assert!(note.contains("session_list / session_read"));
+    }
+
+    #[tokio::test]
+    async fn a_resumed_interrupted_conductor_gets_its_workers_status_once() {
+        let db = setup().await;
+        // A worker finished while the conductor was interrupted (its wake was skipped).
+        sqlx::query("UPDATE runs SET status = 'done', finished_at = '2026-01-05' WHERE id = 'w1'")
+            .execute(&db)
+            .await
+            .unwrap();
+        // The conductor's own resume failed: nothing recorded, it stays interrupted.
+        assert_eq!(take_status_note(&db, "c").await, None);
+        // The next resume (recovery or the composer) records it; its next message
+        // carries every worker's status from the DB.
+        note_resumed_from_interrupted("c", Some("2026-01-02".into()));
+        let note = take_status_note(&db, "c").await.expect("a report");
+        assert!(note.contains("- w1 (title w1): done"));
+        assert!(note.contains("- w2 (title w2): interrupted"));
+        assert!(note.contains("- w-done (title w-done): done"));
+        assert!(note.contains("Finished or changed since you were interrupted: w1\n"), "{note}");
+        assert_eq!(take_status_note(&db, "c").await, None, "taken once");
+        // A run without workers gets no report.
+        note_resumed_from_interrupted("solo", None);
+        assert_eq!(take_status_note(&db, "solo").await, None);
+    }
+
+    #[tokio::test]
+    async fn dismiss_waits_for_a_recovery_and_skips_what_it_took_up() {
+        let db = setup().await;
+        let guard = RECOVERY_LOCK.lock().await;
+        let task = tokio::spawn({
+            let db = db.clone();
+            async move { dismiss_interrupted_runs_inner(&db, &ids(&["c"])).await.unwrap() }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!task.is_finished(), "dismiss waits for the recovery in progress");
+        // Meanwhile the recovery resumed w1.
+        sqlx::query("UPDATE runs SET status = 'running' WHERE id = 'w1'").execute(&db).await.unwrap();
+        drop(guard);
+        assert_eq!(task.await.unwrap(), ids(&["c", "w2"]));
+        let w1: String = sqlx::query_scalar("SELECT status FROM runs WHERE id = 'w1'").fetch_one(&db).await.unwrap();
+        assert_eq!(w1, "running");
     }
 
     #[test]

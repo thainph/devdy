@@ -1900,18 +1900,6 @@ pub(crate) async fn send_user_message_inner(
     if text.is_empty() && payload.images.is_empty() {
         return Err("empty message".to_string());
     }
-    // Command the sidecar to run another turn with this user text + images.
-    let send_line = format!(
-        "{}\n",
-        serde_json::json!({ "type": "prompt", "text": text, "images": images_payload(&payload.images) })
-    );
-    // For the persisted log we record the equivalent stream-json user message so
-    // the history view renders it (parseStreamLog only understands stream-json).
-    let log_line = format!(
-        "{}\n",
-        log_user_record(log_user_content(text, &payload.images))
-    );
-
     // Same for every caller (desktop, Remote Control, the Conductor): a turn
     // that ends under this send doesn't drop the message — the run is
     // resumed for it once that turn is over (see `prompt_input`).
@@ -1933,6 +1921,27 @@ pub(crate) async fn send_user_message_inner(
         }
     };
     let (log_buf, input) = prompt_input(registry, &payload.run_id, TURN_END_WAIT, resume).await?;
+    // A conductor just resumed out of `interrupted` (here or by an earlier
+    // resume) learns what its workers did meanwhile.
+    let with_note;
+    let text = match crate::runs::recovery::take_status_note(db, &payload.run_id).await {
+        Some(note) => {
+            with_note = format!("{text}\n\n{note}");
+            with_note.as_str()
+        }
+        None => text,
+    };
+    // Command the sidecar to run another turn with this user text + images.
+    let send_line = format!(
+        "{}\n",
+        serde_json::json!({ "type": "prompt", "text": text, "images": images_payload(&payload.images) })
+    );
+    // For the persisted log we record the equivalent stream-json user message so
+    // the history view renders it (parseStreamLog only understands stream-json).
+    let log_line = format!(
+        "{}\n",
+        log_user_record(log_user_content(text, &payload.images))
+    );
     let mut written = input.enqueue(send_line)?;
     // The user's record goes into the log and to the run's viewers once the
     // prompt is written — also when that is only after this call stopped
@@ -5216,25 +5225,28 @@ pub(crate) async fn resume_run_with(
     override_budget: Option<bool>,
     stamp_activity: bool,
 ) -> Result<(), String> {
-    let was_interrupted = sqlx::query_scalar::<_, String>("SELECT status FROM runs WHERE id = ?")
+    let prior = sqlx::query_as::<_, (String, Option<String>)>("SELECT status, finished_at FROM runs WHERE id = ?")
         .bind(&run_id)
         .fetch_optional(db.inner())
         .await
         .ok()
-        .flatten()
-        .as_deref()
-        == Some(crate::runs::recovery::INTERRUPTED);
+        .flatten();
+    let interrupted_at = prior.filter(|(status, _)| status == crate::runs::recovery::INTERRUPTED).map(|(_, at)| at);
+    let was_interrupted = interrupted_at.is_some();
     let result = resume_run_body(
         app.clone(),
         db,
         registry,
-        run_id,
+        run_id.clone(),
         permission_mode_override,
         override_budget,
         stamp_activity,
     )
     .await;
     if result.is_ok() && was_interrupted {
+        // Its next message (recovery's, or the user's) carries what its
+        // workers did meanwhile.
+        crate::runs::recovery::note_resumed_from_interrupted(&run_id, interrupted_at.flatten());
         crate::runs::recovery::notify_changed(&app);
     }
     result
