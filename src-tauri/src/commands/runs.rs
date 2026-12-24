@@ -5202,8 +5202,46 @@ pub async fn resume_run(
 /// [`resume_run`] with control over whether the resume counts as user activity.
 /// The Conductor passes `stamp_activity = false` when it resumes a worker or
 /// wakes itself, so agent-driven turns don't reorder History.
+///
+/// Every resume path (composer, Remote Control, a conductor's session_send or
+/// wake, recovery) goes through here, so taking up an `interrupted` run tells
+/// the recovery list it changed (`runs:interrupted_changed`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn resume_run_with(
+    app: AppHandle,
+    db: State<'_, Db>,
+    registry: State<'_, RunRegistry>,
+    run_id: String,
+    permission_mode_override: Option<String>,
+    override_budget: Option<bool>,
+    stamp_activity: bool,
+) -> Result<(), String> {
+    let was_interrupted = sqlx::query_scalar::<_, String>("SELECT status FROM runs WHERE id = ?")
+        .bind(&run_id)
+        .fetch_optional(db.inner())
+        .await
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(crate::runs::recovery::INTERRUPTED);
+    let result = resume_run_body(
+        app.clone(),
+        db,
+        registry,
+        run_id,
+        permission_mode_override,
+        override_budget,
+        stamp_activity,
+    )
+    .await;
+    if result.is_ok() && was_interrupted {
+        crate::runs::recovery::notify_changed(&app);
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resume_run_body(
     app: AppHandle,
     db: State<'_, Db>,
     registry: State<'_, RunRegistry>,

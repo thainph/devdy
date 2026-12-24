@@ -264,8 +264,16 @@ pub fn stop_app_sidecars(app: &AppHandle) {
     // Idle processes kept warm between turns (not in the registry).
     crate::runs::warm::kill_all();
     let registry = app.state::<RunRegistry>().inner().clone();
+    let db = app.state::<Db>().inner().clone();
     tauri::async_runtime::block_on(async move {
         let mut reg = registry.lock().await;
+        // A clean quit stops these runs on purpose: mark them cancelled before
+        // they are killed, so the next launch does not take them for a crash
+        // (only rows still `running` then become `interrupted`).
+        let live: Vec<String> = reg.keys().cloned().collect();
+        if let Err(e) = crate::runs::recovery::mark_quit_cancelled(&db, &live).await {
+            tracing::warn!(event = "quit_mark_cancelled_failed", error = %e);
+        }
         for (_, handles) in reg.iter_mut() {
             if let Some(pgid) = handles.pgid {
                 kill_process_group(pgid);

@@ -23,6 +23,9 @@ use crate::conductor::ConductorState;
 use crate::db::Db;
 use crate::runs::RunRegistry;
 
+/// The run status `reconcile_interrupted_runs` gives a run a crash left `running`.
+pub const INTERRUPTED: &str = "interrupted";
+
 /// Desktop event after a resume / dismiss changed the interrupted set.
 pub const INTERRUPTED_CHANGED_EVENT: &str = "runs:interrupted_changed";
 
@@ -244,7 +247,7 @@ pub fn conductor_message(results: &[ResumeResult]) -> String {
             failed.join(", ")
         ));
     }
-    msg.push_str("\nUse session_list / session_read to check on them before continuing.");
+    msg.push_str("\nSome may already have finished: use session_list / session_read to check on them before continuing.");
     msg
 }
 
@@ -384,44 +387,61 @@ pub async fn resume_interrupted_runs_inner(
     conductor: &ConductorState,
     run_ids: &[String],
 ) -> Result<ResumeReport, String> {
+    // One recovery at a time: a second call for the same runs (a double click,
+    // the phone and the desktop together) waits, then finds them no longer
+    // interrupted and says so — it never builds a conductor message out of
+    // workers the first call already took up.
+    let _recovery = RECOVERY_LOCK.lock().await;
     let rows = interrupted_rows(db).await?;
+    let by_id: HashMap<&str, &InterruptedRun> = rows.iter().map(|r| (r.run_id.as_str(), r)).collect();
     let plan = plan_resume(&rows, run_ids);
     let mut report = ResumeReport::default();
-    let result = |run_id: &str, outcome, conductor_run_id: Option<&str>, error: Option<String>| ResumeResult {
+    let result = |run_id: &str, (outcome, error): (ResumeOutcome, Option<String>), conductor_run_id: Option<&str>| ResumeResult {
         run_id: run_id.to_string(),
         outcome,
         conductor_run_id: conductor_run_id.map(str::to_string),
         error,
     };
     for id in &plan.not_interrupted {
-        report.results.push(result(id, ResumeOutcome::NotInterrupted, None, None));
+        report.results.push(result(id, (ResumeOutcome::NotInterrupted, None), None));
     }
     for id in &plan.not_resumable {
-        report.results.push(result(id, ResumeOutcome::NotResumable, None, None));
+        report.results.push(result(id, (ResumeOutcome::NotResumable, None), None));
     }
 
     for group in plan.groups {
         let lead = group.lead.as_str();
         if group.workers.is_empty() && group.workers_not_resumable.is_empty() {
-            let r = resume_one(app, db, registry, lead, RECOVERY_MESSAGE.to_string()).await;
-            report.results.push(match r {
-                Ok(()) => result(lead, ResumeOutcome::Resumed, None, None),
-                Err(e) => result(lead, ResumeOutcome::Failed, None, Some(e)),
-            });
+            // A worker resumed without its conductor still counts against
+            // that conductor's worker cap.
+            let parent = by_id.get(lead).and_then(|r| r.conductor_run_id.as_deref());
+            let outcome = match parent {
+                Some(parent) => {
+                    let _start_guard = conductor.lock_worker_start().await;
+                    if worker_slot_free(db, conductor, parent).await {
+                        resume_if_interrupted(app, db, registry, lead, RECOVERY_MESSAGE.to_string()).await
+                    } else {
+                        (ResumeOutcome::CapReached, None)
+                    }
+                }
+                None => resume_if_interrupted(app, db, registry, lead, RECOVERY_MESSAGE.to_string()).await,
+            };
+            report.results.push(result(lead, outcome, None));
             continue;
         }
-        // Register the conductor's session (and token) before its workers run,
-        // so their turns end into a live conductor.
+        // Register the conductor's session (and token) before its workers run.
+        // Its run stays `interrupted` until it is resumed last, so a worker that
+        // finishes meanwhile does not wake it (the wake path skips interrupted
+        // conductors): it always gets the recovery message, and its message
+        // tells it to check on workers that may already be done.
         let launch = match crate::conductor::commands::ensure_conductor_launch(db, conductor, lead).await {
             Ok(Some(launch)) => launch,
             Ok(None) => {
-                report
-                    .results
-                    .push(result(lead, ResumeOutcome::Failed, None, Some("not a conductor".to_string())));
+                report.results.push(result(lead, (ResumeOutcome::Failed, Some("not a conductor".to_string())), None));
                 continue;
             }
             Err(e) => {
-                report.results.push(result(lead, ResumeOutcome::Failed, None, Some(e)));
+                report.results.push(result(lead, (ResumeOutcome::Failed, Some(e)), None));
                 continue;
             }
         };
@@ -429,29 +449,104 @@ pub async fn resume_interrupted_runs_inner(
         for w in &group.workers {
             let _start_guard = conductor.lock_worker_start().await;
             let running = running_workers(db, lead).await.unwrap_or(0);
-            let r = if running >= launch.max_workers {
-                result(w, ResumeOutcome::CapReached, Some(lead), None)
+            let outcome = if running >= launch.max_workers {
+                (ResumeOutcome::CapReached, None)
             } else {
-                match resume_one(app, db, registry, w, RECOVERY_MESSAGE.to_string()).await {
-                    Ok(()) => result(w, ResumeOutcome::Resumed, Some(lead), None),
-                    Err(e) => result(w, ResumeOutcome::Failed, Some(lead), Some(e)),
-                }
+                resume_if_interrupted(app, db, registry, w, RECOVERY_MESSAGE.to_string()).await
             };
-            worker_results.push(r);
+            worker_results.push(result(w, outcome, Some(lead)));
         }
         for w in &group.workers_not_resumable {
-            worker_results.push(result(w, ResumeOutcome::NotResumable, Some(lead), None));
+            worker_results.push(result(w, (ResumeOutcome::NotResumable, None), Some(lead)));
         }
         let msg = conductor_message(&worker_results);
-        let r = resume_one(app, db, registry, lead, msg).await;
-        report.results.push(match r {
-            Ok(()) => result(lead, ResumeOutcome::Resumed, None, None),
-            Err(e) => result(lead, ResumeOutcome::Failed, None, Some(e)),
-        });
+        let outcome = resume_if_interrupted(app, db, registry, lead, msg).await;
+        report.results.push(result(lead, outcome, None));
         report.results.extend(worker_results);
     }
     notify_changed(app);
     Ok(report)
+}
+
+/// A clean quit (`procs::quit::stop_app_sidecars`): the runs it is about to
+/// stop are marked `cancelled` — as a user stop — with their conductor
+/// sessions, so only a crash or power loss leaves `running` rows for the next
+/// launch to mark `interrupted`. Only the given (live) runs: another Devdy
+/// build sharing the DB keeps its own.
+pub async fn mark_quit_cancelled(db: &Db, run_ids: &[String]) -> Result<u64, String> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut n = 0;
+    for id in run_ids {
+        n += sqlx::query(
+            "UPDATE runs SET status = 'cancelled', finished_at = COALESCE(finished_at, ?) WHERE id = ? AND status = 'running'",
+        )
+        .bind(&now)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+        sqlx::query(
+            "UPDATE conductor_sessions SET status = 'cancelled', finished_at = COALESCE(finished_at, ?) WHERE id = ? AND status = 'running'",
+        )
+        .bind(&now)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(n)
+}
+
+/// Serializes [`resume_interrupted_runs_inner`].
+static RECOVERY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A resume's outcome: a run another path took up meanwhile (already active)
+/// is not interrupted any more, not a failure.
+pub fn classify(r: Result<(), String>) -> (ResumeOutcome, Option<String>) {
+    match r {
+        Ok(()) => (ResumeOutcome::Resumed, None),
+        Err(e) if crate::commands::runs::is_already_active(&e) => (ResumeOutcome::NotInterrupted, None),
+        Err(e) => (ResumeOutcome::Failed, Some(e)),
+    }
+}
+
+/// Resume `run_id` with `message` if it is still `interrupted` (another path —
+/// the composer, a session_send — may have taken it up since it was listed).
+async fn resume_if_interrupted(
+    app: &AppHandle,
+    db: &Db,
+    registry: &RunRegistry,
+    run_id: &str,
+    message: String,
+) -> (ResumeOutcome, Option<String>) {
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM runs WHERE id = ?")
+        .bind(run_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    if status.as_deref() != Some(INTERRUPTED) {
+        return (ResumeOutcome::NotInterrupted, None);
+    }
+    classify(resume_one(app, db, registry, run_id, message).await)
+}
+
+/// Whether `conductor_run_id` has a free worker slot (its live cap, else the
+/// persisted one, else the default).
+async fn worker_slot_free(db: &Db, conductor: &ConductorState, conductor_run_id: &str) -> bool {
+    let max = match conductor.session(conductor_run_id) {
+        Some(s) => s.max_workers,
+        None => sqlx::query_scalar::<_, i64>("SELECT max_workers FROM conductor_sessions WHERE id = ?")
+            .bind(conductor_run_id)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .map(|m| m.max(1) as usize)
+            .unwrap_or(crate::conductor::DEFAULT_MAX_WORKERS),
+    };
+    running_workers(db, conductor_run_id).await.unwrap_or(0) < max
 }
 
 /// Tell the desktop (and Remote Control's run list) the interrupted set changed.
@@ -646,6 +741,77 @@ mod tests {
             .await
             .unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn a_clean_quit_cancels_only_the_live_runs_and_their_sessions() {
+        let db = setup().await;
+        for (id, status) in [("live", "running"), ("other-build", "running")] {
+            sqlx::query("INSERT INTO runs (id, project_id, type, status, engine, created_at) VALUES (?, 'p1', 'session', ?, 'claude', 'c')")
+                .bind(id)
+                .bind(status)
+                .execute(&db)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO conductor_sessions (id, project_id, status, created_at) VALUES (?, 'p1', 'running', 'c')")
+                .bind(id)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let n = mark_quit_cancelled(&db, &ids(&["live", "solo"])).await.unwrap();
+        assert_eq!(n, 1, "an interrupted run named by mistake is left alone");
+        let status = |table: &'static str, id: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(&format!("SELECT status FROM {table} WHERE id = ?"))
+                    .bind(id)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(status("runs", "live").await, "cancelled");
+        assert_eq!(status("conductor_sessions", "live").await, "cancelled");
+        assert_eq!(status("runs", "other-build").await, "running", "not this app's live run");
+        assert_eq!(status("runs", "solo").await, "interrupted");
+        // The next launch then has nothing of this session to call interrupted.
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE id = 'live' AND status = 'running'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_run_taken_up_elsewhere_is_not_a_failure() {
+        assert_eq!(classify(Ok(())), (ResumeOutcome::Resumed, None));
+        assert_eq!(
+            classify(Err(format!("{} (resume under way)", crate::commands::runs::RUN_ALREADY_ACTIVE))),
+            (ResumeOutcome::NotInterrupted, None)
+        );
+        assert_eq!(classify(Err("boom".into())), (ResumeOutcome::Failed, Some("boom".into())));
+    }
+
+    #[tokio::test]
+    async fn the_wake_path_sees_an_interrupted_conductor() {
+        let db = setup().await;
+        assert!(crate::conductor::tools::conductor_is_interrupted(&db, "c").await);
+        sqlx::query("UPDATE runs SET status = 'running' WHERE id = 'c'").execute(&db).await.unwrap();
+        assert!(!crate::conductor::tools::conductor_is_interrupted(&db, "c").await);
+        assert!(!crate::conductor::tools::conductor_is_interrupted(&db, "missing").await);
+    }
+
+    #[tokio::test]
+    async fn a_worker_resumed_alone_respects_its_conductors_cap() {
+        let db = setup().await;
+        let cst = ConductorState::new();
+        sqlx::query("UPDATE conductor_sessions SET max_workers = 1 WHERE id = 'c'").execute(&db).await.unwrap();
+        assert!(worker_slot_free(&db, &cst, "c").await, "no worker running yet");
+        sqlx::query("UPDATE runs SET status = 'running' WHERE id = 'w-done'").execute(&db).await.unwrap();
+        assert!(!worker_slot_free(&db, &cst, "c").await, "the one slot is taken");
+        // No session row: the default cap applies.
+        assert!(worker_slot_free(&db, &cst, "unknown").await);
     }
 
     #[tokio::test]

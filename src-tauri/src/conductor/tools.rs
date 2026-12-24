@@ -1412,6 +1412,19 @@ pub async fn on_run_finished(app: &tauri::AppHandle, run_id: &str) {
 /// If `worker_run_id` is a worker of a live (tracked) conductor, wake that
 /// conductor. No-op when the run isn't a worker or its conductor is a
 /// finished/forgotten session.
+/// Whether `conductor_run_id`'s run is `interrupted` (left by a crash and not
+/// resumed yet): no wake may take it up.
+pub(crate) async fn conductor_is_interrupted(db: &Db, conductor_run_id: &str) -> bool {
+    sqlx::query_scalar::<_, String>("SELECT status FROM runs WHERE id = ?")
+        .bind(conductor_run_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(crate::runs::recovery::INTERRUPTED)
+}
+
 async fn wake_conductor_for_worker(
     app: &tauri::AppHandle,
     cst: &crate::conductor::ConductorState,
@@ -1435,6 +1448,13 @@ async fn wake_conductor_for_worker(
     let Some(conductor_run_id) = row.get::<Option<String>, _>("conductor_run_id") else {
         return;
     };
+
+    // A conductor a crash interrupted is the user's to resume (recovery, which
+    // resumes it last with its workers' outcomes): a worker resumed on its own
+    // must not take it up behind the user's back.
+    if conductor_is_interrupted(&db, &conductor_run_id).await {
+        return;
+    }
 
     // Only wake a conductor tracked in memory — it has a live token so the
     // resumed run keeps its `session_*` tools. Sessions from before a restart
@@ -1483,6 +1503,8 @@ async fn wake_conductor(
         return;
     }
     let alive = match worker_status(&db, conductor_run_id).await {
+        // Interrupted: recovery owns it (see `wake_conductor_for_worker`).
+        Ok(s) if s == crate::runs::recovery::INTERRUPTED => return,
         Ok(s) => s == "running",
         Err(_) => return,
     };
