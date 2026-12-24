@@ -228,7 +228,15 @@ test('parseBackendConfigArgs (M2)', () => {
     fs.writeFileSync(path.join(dir, 'k.json'), `{"bucket": "b", "${key}": "v"}`)
     assert.deepEqual(parseBackendConfigArgs(['init', '-backend-config=k.json'], dir).hits, [`backend-config:${key}`])
   }
+  // Both the HCL and the JSON checks apply whatever the extension (N1).
   fs.writeFileSync(path.join(dir, 'p.JSON'), '{\n  "bucket": "b",\n  "profile": "json-prof"\n}\n')
   assert.deepEqual(parseBackendConfigArgs(['init', '-backend-config', 'p.JSON'], dir), { hits: [], tfProfiles: ['json-prof'] })
+  fs.writeFileSync(path.join(dir, 'hcl.JSON'), 'bucket = "b"\nprofile = "hcl-prof"\nshared_credentials_file = "~/.aws/credentials"\n')
+  assert.deepEqual(parseBackendConfigArgs(['init', '-backend-config=hcl.JSON'], dir), { hits: ['backend-config:shared_credentials_file'], tfProfiles: ['hcl-prof'] })
+  fs.writeFileSync(path.join(dir, 'j.tfbackend'), '{"bucket": "b", "token": "t", "profile": "jp"}')
+  assert.deepEqual(parseBackendConfigArgs(['init', '-backend-config=j.tfbackend'], dir), { hits: ['backend-config:token'], tfProfiles: ['jp'] })
+  // Unicode-escaped JSON key names are decoded (N2).
+  fs.writeFileSync(path.join(dir, 'u.json'), '{"bucket": "b", "\\u0073hared_config_files": ["~/.aws/config"], "\\u0070rofile": "esc-prof"}')
+  assert.deepEqual(parseBackendConfigArgs(['init', '-backend-config=u.json'], dir), { hits: ['backend-config:shared_config_files'], tfProfiles: ['esc-prof'] })
   fs.rmSync(dir, { recursive: true, force: true })
 })

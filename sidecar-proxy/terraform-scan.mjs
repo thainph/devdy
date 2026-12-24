@@ -109,6 +109,52 @@ export function stripHclComments(text) {
   return out
 }
 
+/**
+ * Walk every decoded key of a parsed JSON value (so `"\u0073hared_…"` is seen
+ * as `shared_…`), calling `onKey(key, value)` for each object entry.
+ * @param {unknown} v
+ * @param {(key: string, value: unknown) => void} onKey
+ */
+function walkJsonKeys(v, onKey, depth = 0) {
+  if (depth > 64 || v === null || typeof v !== 'object') return
+  if (Array.isArray(v)) {
+    for (const x of v) walkJsonKeys(x, onKey, depth + 1)
+    return
+  }
+  for (const [k, x] of Object.entries(v)) {
+    onKey(k, x)
+    walkJsonKeys(x, onKey, depth + 1)
+  }
+}
+
+/**
+ * Decoded-key scan of a JSON document: which of `keys` appear, and the
+ * literal string `profile` values. `null` when the text is not valid JSON.
+ * @param {string} text
+ * @param {string[]} keys
+ * @returns {{keys: string[], profiles: string[]} | null}
+ */
+function jsonKeyScan(text, keys) {
+  let doc
+  try {
+    doc = JSON.parse(text)
+  } catch {
+    return null
+  }
+  const found = []
+  const profiles = []
+  walkJsonKeys(doc, (k, x) => {
+    if (keys.includes(k) && !found.includes(k)) found.push(k)
+    if (k === 'profile' && typeof x === 'string') {
+      const t = x.trim()
+      if (t && !t.includes('${') && !t.includes('%{')) profiles.push(t)
+    }
+  })
+  return { keys: found, profiles }
+}
+
+const TF_LOCAL_CONFIG_KEYS = ['shared_config_files', 'shared_credentials_files', 'shared_credentials_file']
+
 // Literal `profile = "x"` (provider / backend). Interpolated values and
 // commented-out lines are skipped.
 const MAX_PROFILES = 32
@@ -190,8 +236,19 @@ export function scanTerraformConfig(workDir) {
         continue
       }
       for (const kind of isJson ? jsonKinds(text) : hclKinds(text)) add(external, p, kind)
-      if ((isJson ? JSON_LOCAL_CONFIG_RE : TF_LOCAL_CONFIG_RE).test(text)) add(localConfig, p, 'aws.local_config')
-      for (const v of profileLiterals(text, isJson)) {
+      const found = profileLiterals(text, isJson)
+      let localHit = (isJson ? JSON_LOCAL_CONFIG_RE : TF_LOCAL_CONFIG_RE).test(text)
+      if (isJson) {
+        // Decoded keys too: a `\u`-escaped key name defeats the regex.
+        const decoded = jsonKeyScan(text, TF_LOCAL_CONFIG_KEYS)
+        if (decoded === null) fail(p, 'unparseable-json')
+        else {
+          if (decoded.keys.length) localHit = true
+          found.push(...decoded.profiles)
+        }
+      }
+      if (localHit) add(localConfig, p, 'aws.local_config')
+      for (const v of found) {
         if (profiles.length < MAX_PROFILES && !profiles.includes(v)) profiles.push(v)
       }
       for (const src of localSources(text, isJson)) {
@@ -286,12 +343,21 @@ export function parseBackendConfigArgs(argv, cwd, readFile = (p) => fs.readFileS
       addHit('backend-config:unreadable')
       continue
     }
-    const isJson = v.toLowerCase().endsWith('.json')
-    // Key guard on the raw text (no comment stripping: fail-closed).
-    const m = (isJson ? BACKEND_JSON_KEY_RE : BACKEND_FILE_KEY_RE).exec(text)
-    if (m) addHit(`backend-config:${m[1]}`)
-    const profileText = isJson ? text : stripHclComments(text)
-    for (const pm of profileText.matchAll(isJson ? BACKEND_JSON_PROFILE_RE : BACKEND_FILE_PROFILE_RE)) addProfile(pm[1])
+    // Terraform does not go by the file extension, so every file gets both the
+    // HCL and the JSON checks. Key guards run on the raw text (no comment
+    // stripping: fail-closed).
+    for (const re of [BACKEND_FILE_KEY_RE, BACKEND_JSON_KEY_RE]) {
+      const m = re.exec(text)
+      if (m) addHit(`backend-config:${m[1]}`)
+    }
+    for (const pm of stripHclComments(text).matchAll(BACKEND_FILE_PROFILE_RE)) addProfile(pm[1])
+    for (const pm of text.matchAll(BACKEND_JSON_PROFILE_RE)) addProfile(pm[1])
+    // Valid JSON: decoded keys as well (`\u`-escaped key names).
+    const decoded = jsonKeyScan(text, BACKEND_CONFIG_KEYS)
+    if (decoded) {
+      for (const k of decoded.keys) addHit(`backend-config:${k}`)
+      for (const pv of decoded.profiles) addProfile(pv)
+    }
   }
   return { hits, tfProfiles }
 }

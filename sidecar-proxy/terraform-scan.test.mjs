@@ -153,3 +153,18 @@ test('profile literals inside comments are ignored; strings with // are kept', a
   assert.deepEqual([...scanTerraformAwsProfiles(root)].sort(), ['after-url', 'real'])
   assert.equal(stripHclComments('a = "http://x" // c\nb = "q\\"#" # d'), 'a = "http://x" \nb = "q\\"#" ')
 })
+
+test('.tf.json: unicode-escaped keys are decoded; invalid JSON is a hit (N2)', async () => {
+  const { scanTerraformConfig } = await import('./terraform-scan.mjs')
+  const root = fixture({
+    'esc.tf.json': '{"provider": {"aws": {"\\u0073hared_config_files": ["~/.aws/config"]}}}',
+    'prof.tf.json': '{"terraform": {"backend": {"s3": {"\\u0070rofile": "esc-prof"}}}}',
+  })
+  const r = scanTerraformConfig(root)
+  assert.deepEqual(r.localConfig.hits, ['esc.tf.json:aws.local_config'])
+  assert.deepEqual(r.profiles, ['esc-prof'])
+  const bad = fixture({ 'bad.tf.json': '{"provider": ' })
+  const b = scanTerraformConfig(bad)
+  assert.equal(b.localConfig.detected, true)
+  assert.deepEqual(b.localConfig.hits, ['bad.tf.json:unparseable-json'])
+})
