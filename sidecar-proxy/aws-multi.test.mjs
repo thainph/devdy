@@ -220,5 +220,15 @@ test('parseBackendConfigArgs (M2)', () => {
   assert.deepEqual(parseBackendConfigArgs(['init', '-backend-config=a.tfbackend'], dir).hits, ['backend-config:shared_config_files'])
   assert.deepEqual(parseBackendConfigArgs([`-chdir=${dir}`, 'init', '-backend-config', 'b.tfbackend'], '/'), { hits: [], tfProfiles: ['y'] })
   assert.deepEqual(parseBackendConfigArgs(['init', '-backend-config=missing.tfbackend'], dir).hits, ['backend-config:unreadable'])
+  // One-line / commented forms in an HCL file.
+  fs.writeFileSync(path.join(dir, 'c.tfbackend'), 'bucket = "b" # profile = "hidden"\n// profile = "hidden2"\n')
+  assert.deepEqual(parseBackendConfigArgs(['init', '-backend-config=c.tfbackend'], dir), { hits: [], tfProfiles: [] })
+  // JSON backend-config files: every flagged key, plus `profile` for inference.
+  for (const key of ['shared_config_files', 'shared_credentials_files', 'shared_credentials_file', 'access_key', 'secret_key', 'token']) {
+    fs.writeFileSync(path.join(dir, 'k.json'), `{"bucket": "b", "${key}": "v"}`)
+    assert.deepEqual(parseBackendConfigArgs(['init', '-backend-config=k.json'], dir).hits, [`backend-config:${key}`])
+  }
+  fs.writeFileSync(path.join(dir, 'p.JSON'), '{\n  "bucket": "b",\n  "profile": "json-prof"\n}\n')
+  assert.deepEqual(parseBackendConfigArgs(['init', '-backend-config', 'p.JSON'], dir), { hits: [], tfProfiles: ['json-prof'] })
   fs.rmSync(dir, { recursive: true, force: true })
 })

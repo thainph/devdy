@@ -69,16 +69,53 @@ export function terraformWorkDir(argv, cwd) {
 // AWS provider / S3 backend keys that point at the user's local AWS config
 // files (plan §3.5 / N2). Only these three are flagged in `.tf` files:
 // `token` / `access_key` are also keys of github/vault/azurerm blocks and the
-// regex scanner cannot tell blocks apart.
-const TF_LOCAL_CONFIG_RE = /^\s*(shared_config_files|shared_credentials_files|shared_credentials_file)\s*=/m
+// regex scanner cannot tell blocks apart. Not anchored at line start, so a
+// one-line block (`provider "aws" { shared_config_files = [...] }`) is caught;
+// comments are NOT stripped here: a false positive only denies (fail-closed).
+const TF_LOCAL_CONFIG_RE = /(?:^|[{;,\s])(shared_config_files|shared_credentials_files?)\s*=/m
 const JSON_LOCAL_CONFIG_RE = /"(shared_config_files|shared_credentials_files|shared_credentials_file)"\s*:/
 
-// Literal `profile = "x"` (provider / backend). Interpolated values are skipped.
+/**
+ * Remove HCL comments (`# …`, `// …` to end of line, `/* … *\/`) while keeping
+ * string literals intact (`"http://x"` is not a comment). Used only before
+ * matching `profile`, so a commented-out profile cannot widen the account
+ * set; an unterminated block comment strips to the end (narrows, never widens).
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripHclComments(text) {
+  let out = ''
+  let i = 0
+  const n = text.length
+  while (i < n) {
+    const c = text[i]
+    if (c === '"') {
+      let j = i + 1
+      while (j < n && text[j] !== '"' && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1
+      out += text.slice(i, Math.min(j + 1, n))
+      i = j + 1
+    } else if (c === '#' || (c === '/' && text[i + 1] === '/')) {
+      while (i < n && text[i] !== '\n') i++
+    } else if (c === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2)
+      const stop = end < 0 ? n : end + 2
+      out += text.slice(i, stop).replace(/[^\n]/g, '') // keep line numbers
+      i = stop
+    } else {
+      out += c
+      i++
+    }
+  }
+  return out
+}
+
+// Literal `profile = "x"` (provider / backend). Interpolated values and
+// commented-out lines are skipped.
 const MAX_PROFILES = 32
 function profileLiterals(text, isJson) {
   const re = isJson ? /"profile"\s*:\s*"([^"\n]*)"/g : /\bprofile\s*=\s*"([^"\n]*)"/g
   const out = []
-  for (const m of text.matchAll(re)) {
+  for (const m of (isJson ? text : stripHclComments(text)).matchAll(re)) {
     const v = m[1].trim()
     if (v && !v.includes('${') && !v.includes('%{')) out.push(v)
   }
@@ -198,8 +235,11 @@ export const BACKEND_CONFIG_KEYS = [
   'secret_key',
   'token',
 ]
-const BACKEND_FILE_KEY_RE = new RegExp(`^\\s*(${BACKEND_CONFIG_KEYS.join('|')})\\s*=`, 'm')
-const BACKEND_FILE_PROFILE_RE = /^\s*profile\s*=\s*"([^"\n]*)"/gm
+const BACKEND_FILE_KEY_RE = new RegExp(`(?:^|[{;,\\s])(${BACKEND_CONFIG_KEYS.join('|')})\\s*=`, 'm')
+const BACKEND_FILE_PROFILE_RE = /(?:^|[{;,\s])profile\s*=\s*"([^"\n]*)"/gm
+// `-backend-config=backend.json`: terraform accepts JSON files too.
+const BACKEND_JSON_KEY_RE = new RegExp(`"(${BACKEND_CONFIG_KEYS.join('|')})"\\s*:`)
+const BACKEND_JSON_PROFILE_RE = /"profile"\s*:\s*"([^"\n]*)"/g
 
 /**
  * Read the `-backend-config` values of a `terraform init` (`-backend-config=V`,
@@ -246,9 +286,12 @@ export function parseBackendConfigArgs(argv, cwd, readFile = (p) => fs.readFileS
       addHit('backend-config:unreadable')
       continue
     }
-    const m = BACKEND_FILE_KEY_RE.exec(text)
+    const isJson = v.toLowerCase().endsWith('.json')
+    // Key guard on the raw text (no comment stripping: fail-closed).
+    const m = (isJson ? BACKEND_JSON_KEY_RE : BACKEND_FILE_KEY_RE).exec(text)
     if (m) addHit(`backend-config:${m[1]}`)
-    for (const pm of text.matchAll(BACKEND_FILE_PROFILE_RE)) addProfile(pm[1])
+    const profileText = isJson ? text : stripHclComments(text)
+    for (const pm of profileText.matchAll(isJson ? BACKEND_JSON_PROFILE_RE : BACKEND_FILE_PROFILE_RE)) addProfile(pm[1])
   }
   return { hits, tfProfiles }
 }

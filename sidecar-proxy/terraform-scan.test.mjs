@@ -120,3 +120,36 @@ test('aws.local_config: shared_* keys hit; other providers\' token/access_key do
   })
   assert.deepEqual(scanTerraformConfig(clean).localConfig, { detected: false, hits: [] })
 })
+
+test('aws.local_config: one-line blocks and commented keys still hit (fail-closed)', async () => {
+  const { scanTerraformConfig } = await import('./terraform-scan.mjs')
+  const root = fixture({
+    'p.tf': 'provider "aws" { shared_config_files = ["~/.aws/config"] }\n',
+    'b.tf': 'terraform { backend "s3" { shared_credentials_file = "~/.aws/credentials" } }\n',
+    'c.tf': 'provider "aws" {\n  # shared_credentials_files = ["x"]\n}\n',
+  })
+  const r = scanTerraformConfig(root).localConfig
+  assert.deepEqual([...r.hits].sort(), ['b.tf:aws.local_config', 'c.tf:aws.local_config', 'p.tf:aws.local_config'])
+  // A longer identifier that merely ends with the key is not a hit.
+  const clean = fixture({ 'main.tf': 'locals { my_shared_config_files = [] }\n' })
+  assert.equal(scanTerraformConfig(clean).localConfig.detected, false)
+})
+
+test('profile literals inside comments are ignored; strings with // are kept', async () => {
+  const { scanTerraformAwsProfiles, stripHclComments } = await import('./terraform-scan.mjs')
+  const root = fixture({
+    'main.tf': [
+      'provider "aws" {',
+      '  # profile = "hash-comment"',
+      '  // profile = "slash-comment"',
+      '  /* profile = "block-comment"',
+      '     profile = "block-comment-2" */',
+      '  profile = "real" # trailing comment',
+      '}',
+      'data "x" "y" { url = "https://example.com/a#b" }',
+      'provider "aws" { profile = "after-url" } /* unterminated profile = "tail"',
+    ].join('\n'),
+  })
+  assert.deepEqual([...scanTerraformAwsProfiles(root)].sort(), ['after-url', 'real'])
+  assert.equal(stripHclComments('a = "http://x" // c\nb = "q\\"#" # d'), 'a = "http://x" \nb = "q\\"#" ')
+})
