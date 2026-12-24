@@ -3139,6 +3139,53 @@ mod tests {
         }
     }
 
+    /// The multi-account wire contract as the shim / helper spell it: every
+    /// field they send or read must be a field the broker knows.
+    #[tokio::test]
+    async fn aws_multi_wire_matches_the_shim_field_names() {
+        const SHIM: &str = include_str!("../../../../sidecar-proxy/shim.mjs");
+        const HELPER: &str = include_str!("../../../../sidecar-proxy/devdy-aws-cred.mjs");
+        const AWS_MULTI: &str = include_str!("../../../../sidecar-proxy/aws-multi.mjs");
+        for f in ["aws_multi", "aws_accounts", "aws_profile_aliases", "aws_tf_profiles", "tf_aws_local_config", "tf_aws_local_config_hits", "aws_unmatched_profiles"] {
+            assert!(SHIM.contains(f), "shim.mjs does not use {f}");
+        }
+        for f in ["aws_grant", "aws_account_index", "aws_access_key_id", "aws_secret_access_key", "aws_session_token", "aws_expiration"] {
+            assert!(HELPER.contains(f), "devdy-aws-cred.mjs does not use {f}");
+        }
+        for f in ["grant", "default_index", "accounts", "profiles", "sandbox_region", "unmatched_profiles", "warnings"] {
+            assert!(SHIM.contains(f) || AWS_MULTI.contains(f), "the shim does not read aws_multi.{f}");
+        }
+        // And the broker parses what the shim sends / emits what it reads.
+        let req: BrokerRequest = serde_json::from_value(json!({
+            "project_id": "p1", "tool": "terraform", "argv": [], "aws_multi": true, "aws_accounts": ["a"],
+            "aws_profile_aliases": [{"profile": "x", "account": "a"}], "aws_tf_profiles": ["y"],
+            "tf_aws_local_config": true, "tf_aws_local_config_hits": ["h"], "aws_grant": "g", "aws_account_index": 1,
+        }))
+        .unwrap();
+        assert!(req.aws_multi && req.tf_aws_local_config && req.aws_account_index == Some(1));
+        let resp = BrokerResponse {
+            aws_multi: Some(aws_multi::AwsMultiResp {
+                grant: "g".into(),
+                default_index: 0,
+                sandbox_region: Some("ap-northeast-1".into()),
+                accounts: vec![],
+                profiles: vec![],
+                unmatched_profiles: vec![],
+                warnings: vec![],
+            }),
+            aws_unmatched_profiles: Some(vec![]),
+            aws_expiration: Some("e".into()),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&resp).unwrap();
+        for k in ["aws_multi", "aws_unmatched_profiles", "aws_expiration"] {
+            assert!(v.get(k).is_some(), "{k}");
+        }
+        for k in ["grant", "default_index", "accounts", "profiles", "sandbox_region", "unmatched_profiles", "warnings"] {
+            assert!(v["aws_multi"].get(k).is_some(), "{k}");
+        }
+    }
+
     #[test]
     fn mark_run_gone_survives_poisoned_map() {
         // Other grant tests must not see the map poisoned meanwhile.
