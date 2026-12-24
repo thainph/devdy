@@ -27,6 +27,7 @@ import { IS_MAC, registerMenuAction } from '@/lib/appMenu'
 import { invoke } from '@/lib/tauri'
 import { useScrollJumpDiag } from '@/composables/useScrollJumpDiag'
 import { useFollowAfterSend } from '@/composables/useFollowAfterSend'
+import { useScrollJumpGuard } from '@/composables/useScrollJumpGuard'
 import { useScrollMemory } from '@/composables/useScrollMemory'
 import { tailMark } from '@/lib/sessionLanding'
 import { useRunTranscript, TRANSCRIPT_PAGE_STEP } from '@/composables/useRunTranscript'
@@ -672,6 +673,9 @@ const convRef = ref<InstanceType<typeof RunConversation> | null>(null)
 const historyRailRef = ref<InstanceType<typeof RunHistoryRail> | null>(null)
 const convEl = computed(() => convRef.value?.el ?? null)
 const follow = useFollowAfterSend(convEl)
+// The transcript jumping to the top on its own (WebKit, around turn ends):
+// put the reader back. Programmatic moves call `jumpGuard.allow()` first.
+const jumpGuard = useScrollJumpGuard({ scrollEl: convEl, following: () => follow.following.value })
 // Temporary: logs the transcript jumping to the top on its own (see the composable).
 useScrollJumpDiag({
   scrollers: () => [convEl.value],
@@ -927,6 +931,7 @@ async function showLaterHistory() {
 // paging back from the tail. `seq` is that prompt's index in the session.
 async function jumpToHistoryOffset(offset: number, seq = 0) {
   follow.onUserScrollUp() // navigating to a specific offset ends follow
+  jumpGuard.allow()
   scrollMemory.noteTail() // the window opened there may not hold the end
   const tr = transcriptRef.value
   if (!tr) return
@@ -1766,6 +1771,7 @@ function goToTurn(entryIndex: number, smooth = false) {
 async function jumpToSessionTurn(seq: number, smooth = false) {
   if (seq < 0 || seq >= navTurns.value.length) return
   follow.onUserScrollUp() // navigating to a specific prompt ends follow
+  jumpGuard.allow()
 
   // Already in the loaded window → just scroll, no reload.
   const localIfLoaded = seq - loadedTurnOffset.value
@@ -1971,6 +1977,7 @@ onBeforeUnmount(() => {
 const TOOL_FLASH = ['ring-2', 'ring-primary/40', 'rounded-md']
 async function showToolInChat(toolId: string) {
   follow.onUserScrollUp() // jumping to a specific tool ends follow
+  jumpGuard.allow()
   const find = () =>
     turnScrollEl.value?.querySelector<HTMLElement>(`[data-tool-id="${CSS.escape(toolId)}"]`) ?? null
   const runId = currentRunId.value
@@ -2033,6 +2040,7 @@ function schedulePositionCheck() {
 // so the newest part is read first (and the stream followed again if live).
 async function scrollToLatest() {
   const tr = transcriptRef.value
+  jumpGuard.allow()
   if (tr && tr.hasNewer.value) {
     const runId = tr.runId
     await tr.openLatest()
@@ -2043,6 +2051,9 @@ async function scrollToLatest() {
 }
 
 function onConvScroll() {
+  // A jump to the top on its own (being put back): not the reader's position,
+  // and must not pull in older pages.
+  if (jumpGuard.onScroll()) return
   // The floating translate button is anchored to a viewport rect that scrolling
   // invalidates — hide it (the popover, once open, dismisses on its own).
   clearTranslateTrigger()
@@ -2128,6 +2139,7 @@ function captureSelectionAsTodo() {
 /** Show a run just opened at its latest output and follow it, or where the
  * reader just left it (see `lib/sessionLanding.ts`). */
 async function landRun(id: string, tr: object) {
+  jumpGuard.allow()
   if (scrollMemory.canRestore(id)) {
     follow.onUserScrollUp()
     const back = await scrollMemory.restore(id)
@@ -2157,6 +2169,7 @@ watch([currentRunId, transcriptRef], ([id, tr]) => {
 })
 watch(currentRunId, (id) => {
   follow.onSwitchRun()
+  jumpGuard.reset()
   scrollActiveSessionIntoView()
   closeRunSettingsMenu()
   clearTranslateTrigger()
