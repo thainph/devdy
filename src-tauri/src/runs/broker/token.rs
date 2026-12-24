@@ -1699,7 +1699,7 @@ async fn cloud_account_lines(db: &Db, project_id: &str) -> Vec<String> {
         });
         lines.push(
             "A multi-account terraform credential session lasts at most 12 hours and ends 10 minutes \
-             after the run stops; if terraform reports `aws_multi_session`, run the terraform command \
+             after the current turn ends (background terraform included); if terraform reports `aws_multi_session`, run the terraform command \
              again."
                 .to_string(),
         );
@@ -2719,7 +2719,7 @@ mod tests {
         }
         let ctx = build_account_context(&db, "p1", None).await.unwrap();
         assert!(ctx.contains("DEVDY_AWS_ACCOUNTS='<label>,<tf-profile>=<label>' terraform plan"), "{ctx}");
-        assert!(ctx.contains("at most 12 hours and ends 10 minutes after the run stops"), "{ctx}");
+        assert!(ctx.contains("at most 12 hours and ends 10 minutes after the current turn ends (background terraform included)"), "{ctx}");
     }
 
     async fn cloudflare_db() -> Db {
