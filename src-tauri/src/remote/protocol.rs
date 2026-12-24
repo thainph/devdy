@@ -1011,6 +1011,21 @@ pub enum StreamPayload {
         project_id: String,
         repos: Vec<FetchRepo>,
     },
+    /// The sessions a crash / power loss interrupted ([`FEATURE_RUN_RECOVERY`]):
+    /// the answer to `interrupted_runs_list` (sent just before its ack), and
+    /// pushed without a `command_id` whenever the interrupted set changes.
+    InterruptedRuns {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command_id: Option<String>,
+        runs: Vec<InterruptedRunWire>,
+    },
+    /// What `interrupted_runs_resume` did, one outcome per run (sent just
+    /// before its ack, whose `count` is the number resumed).
+    InterruptedResumed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command_id: Option<String>,
+        results: Vec<InterruptedResumeWire>,
+    },
     /// What one session is linked to — Slack threads, notes, todos (the
     /// desktop RunView's header menus); pushed on `run_links_list` and after a
     /// `linked_run_link` ([`FEATURE_RUN_LINKS`]). A kind the Controller did
@@ -1957,6 +1972,13 @@ pub const FEATURE_BUDGET_OVERRIDE: &str = "budget_override";
 /// [`StreamPayload::FetchRepos`]) and `run_fetch` (acked with the new run).
 pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 
+/// Power-loss recovery: `interrupted_runs_list` (read budget),
+/// `interrupted_runs_resume` / `interrupted_runs_dismiss` (command budget,
+/// idempotent per `client_msg_id`), [`StreamPayload::InterruptedRuns`] /
+/// [`StreamPayload::InterruptedResumed`]. Under the client's `run_actions`
+/// flag and `multi_run`.
+pub const FEATURE_RUN_RECOVERY: &str = "run_recovery";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
@@ -1975,7 +1997,7 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// a run's whole-session prompt index (with forward history pages),
 /// Settings-driven runs (model pin only), Discord threads and the Slack
 /// accounts.
-pub const HOST_FEATURES: [&str; 53] = [
+pub const HOST_FEATURES: [&str; 54] = [
     "data",
     "inbox",
     "remember",
@@ -2029,6 +2051,7 @@ pub const HOST_FEATURES: [&str; 53] = [
     FEATURE_DISCORD_THREADS,
     FEATURE_SLACK_ACCOUNTS,
     FEATURE_MY_PRS,
+    FEATURE_RUN_RECOVERY,
 ];
 
 /// What this Host advertises when the Controller may switch the engine of a
@@ -2298,6 +2321,57 @@ pub struct FetchRepo {
     /// None when the repo has no provider coordinates (it can't be fetched from).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+}
+
+/// One interrupted session ([`StreamPayload::InterruptedRuns`]). No paths: its
+/// worktree goes out as the folder name only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InterruptedRunWire {
+    pub run_id: String,
+    pub project_id: String,
+    pub project_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub run_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_number: Option<i64>,
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_name: Option<String>,
+    /// RFC3339: when the interruption was noticed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_at: Option<String>,
+    /// Has a CLI session to resume.
+    pub resumable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conductor_run_id: Option<String>,
+    /// Its interrupted workers (a conductor).
+    #[serde(default)]
+    pub worker_ids: Vec<String>,
+    /// Uncommitted changes in its working directory (None = unknown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_changed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_untracked: Option<u32>,
+}
+
+/// One run's outcome in [`StreamPayload::InterruptedResumed`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InterruptedResumeWire {
+    pub run_id: String,
+    /// `resumed` | `not_resumable` | `not_interrupted` | `cap_reached` | `failed`.
+    pub outcome: String,
+    /// The conductor a worker was resumed (or not) with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conductor_run_id: Option<String>,
+    /// A short code for `failed` (`run_active`, `over_budget`, `engine_*`,
+    /// `worktree_missing`, `session_missing`, `resume_failed`…), never raw text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// One project the Controller can start a run in.
@@ -2674,7 +2748,8 @@ pub struct CmdPayload {
     /// `run_history_list`: rows wanted (the Host caps it).
     #[serde(default)]
     pub limit: Option<u32>,
-    /// `runs_mark_unread`: the runs to mark unread (an Undo of mark-all-read).
+    /// `runs_mark_unread`: the runs to mark unread (an Undo of mark-all-read);
+    /// `interrupted_runs_resume` / `interrupted_runs_dismiss`: the runs to act on.
     #[serde(default)]
     pub run_ids: Option<Vec<String>>,
     // ---- Background processes ([`FEATURE_PROCESS_FORCE`]) ----
@@ -2801,7 +2876,8 @@ mod tests {
                 "codex_accounts",
                 "discord_threads",
                 "slack_accounts",
-                "my_prs"
+                "my_prs",
+                "run_recovery"
             ])
         );
     }
