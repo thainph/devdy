@@ -398,6 +398,97 @@ pub fn escalate_terraform_external_code(
     ))
 }
 
+/// `-backend-config` keys that point terraform at the user's local AWS config
+/// or carry static credentials. A `-backend-config` (k=v or file) naming one of
+/// them makes any evaluating terraform command ask (plan §3.5 / §4.4).
+pub const TF_AWS_LOCAL_CONFIG_KEYS: [&str; 6] = [
+    "shared_config_files",
+    "shared_credentials_files",
+    "shared_credentials_file",
+    "access_key",
+    "secret_key",
+    "token",
+];
+
+/// The `k` of every `init -backend-config[=| ]k=v` whose key is one of
+/// [`TF_AWS_LOCAL_CONFIG_KEYS`], as `backend-config:<k>` labels. Parsed here
+/// independently of the shim (an old or bypassed shim still escalates), and
+/// without [`split_argv`] so a split `-backend-config k=v` token is seen. Pure.
+pub fn terraform_backend_config_kv_hits(argv: &[String]) -> Vec<String> {
+    // Global options (`-chdir=…`) come before the subcommand.
+    let Some(cmd_at) = argv.iter().position(|a| !a.starts_with('-')) else {
+        return Vec::new();
+    };
+    if !argv[cmd_at].eq_ignore_ascii_case("init") {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    let mut i = cmd_at + 1;
+    while i < argv.len() {
+        let a = argv[i].as_str();
+        let value = if a == "-backend-config" || a == "--backend-config" {
+            i += 1;
+            argv.get(i).map(String::as_str)
+        } else {
+            a.strip_prefix("-backend-config=").or_else(|| a.strip_prefix("--backend-config="))
+        };
+        if let Some((key, _)) = value.and_then(|v| v.split_once('=')) {
+            let ident = key.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if ident && TF_AWS_LOCAL_CONFIG_KEYS.contains(&key) {
+                let label = format!("backend-config:{key}");
+                if !hits.contains(&label) {
+                    hits.push(label);
+                }
+            }
+        }
+        i += 1;
+    }
+    hits
+}
+
+/// Escalate an `Allow` for a terraform command to `Ask` when its config can
+/// read the user's local AWS config / static credentials instead of the
+/// Devdy-provided ones: the shim found `shared_*_file(s)` in the `.tf` files or
+/// any hit in a `-backend-config` (`shim_flag`, labels in `hits`), or the argv
+/// itself carries such a `-backend-config k=v`. `fmt` / `version` / bare
+/// `-help` never touch credentials and stay as they are. This guards against
+/// mistakes; it is not a boundary (plan §8). Pure.
+pub fn escalate_terraform_aws_local_config(
+    decision: PolicyDecision,
+    argv: &[String],
+    shim_flag: bool,
+    hits: &[String],
+) -> PolicyDecision {
+    if decision != PolicyDecision::Allow {
+        return decision;
+    }
+    let (pos, _flags) = split_argv(argv);
+    match pos.first().map(String::as_str) {
+        None | Some("fmt" | "version") => return decision,
+        Some(_) => {}
+    }
+    let argv_hits = terraform_backend_config_kv_hits(argv);
+    if !shim_flag && argv_hits.is_empty() {
+        return decision;
+    }
+    let mut detail: Vec<String> = Vec::new();
+    for h in hits.iter().chain(argv_hits.iter()) {
+        let h: String = h.chars().filter(|c| !c.is_control()).take(120).collect();
+        if !h.is_empty() && !detail.contains(&h) && detail.len() < 5 {
+            detail.push(h);
+        }
+    }
+    let detail = if detail.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", detail.join(", "))
+    };
+    ask(&format!(
+        "terraform config/backend-config points at local AWS config or static credentials{detail} — needs confirmation"
+    ))
+}
+
 /// Deny a gh / glab call whose posted text (titles, bodies, `api` fields, body
 /// files, stdin) carries AI signatures — the shim scans it (`ai-trace.mjs`) and
 /// sends one label per hit, or a "cannot read" label when it could not check a
@@ -1506,6 +1597,75 @@ pub fn redacted_argv(tool: &str, argv: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sv(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn tf(a: &[&str], flag: bool) -> PolicyDecision {
+        let argv = sv(a);
+        let hits = if flag { sv(&["main.tf:aws.local_config"]) } else { Vec::new() };
+        escalate_terraform_aws_local_config(evaluate_policy("terraform", &argv), &argv, flag, &hits)
+    }
+
+    #[test]
+    fn tf_aws_local_config_tf_scope() {
+        // No shim flag and no -backend-config: plan stays Allow.
+        assert_eq!(tf(&["plan"], false), PolicyDecision::Allow);
+        assert_eq!(tf(&["init"], false), PolicyDecision::Allow);
+        // `token=` etc. in the .tf files never reach Rust as a flag (the shim
+        // only flags shared_*), so a plain plan with a non-AWS token is Allow.
+        assert_eq!(tf(&["-chdir=infra", "plan", "-var", "token=x"], false), PolicyDecision::Allow);
+    }
+
+    #[test]
+    fn tf_aws_local_config_shim_flag() {
+        for a in [&["plan"][..], &["validate"], &["init"], &["state", "list"], &["-chdir=x", "plan"]] {
+            match tf(a, true) {
+                PolicyDecision::Ask { reason } => {
+                    assert!(reason.contains("local AWS config"), "{reason}");
+                    assert!(reason.contains("main.tf:aws.local_config"), "{reason}");
+                }
+                other => panic!("{a:?}: expected ask, got {other:?}"),
+            }
+        }
+        for a in [&["fmt"][..], &["version"], &["-help"], &[]] {
+            assert_eq!(tf(a, true), PolicyDecision::Allow, "{a:?}");
+        }
+        // An existing Ask / Deny is unchanged.
+        let a = sv(&["apply"]);
+        let d = evaluate_policy("terraform", &a);
+        assert_eq!(escalate_terraform_aws_local_config(d.clone(), &a, true, &[]), d);
+    }
+
+    #[test]
+    fn tf_aws_local_config_backend_config_kv() {
+        for a in [
+            &["init", "-backend-config=shared_config_files=[\"~/.aws/config\"]"][..],
+            &["init", "-backend-config", "shared_credentials_file=x"],
+            &["-chdir=infra", "init", "--backend-config=token=x"],
+            &["init", "-backend-config=access_key=x"],
+            &["init", "-backend-config=secret_key=x", "-reconfigure"],
+        ] {
+            match tf(a, false) {
+                PolicyDecision::Ask { reason } => assert!(reason.contains("backend-config:"), "{reason}"),
+                other => panic!("{a:?}: expected ask, got {other:?}"),
+            }
+        }
+        for a in [
+            &["init", "-backend-config=profile=x"][..],
+            &["init", "-backend-config=bucket=b"],
+            &["init", "-backend-config", "prod.tfbackend"],
+            // Only `init` takes -backend-config.
+            &["plan", "-backend-config=token=x"],
+        ] {
+            assert_eq!(tf(a, false), PolicyDecision::Allow, "{a:?}");
+        }
+        assert_eq!(
+            terraform_backend_config_kv_hits(&sv(&["init", "-backend-config=token=a", "-backend-config", "token=b"])),
+            vec!["backend-config:token".to_string()]
+        );
+    }
 
     #[test]
     fn deny_ai_traces_blocks_on_hits_only() {
