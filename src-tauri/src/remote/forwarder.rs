@@ -1176,7 +1176,7 @@ const GIT_STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5
 
 /// A `git` command for a read-only probe of `root`: no credential helper, no
 /// fsmonitor, no prompt, no optional locks. Killed after `timeout` (`None`).
-async fn git_probe(root: &str, args: &[&str], timeout: std::time::Duration) -> Option<String> {
+pub(crate) async fn git_probe(root: &str, args: &[&str], timeout: std::time::Duration) -> Option<String> {
     let child = tokio::process::Command::new("git")
         .args(args)
         .current_dir(root)

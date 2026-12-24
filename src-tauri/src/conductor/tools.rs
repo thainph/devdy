@@ -1271,6 +1271,9 @@ fn normalize_status(status: &str) -> &'static str {
         "done" => "idle",
         "failed" => "failed",
         "cancelled" => "cancelled",
+        // Stopped by an app crash / power loss: idle, and `session_send`
+        // resumes it like any stopped worker.
+        "interrupted" => "interrupted",
         _ => "idle",
     }
 }

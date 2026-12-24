@@ -41,6 +41,7 @@ pub fn display_status(run_status: &str) -> &'static str {
         "running" => "running",
         "failed" | "error" => "failed",
         "cancelled" => "cancelled",
+        "interrupted" => "interrupted",
         _ => "idle",
     }
 }
@@ -379,6 +380,7 @@ mod tests {
         assert_eq!(display_status("failed"), "failed");
         assert_eq!(display_status("error"), "failed");
         assert_eq!(display_status("cancelled"), "cancelled");
+        assert_eq!(display_status("interrupted"), "interrupted");
     }
 
     #[test]

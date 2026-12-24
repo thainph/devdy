@@ -58,19 +58,24 @@ async fn drop_sync_triggers(pool: &Db) -> Result<()> {
 }
 
 /// Runs marked `running` in the DB but with no live process — left behind when a
-/// previous app session exited mid-run. Nothing from that session is driving
-/// them any more, so flip any leftover `running` rows to `cancelled` instead of
-/// leaving them stuck forever. Their processes did NOT necessarily die with the
-/// app: the background-process tracker (`procs::startup_sweep`) finds and stops
-/// or lists whatever is still alive.
+/// previous app session exited mid-run (crash, power loss, force quit). Nothing
+/// from that session is driving them any more, so flip any leftover `running`
+/// rows to `interrupted` (with `finished_at` = when this was noticed) instead
+/// of leaving them stuck forever. `interrupted` is distinct from `cancelled` (a
+/// user stop): the recovery dialog lists these and offers to resume them (see
+/// `runs::recovery`). Their processes did NOT necessarily die with the app:
+/// the background-process tracker (`procs::startup_sweep`) finds and stops or
+/// lists whatever is still alive.
 ///
 /// Conductor sessions still marked `running` are closed the same way, with
-/// their run's outcome: none of their runs is live any more (the in-process
-/// end of a run never touched this row), and `reconnect_running` only restores
-/// sessions of live runs — a stopped one is re-registered on its next resume.
+/// their run's outcome — `interrupted` for an interrupted conductor, so it
+/// stays resumable rather than closed: none of their runs is live any more
+/// (the in-process end of a run never touched this row), and
+/// `reconnect_running` only restores sessions of live runs — a stopped one is
+/// re-registered on its next resume.
 async fn reconcile_interrupted_runs(pool: &Db) -> Result<()> {
     let now = chrono::Utc::now().to_rfc3339();
-    sqlx::query("UPDATE runs SET status = 'cancelled', finished_at = ? WHERE status = 'running'")
+    sqlx::query("UPDATE runs SET status = 'interrupted', finished_at = ? WHERE status = 'running'")
         .bind(&now)
         .execute(pool)
         .await?;
@@ -80,6 +85,7 @@ async fn reconcile_interrupted_runs(pool: &Db) -> Result<()> {
                       WHEN 'done' THEN 'done'
                       WHEN 'failed' THEN 'failed'
                       WHEN 'error' THEN 'failed'
+                      WHEN 'interrupted' THEN 'interrupted'
                       ELSE 'cancelled' END,
            finished_at = COALESCE((SELECT r.finished_at FROM runs r WHERE r.id = conductor_sessions.id), ?)
          WHERE status = 'running'",
@@ -135,8 +141,17 @@ mod tests {
                 .unwrap();
         assert_eq!(rows[0].0, "bad");
         assert_eq!((rows[0].1.as_str(), rows[0].2.as_deref()), ("failed", Some("f")));
-        assert_eq!(rows[1].1, "cancelled", "the interrupted run's session");
+        assert_eq!(rows[1].1, "interrupted", "the interrupted run's session stays resumable");
         assert!(rows[1].2.is_some());
+        let run: (String, Option<String>) =
+            sqlx::query_as("SELECT status, finished_at FROM runs WHERE id = 'live'").fetch_one(&pool).await.unwrap();
+        assert_eq!(run.0, "interrupted", "a run left running is interrupted, not cancelled");
+        assert!(run.1.is_some(), "finished_at records when the interruption was noticed");
+        let others: Vec<String> = sqlx::query_scalar("SELECT status FROM runs WHERE id != 'live' ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(others, ["failed", "done"]);
         assert_eq!((rows[2].1.as_str(), rows[2].2.as_deref()), ("done", Some("f")));
     }
 

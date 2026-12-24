@@ -1081,7 +1081,7 @@ pub struct ConductorWorkerInfo {
     /// The run title without its `[role]` prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// `running` | `idle` | `failed` | `cancelled`.
+    /// `running` | `idle` | `failed` | `cancelled` | `interrupted`.
     pub status: String,
     /// The raw run status (`done`, `error`, `fetched` …).
     pub run_status: String,
@@ -1402,7 +1402,7 @@ pub struct LinkedRunWire {
     pub run_type: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ref_number: Option<i64>,
-    /// `fetched` | `running` | `done` | `failed` | `cancelled`.
+    /// `fetched` | `running` | `done` | `failed` | `cancelled` | `interrupted`.
     pub status: String,
     pub engine: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
