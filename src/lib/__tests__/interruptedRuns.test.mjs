@@ -87,3 +87,39 @@ test('summarizes a resume report per outcome', () => {
   assert.equal(s.failed, 1)
   assert.equal(s.cap_reached, 0)
 })
+
+test('toast messages count what did not resume and keep the first error', async () => {
+  const { resumeToastMessages } = await import('../interruptedRuns.ts')
+  const m = resumeToastMessages({
+    results: [
+      { run_id: 'a', outcome: 'resumed', conductor_run_id: null, error: null },
+      { run_id: 'b', outcome: 'cap_reached', conductor_run_id: 'a', error: null },
+      { run_id: 'c', outcome: 'failed', conductor_run_id: null, error: 'run_active' },
+      { run_id: 'd', outcome: 'not_interrupted', conductor_run_id: null, error: null },
+    ],
+  })
+  assert.deepEqual(m, { resumed: 1, notDone: 2, firstError: 'run_active' })
+})
+
+test('a wire row maps onto the panel row without paths', async () => {
+  const { fromWire } = await import('../interruptedRuns.ts')
+  const r = fromWire({ run_id: 'r', project_id: 'p', project_name: 'P', run_type: 'session', engine: 'codex', resumable: true, worktree_name: 'fix-x', git_changed: 2 })
+  assert.equal(r.worktree_path, 'fix-x')
+  assert.equal(r.cwd, '')
+  assert.deepEqual(r.git, { changed: 2, untracked: 0 })
+  assert.deepEqual(r.worker_ids, [])
+  assert.equal(fromWire({ run_id: 'r', project_id: 'p', project_name: 'P', run_type: 'session', engine: 'claude', resumable: false }).git, null)
+})
+
+test('wire parsing keeps valid rows and drops malformed ones', async () => {
+  const { parseInterruptedRunWire, parseResumeResult } = await import('../interruptedRuns.ts')
+  assert.equal(parseInterruptedRunWire({ run_id: 'r' }), null)
+  assert.equal(parseInterruptedRunWire(null), null)
+  const w = parseInterruptedRunWire({ run_id: 'r', project_id: 'p', run_type: 'session', engine: 'claude', resumable: true, worker_ids: ['a', 3] })
+  assert.deepEqual(w.worker_ids, ['a'])
+  assert.equal(w.project_name, '')
+  assert.equal(parseResumeResult({ run_id: 'r', outcome: 'exploded' }), null)
+  assert.deepEqual(parseResumeResult({ run_id: 'r', outcome: 'failed', error: 'run_active' }), {
+    run_id: 'r', outcome: 'failed', conductor_run_id: null, error: 'run_active',
+  })
+})

@@ -17,5 +17,19 @@
     "partial": "{n} could not be resumed",
     "notResumable": "This session has no saved CLI session to resume.",
     "dismissed": "{n} session dismissed | {n} sessions dismissed"
+  },
+  "review": "Review",
+  "errors": {
+    "run_active": "it is already running",
+    "over_budget": "the budget guardrail is reached",
+    "engine_missing": "the engine is not installed on the computer",
+    "engine_broken": "the engine on the computer is broken",
+    "engine_installing": "the engine is still installing",
+    "engine_outdated": "the engine on the computer is outdated",
+    "engine_unsupported_platform": "the engine does not support this computer",
+    "worktree_missing": "its worktree is gone",
+    "session_missing": "its CLI session is gone",
+    "not_a_conductor": "it is not a conductor",
+    "resume_failed": "the resume failed (see the computer)"
   }
 }

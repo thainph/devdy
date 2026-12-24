@@ -134,3 +134,98 @@ export function summarizeReport(report: ResumeReport): Record<ResumeOutcome, num
   for (const r of report.results) out[r.outcome] += 1
   return out
 }
+
+/** What the toasts after a resume say: how many resumed, how many did not, and
+ * the first failure's error (raw text on the desktop, a short code on the web). */
+export function resumeToastMessages(report: ResumeReport): { resumed: number; notDone: number; firstError: string | null } {
+  const s = summarizeReport(report)
+  return {
+    resumed: s.resumed,
+    notDone: s.failed + s.not_resumable + s.cap_reached,
+    firstError: report.results.find((r) => r.outcome === 'failed' && r.error)?.error ?? null,
+  }
+}
+
+/** One interrupted run as Remote Control sends it (`interrupted_runs` frame):
+ * no paths — the worktree's folder name only. */
+export interface InterruptedRunWire {
+  run_id: string
+  project_id: string
+  project_name: string
+  title?: string | null
+  run_type: string
+  ref_number?: number | null
+  engine: string
+  model?: string | null
+  worktree_name?: string | null
+  interrupted_at?: string | null
+  resumable: boolean
+  role?: string | null
+  conductor_run_id?: string | null
+  worker_ids?: string[]
+  git_changed?: number | null
+  git_untracked?: number | null
+}
+
+/** The desktop row shape the shared panel takes, from the wire (the worktree
+ * name stands in for its path: the panel only shows the last segment). */
+export function fromWire(w: InterruptedRunWire): InterruptedRun {
+  return {
+    run_id: w.run_id,
+    project_id: w.project_id,
+    project_name: w.project_name,
+    title: w.title ?? null,
+    run_type: w.run_type,
+    ref_number: w.ref_number ?? null,
+    engine: w.engine,
+    model: w.model ?? null,
+    worktree_path: w.worktree_name ?? null,
+    cwd: '',
+    interrupted_at: w.interrupted_at ?? null,
+    started_at: null,
+    resumable: w.resumable,
+    role: w.role ?? null,
+    conductor_run_id: w.conductor_run_id ?? null,
+    worker_ids: w.worker_ids ?? [],
+    git: w.git_changed == null && w.git_untracked == null ? null : { changed: w.git_changed ?? 0, untracked: w.git_untracked ?? 0 },
+  }
+}
+
+const str = (v: unknown): string | null => (typeof v === 'string' ? v : null)
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+const OUTCOMES: readonly ResumeOutcome[] = ['resumed', 'not_resumable', 'not_interrupted', 'cap_reached', 'failed']
+
+/** One `interrupted_runs` row off the wire, or null when malformed. */
+export function parseInterruptedRunWire(v: unknown): InterruptedRunWire | null {
+  const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : null
+  if (!o) return null
+  const [run_id, project_id, run_type, engine] = [str(o.run_id), str(o.project_id), str(o.run_type), str(o.engine)]
+  if (!run_id || !project_id || !run_type || !engine) return null
+  return {
+    run_id,
+    project_id,
+    project_name: str(o.project_name) ?? '',
+    title: str(o.title),
+    run_type,
+    ref_number: num(o.ref_number),
+    engine,
+    model: str(o.model),
+    worktree_name: str(o.worktree_name),
+    interrupted_at: str(o.interrupted_at),
+    resumable: o.resumable === true,
+    role: str(o.role),
+    conductor_run_id: str(o.conductor_run_id),
+    worker_ids: Array.isArray(o.worker_ids) ? o.worker_ids.filter((w): w is string => typeof w === 'string') : [],
+    git_changed: num(o.git_changed),
+    git_untracked: num(o.git_untracked),
+  }
+}
+
+/** One `interrupted_resumed` outcome off the wire, or null when malformed. */
+export function parseResumeResult(v: unknown): ResumeResult | null {
+  const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : null
+  const run_id = o ? str(o.run_id) : null
+  const outcome = o ? str(o.outcome) : null
+  if (!o || !run_id || !outcome || !OUTCOMES.includes(outcome as ResumeOutcome)) return null
+  return { run_id, outcome: outcome as ResumeOutcome, conductor_run_id: str(o.conductor_run_id), error: str(o.error) }
+}

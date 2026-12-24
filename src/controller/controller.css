@@ -25,6 +25,7 @@
 @source "../composables";
 @source "../components/radar";
 @source "../components/processes";
+@source "../components/recovery";
 @source "../components/sidePanels";
 @source "../components/projects";
 /* The Sessions link menus in the item / Slack / run headers. */

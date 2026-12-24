@@ -17,6 +17,12 @@ import type { AiSuggestion, EstimateSource, FocusSettings, TodoPriority, TodoSta
 import { parseFocusSettings } from '../lib/remoteFocus.ts'
 import { parseProjectLinks, type ProjectLinksWire } from '../lib/remoteDesktop/projectLinks.ts'
 import type { HistoryRun } from '../lib/runHistory.ts'
+import {
+  parseInterruptedRunWire,
+  parseResumeResult,
+  type InterruptedRunWire,
+  type ResumeResult,
+} from '../lib/interruptedRuns.ts'
 import { providerOf, type ThreadProvider } from '../lib/providerOf.ts'
 import type { SlackAccount } from '../lib/slackAccounts.ts'
 import {
@@ -1130,6 +1136,22 @@ export interface FetchRepo {
   slug: string | null
 }
 
+/** The sessions a crash / power loss interrupted (host feature `run_recovery`):
+ * the answer to `interrupted_runs_list`, and pushed without a `command_id`
+ * whenever the set changes. */
+export interface InterruptedRunsKind {
+  kind: 'interrupted_runs'
+  command_id: string | null
+  runs: InterruptedRunWire[]
+}
+
+/** What `interrupted_runs_resume` did, one outcome per run (`error`: a short code). */
+export interface InterruptedResumedKind {
+  kind: 'interrupted_resumed'
+  command_id: string | null
+  results: ResumeResult[]
+}
+
 /** A project's repos a pasted issue / PR link may name (`run_fetch_repos`). */
 export interface FetchReposKind {
   kind: 'fetch_repos'
@@ -1686,6 +1708,8 @@ export type StreamPayload =
   | RunsMarkedSeenKind
   | RunLogKind
   | FetchReposKind
+  | InterruptedRunsKind
+  | InterruptedResumedKind
   | ProjectSettingsKind
   | ProjectDetectedKind
   | LibraryKindFrame
@@ -2544,6 +2568,22 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             }),
           }
         : null
+    case 'interrupted_runs':
+      return Array.isArray(o.runs)
+        ? {
+            kind: 'interrupted_runs',
+            command_id: typeof o.command_id === 'string' ? o.command_id : null,
+            runs: (o.runs as unknown[]).flatMap((v) => parseInterruptedRunWire(v) ?? []),
+          }
+        : null
+    case 'interrupted_resumed':
+      return Array.isArray(o.results)
+        ? {
+            kind: 'interrupted_resumed',
+            command_id: typeof o.command_id === 'string' ? o.command_id : null,
+            results: (o.results as unknown[]).flatMap((v) => parseResumeResult(v) ?? []),
+          }
+        : null
     case 'run_log':
       return typeof o.run_id === 'string'
         ? {
@@ -3153,6 +3193,9 @@ export type RunMenuAction =
   | 'run_fetch_repos'
   | 'run_fetch'
 
+/** Power-loss recovery (host feature `run_recovery`; under FEATURE_RUN_ACTIONS). */
+export type RecoveryAction = 'interrupted_runs_list' | 'interrupted_runs_resume' | 'interrupted_runs_dismiss'
+
 /** Cross-engine handoff (a Controller that advertised FEATURE_HANDOFF). */
 export type HandoffAction = 'handoff_run'
 
@@ -3258,6 +3301,7 @@ export type CmdAction =
   | FileOpsAction
   | RunLifecycleAction
   | RunMenuAction
+  | RecoveryAction
   | HandoffAction
   | RadarAction
   | MentionsAction
@@ -3452,7 +3496,8 @@ export interface CmdPayload {
   before_id?: string
   /** `run_history_list`: rows wanted (the Host caps it). */
   limit?: number
-  /** `runs_mark_unread`: the runs to mark unread again. */
+  /** `runs_mark_unread`: the runs to mark unread again;
+   * `interrupted_runs_resume` / `interrupted_runs_dismiss`: the runs to act on. */
   run_ids?: string[]
   /** `run_fetch` of a PR / MR: the issue it resolves (the linked-issue step). */
   linked_issue?: number
@@ -3644,6 +3689,12 @@ export const FEATURE_RUN_MENU = 'run_menu'
  * actions need `run_actions`. */
 export const FEATURE_RUN_FETCH = 'run_fetch'
 
+/** Host only: power-loss recovery — `interrupted_runs_list`
+ * ({@link InterruptedRunsKind}, also pushed live), `interrupted_runs_resume`
+ * ({@link InterruptedResumedKind}, ack `count` = resumed) and
+ * `interrupted_runs_dismiss` (ack `count` = dismissed). Need `run_actions`. */
+export const FEATURE_RUN_RECOVERY = 'run_recovery'
+
 /** Host only: the desktop settings a browser may edit (`app_settings_*`), the
  * saved prompt library (`saved_prompt_*`) and the paired devices (`devices_list`). */
 export const FEATURE_APP_SETTINGS = 'app_settings'
@@ -3737,6 +3788,7 @@ export type HostFeature =
   | 'engines_status'
   | 'codex_accounts'
   | 'my_prs'
+  | 'run_recovery'
 
 function asAccountInfo(a: unknown): SettingsAccountInfo | null {
   if (!a || typeof a !== 'object') return null
@@ -4772,6 +4824,24 @@ export function runFetchCmd(projectId: string, url: string, clientMsgId: string,
   }
   if (linkedIssue != null) cmd.linked_issue = linkedIssue
   return cmd
+}
+
+// Power-loss recovery (host feature {@link FEATURE_RUN_RECOVERY}).
+
+/** The interrupted sessions ({@link InterruptedRunsKind}). */
+export function interruptedRunsListCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'interrupted_runs_list' }
+}
+
+/** Resume these interrupted runs (a conductor brings its workers). A re-send
+ * with the same `clientMsgId` is answered once. */
+export function interruptedRunsResumeCmd(runIds: string[], clientMsgId: string): CmdPayload {
+  return { kind: 'cmd', action: 'interrupted_runs_resume', run_ids: runIds, client_msg_id: clientMsgId }
+}
+
+/** Dismiss these interrupted runs (marked cancelled). */
+export function interruptedRunsDismissCmd(runIds: string[], clientMsgId: string): CmdPayload {
+  return { kind: 'cmd', action: 'interrupted_runs_dismiss', run_ids: runIds, client_msg_id: clientMsgId }
 }
 
 // ══ region: handoff commands ════════════════════════════════════════════════

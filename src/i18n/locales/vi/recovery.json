@@ -17,5 +17,19 @@
     "partial": "{n} session không tiếp tục được",
     "notResumable": "Session này không có CLI session đã lưu để tiếp tục.",
     "dismissed": "Đã bỏ qua {n} session | Đã bỏ qua {n} session"
+  },
+  "review": "Xem",
+  "errors": {
+    "run_active": "session đang chạy",
+    "over_budget": "đã chạm giới hạn ngân sách",
+    "engine_missing": "máy tính chưa cài engine",
+    "engine_broken": "engine trên máy tính bị lỗi",
+    "engine_installing": "engine đang được cài",
+    "engine_outdated": "engine trên máy tính đã cũ",
+    "engine_unsupported_platform": "engine không hỗ trợ máy tính này",
+    "worktree_missing": "worktree của session không còn",
+    "session_missing": "CLI session không còn",
+    "not_a_conductor": "session không phải conductor",
+    "resume_failed": "không tiếp tục được (xem trên máy tính)"
   }
 }
