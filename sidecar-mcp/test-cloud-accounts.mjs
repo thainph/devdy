@@ -104,6 +104,7 @@ const tool = (await listTools()).find((t) => t.name === 'cloud_accounts_list');
 check(Boolean(tool), 'tool is listed');
 check(/AWS \/ Azure \/ Cloudflare/.test(tool?.description ?? ''), 'description names Cloudflare', tool?.description);
 check((tool?.description ?? '').includes('DEVDY_CLOUDFLARE_ACCOUNT=<label>'), 'description gives the Cloudflare selector', tool?.description);
+check((tool?.description ?? '').includes("DEVDY_AWS_ACCOUNTS='<default-label>,<label>,<tf-profile>=<label>'"), 'description gives the multi-account terraform syntax', tool?.description);
 
 let out = await drive([['list', 'cloud_accounts_list', {}]]);
 const lines = out.list.split('\n');
@@ -111,6 +112,11 @@ check(lines.includes('- Cloudflare: "edge" · account Acme Corp (cfacc0001) · d
 check(lines.includes('- Cloudflare: "staging"'), 'enabled, not yet validated account', out.list);
 check(!out.list.includes('other-project'), "another project's account is not listed", out.list);
 check(lines.some((l) => l.startsWith('- AWS: "aws-dev"')), 'AWS still listed', out.list);
+check(
+  lines.includes('- AWS: "aws-dev" · account 123456789012 · region eu-west-1 · profile dev · default · terraform profiles: aws-dev, dev'),
+  'AWS line lists the terraform profile names',
+  out.list,
+);
 check(!/SECRET|cf-internal|aws-internal/.test(out.list), 'no email, scopes or internal id', out.list);
 
 out = await drive([['list', 'cloud_accounts_list', {}]], { DEVDY_PROJECT_ID: 'p2' });

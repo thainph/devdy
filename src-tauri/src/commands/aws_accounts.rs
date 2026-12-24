@@ -112,8 +112,19 @@ fn clean_optional(value: Option<String>) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-fn normalize_region(value: Option<String>) -> String {
-    clean_optional(value).unwrap_or_else(|| DEFAULT_REGION.to_string())
+/// Error returned to the UI for a region outside the AWS shape whitelist (the
+/// frontend maps it to `settings.aws.invalidRegion`).
+pub const INVALID_REGION: &str = "invalid AWS region";
+
+/// Trimmed region (default when empty). Rejects anything that is not shaped
+/// like an AWS region: the value ends up in AWS INI files.
+fn normalize_region(value: Option<String>) -> Result<String, String> {
+    let region = clean_optional(value).unwrap_or_else(|| DEFAULT_REGION.to_string());
+    if crate::aws_sandbox::valid_aws_region(&region) {
+        Ok(region)
+    } else {
+        Err(INVALID_REGION.to_string())
+    }
 }
 
 async fn fetch_account(db: &Db, id: &str) -> Result<AwsAccount, String> {
@@ -209,7 +220,7 @@ pub async fn create_aws_account(
 ) -> Result<AwsAccount, String> {
     let _sync = crate::sync_freeze::shared().await?;
     let label = clean_required(&payload.label, "label")?;
-    let region = normalize_region(payload.region);
+    let region = normalize_region(payload.region)?;
     let tags = clean_optional(payload.tags);
     let id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -248,7 +259,7 @@ pub async fn update_aws_account(
     let _sync = crate::sync_freeze::shared().await?;
     let current = fetch_account(db.inner(), &payload.id).await?;
     let label = clean_required(&payload.label, "label")?;
-    let region = normalize_region(payload.region);
+    let region = normalize_region(payload.region)?;
     let tags = clean_optional(payload.tags);
     let mut account_id = current.account_id.clone();
     let mut arn = current.arn.clone();
@@ -420,4 +431,18 @@ pub async fn set_project_aws_account(
         crate::aws_sandbox::write_project_aws_config(db.inner(), &app_data_dir, &project_id).await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_region_rejects_newline() {
+        assert_eq!(normalize_region(None).unwrap(), DEFAULT_REGION);
+        assert_eq!(normalize_region(Some("  eu-west-1 ".into())).unwrap(), "eu-west-1");
+        for bad in ["ap-northeast-1\ncredential_process = /bin/sh -c id", "x y", "AP-NORTHEAST-1"] {
+            assert_eq!(normalize_region(Some(bad.into())).unwrap_err(), INVALID_REGION, "{bad:?}");
+        }
+    }
 }

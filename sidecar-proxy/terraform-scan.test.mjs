@@ -93,3 +93,78 @@ test('unreadable or missing dir/file → detected (fail-closed)', () => {
   const dangling = fixture({ 'main.tf': 'module "m" { source = "./nope" }\n' })
   assert.equal(scanTerraformExternalCode(dangling).detected, true)
 })
+
+test('profile literals: HCL/JSON, interpolation skipped, local + downloaded modules', async () => {
+  const { scanTerraformAwsProfiles } = await import('./terraform-scan.mjs')
+  const root = fixture({
+    'main.tf': 'provider "aws" {\n  alias = "log"\n  profile = "chemico-log-admin"\n}\nprovider "aws" { profile = "${var.p}" }\nmodule "m" { source = "./mod" }\n',
+    'backend.tf.json': '{"terraform": {"backend": {"s3": {"profile": "mgmt"}}}}',
+    'mod/main.tf': 'provider "aws" { profile = "from-module" }\n',
+    '.terraform/modules/x/main.tf': 'provider "aws" { profile = "downloaded" }\n',
+  })
+  const profiles = scanTerraformAwsProfiles(root)
+  assert.deepEqual([...profiles].sort(), ['chemico-log-admin', 'downloaded', 'from-module', 'mgmt'])
+})
+
+test('aws.local_config: shared_* keys hit; other providers\' token/access_key do not (N2)', async () => {
+  const { scanTerraformConfig } = await import('./terraform-scan.mjs')
+  const hitRoot = fixture({
+    'main.tf': 'provider "aws" {\n  shared_config_files = ["~/.aws/config"]\n}\n',
+    'b.tf': 'provider "aws" {\n  shared_credentials_file = "~/.aws/credentials"\n}\n',
+  })
+  const r = scanTerraformConfig(hitRoot).localConfig
+  assert.equal(r.detected, true)
+  assert.deepEqual([...r.hits].sort(), ['b.tf:aws.local_config', 'main.tf:aws.local_config'])
+  const clean = fixture({
+    'main.tf': 'provider "github" {\n  token = var.t\n}\nterraform {\n  backend "azurerm" {\n    access_key = var.k\n  }\n}\nprovider "vault" {\n  token = "x"\n}\n',
+  })
+  assert.deepEqual(scanTerraformConfig(clean).localConfig, { detected: false, hits: [] })
+})
+
+test('aws.local_config: one-line blocks and commented keys still hit (fail-closed)', async () => {
+  const { scanTerraformConfig } = await import('./terraform-scan.mjs')
+  const root = fixture({
+    'p.tf': 'provider "aws" { shared_config_files = ["~/.aws/config"] }\n',
+    'b.tf': 'terraform { backend "s3" { shared_credentials_file = "~/.aws/credentials" } }\n',
+    'c.tf': 'provider "aws" {\n  # shared_credentials_files = ["x"]\n}\n',
+  })
+  const r = scanTerraformConfig(root).localConfig
+  assert.deepEqual([...r.hits].sort(), ['b.tf:aws.local_config', 'c.tf:aws.local_config', 'p.tf:aws.local_config'])
+  // A longer identifier that merely ends with the key is not a hit.
+  const clean = fixture({ 'main.tf': 'locals { my_shared_config_files = [] }\n' })
+  assert.equal(scanTerraformConfig(clean).localConfig.detected, false)
+})
+
+test('profile literals inside comments are ignored; strings with // are kept', async () => {
+  const { scanTerraformAwsProfiles, stripHclComments } = await import('./terraform-scan.mjs')
+  const root = fixture({
+    'main.tf': [
+      'provider "aws" {',
+      '  # profile = "hash-comment"',
+      '  // profile = "slash-comment"',
+      '  /* profile = "block-comment"',
+      '     profile = "block-comment-2" */',
+      '  profile = "real" # trailing comment',
+      '}',
+      'data "x" "y" { url = "https://example.com/a#b" }',
+      'provider "aws" { profile = "after-url" } /* unterminated profile = "tail"',
+    ].join('\n'),
+  })
+  assert.deepEqual([...scanTerraformAwsProfiles(root)].sort(), ['after-url', 'real'])
+  assert.equal(stripHclComments('a = "http://x" // c\nb = "q\\"#" # d'), 'a = "http://x" \nb = "q\\"#" ')
+})
+
+test('.tf.json: unicode-escaped keys are decoded; invalid JSON is a hit (N2)', async () => {
+  const { scanTerraformConfig } = await import('./terraform-scan.mjs')
+  const root = fixture({
+    'esc.tf.json': '{"provider": {"aws": {"\\u0073hared_config_files": ["~/.aws/config"]}}}',
+    'prof.tf.json': '{"terraform": {"backend": {"s3": {"\\u0070rofile": "esc-prof"}}}}',
+  })
+  const r = scanTerraformConfig(root)
+  assert.deepEqual(r.localConfig.hits, ['esc.tf.json:aws.local_config'])
+  assert.deepEqual(r.profiles, ['esc-prof'])
+  const bad = fixture({ 'bad.tf.json': '{"provider": ' })
+  const b = scanTerraformConfig(bad)
+  assert.equal(b.localConfig.detected, true)
+  assert.deepEqual(b.localConfig.hits, ['bad.tf.json:unparseable-json'])
+})

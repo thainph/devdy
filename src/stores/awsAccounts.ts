@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { invoke } from '@/lib/tauri'
 import { ref } from 'vue'
+import { i18n } from '@/i18n'
 
 // All AWS accounts are profile/SSO based.
 export type AwsAuthMethod = 'profile'
@@ -8,6 +9,16 @@ export type AwsAuthMethod = 'profile'
 // Sentinel returned by validate_aws_account when a profile's SSO token is
 // missing or expired and the user needs to run `aws sso login` again.
 export const SSO_LOGIN_REQUIRED = 'SSO_LOGIN_REQUIRED'
+
+// Error the backend returns for a region outside the AWS shape whitelist.
+export const INVALID_REGION = 'invalid AWS region'
+
+/** Rethrow a create/update error, translating the invalid-region code. */
+function translateSaveError(e: unknown): never {
+  // Tauri rejects with the plain error string; keep that shape for the callers.
+  if (String(e).includes(INVALID_REGION)) throw i18n.global.t('settings.aws.invalidRegion')
+  throw e
+}
 
 /** True when a validate error means the SSO token must be refreshed. */
 export function isSsoLoginRequired(error: unknown): boolean {
@@ -70,7 +81,7 @@ export const useAwsAccountsStore = defineStore('awsAccounts', () => {
   }
 
   async function create(payload: AwsAccountPayload): Promise<AwsAccount> {
-    const account = await invoke<AwsAccount>('create_aws_account', { payload })
+    const account = await invoke<AwsAccount>('create_aws_account', { payload }).catch(translateSaveError)
     await fetch()
     return account
   }
@@ -78,7 +89,7 @@ export const useAwsAccountsStore = defineStore('awsAccounts', () => {
   async function update(id: string, payload: AwsAccountPayload): Promise<AwsAccount> {
     const account = await invoke<AwsAccount>('update_aws_account', {
       payload: { id, ...payload },
-    })
+    }).catch(translateSaveError)
     await fetch()
     return account
   }

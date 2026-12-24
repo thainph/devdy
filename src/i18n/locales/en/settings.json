@@ -194,6 +194,7 @@
     "ssoLoggingIn": "Opening browser for SSO login…",
     "labelPlaceholder": "Label",
     "regionPlaceholder": "ap-northeast-1",
+    "invalidRegion": "Invalid AWS region. Use a region code such as ap-northeast-1.",
     "profileLabel": "AWS profile",
     "profileSelectPlaceholder": "Select a profile…",
     "profileNonSso": "profile",

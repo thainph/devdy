@@ -321,6 +321,9 @@ impl Drop for BrokerRunGuard {
         if let Ok(mut map) = self.runs.lock() {
             map.remove(&self.run_id);
         }
+        // The `runs` lock is released above: start the grace window of the
+        // run's multi-account terraform grants (never holds both locks).
+        crate::runs::broker::aws_multi::mark_run_gone(&self.run_id);
     }
 }
 

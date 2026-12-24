@@ -101,6 +101,23 @@ export const WRITE_TOOLS = new Set([
   'slack_threads_rename', 'slack_threads_delete', 'slack_threads_set_project',
 ]);
 
+// AWS profile name the terraform shim can generate (mirrors validProfileName
+// in sidecar-proxy/aws-multi.mjs).
+const AWS_PROFILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._@+-]{0,63}$/;
+
+/**
+ * ` · terraform profiles: a, b` — the profile names a multi-account terraform
+ * command generates for account `a` (its label and linked profile name). A
+ * name another listed account also produces is left out (ambiguous; it needs
+ * an explicit `<name>=<label>` alias).
+ */
+function terraformProfiles(a, all) {
+  const namesOf = (x) =>
+    [...new Set([x.label, x.profile_name].map((n) => (n || '').trim()).filter((n) => AWS_PROFILE_NAME_RE.test(n) && n !== 'default'))];
+  const mine = namesOf(a).filter((n) => !all.some((o) => o !== a && namesOf(o).includes(n)));
+  return mine.length ? ` · terraform profiles: ${mine.join(', ')}` : '';
+}
+
 const tools = {
   notes_list: {
     description:
@@ -725,7 +742,7 @@ const tools = {
 
   cloud_accounts_list: {
     description:
-      'List the AWS / Azure / Cloudflare accounts enabled for the current project and which one is the default for each provider. aws / az / terraform / wrangler use the default unless a command is prefixed with DEVDY_AWS_ACCOUNT=<label> (e.g. `DEVDY_AWS_ACCOUNT=prod aws s3 ls`), DEVDY_AZURE_ACCOUNT=<label> (e.g. `DEVDY_AZURE_ACCOUNT=staging az group list`) or DEVDY_CLOUDFLARE_ACCOUNT=<label> (e.g. `DEVDY_CLOUDFLARE_ACCOUNT=edge wrangler deploy`) — pick the account that owns the resources. No secrets are returned.',
+      'List the AWS / Azure / Cloudflare accounts enabled for the current project and which one is the default for each provider. aws / az / terraform / wrangler use the default unless a command is prefixed with DEVDY_AWS_ACCOUNT=<label> (e.g. `DEVDY_AWS_ACCOUNT=prod aws s3 ls`), DEVDY_AZURE_ACCOUNT=<label> (e.g. `DEVDY_AZURE_ACCOUNT=staging az group list`) or DEVDY_CLOUDFLARE_ACCOUNT=<label> (e.g. `DEVDY_CLOUDFLARE_ACCOUNT=edge wrangler deploy`) — pick the account that owns the resources. terraform can use several AWS accounts in one command with DEVDY_AWS_ACCOUNTS=\'<default-label>,<label>,<tf-profile>=<label>\' (first entry = default; each account gets the AWS profiles listed as "terraform profiles", plus every <tf-profile>= alias; a literal `profile = "…"` naming an enabled account is picked up automatically). No secrets are returned.',
     inputSchema: { type: 'object', properties: {} },
     handler: () => {
       const { aws, azure, cloudflare } = store.listCloudAccounts();
@@ -736,7 +753,8 @@ const tools = {
         ...aws.map(
           (a) =>
             `- AWS: "${a.label}"${a.account_id ? ` · account ${a.account_id}` : ''} · region ${a.region}` +
-            `${a.profile_name ? ` · profile ${a.profile_name}` : ''}${a.is_default ? ' · default' : ''}`,
+            `${a.profile_name ? ` · profile ${a.profile_name}` : ''}${a.is_default ? ' · default' : ''}` +
+            terraformProfiles(a, aws),
         ),
         ...azure.map(
           (a) =>

@@ -32,8 +32,21 @@ import net from 'node:net'
 import { spawn, execFileSync } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
-import { constants as osConstants } from 'node:os'
-import { scanTerraformExternalCode, terraformWorkDir } from './terraform-scan.mjs'
+import os, { constants as osConstants } from 'node:os'
+import { scanTerraformConfig, terraformWorkDir, parseBackendConfigArgs } from './terraform-scan.mjs'
+import {
+  AwsMultiError,
+  parseAwsAccountsEnv,
+  validProfileName,
+  singleConfigIni,
+  buildAwsConfigIni,
+  awsChildEnv,
+  awsMultiValid,
+  makeTempAwsDir,
+  sweepStaleDirs,
+  missingProfileFromStderr,
+  missingProfileHint,
+} from './aws-multi.mjs'
 import { scanPostedText } from './ai-trace.mjs'
 import {
   loadCloudflareEnvSpec,
@@ -106,6 +119,57 @@ export function ask(sockPath, req) {
     // denied (the broker re-alerts the user instead). This process's lifetime is
     // bounded by its caller (e.g. the Bash tool timeout); when it dies, the
     // broker sees the disconnect and withdraws the prompt.
+  })
+}
+
+/**
+ * Like {@link ask}, but the connection stays open after the response until
+ * `close()` is called. terraform holds it for the child's whole life: the
+ * broker revokes the multi-account grant when this connection closes (also
+ * when the shim is SIGKILLed — the kernel closes the socket).
+ * @param {string} sockPath
+ * @param {object} req
+ * @returns {Promise<{resp: any, close: () => void}>}
+ */
+export function askAndHold(sockPath, req) {
+  return new Promise((resolve, reject) => {
+    const conn = net.createConnection(sockPath)
+    let buf = ''
+    let settled = false
+    const close = () => {
+      try {
+        conn.destroy()
+      } catch {
+        // ignore
+      }
+    }
+    conn.setEncoding('utf8')
+    conn.on('connect', () => conn.write(JSON.stringify(req) + '\n'))
+    conn.on('data', (d) => {
+      if (settled) return
+      buf += d
+      const nl = buf.indexOf('\n')
+      if (nl < 0) return
+      settled = true
+      try {
+        resolve({ resp: JSON.parse(buf.slice(0, nl)), close })
+      } catch (e) {
+        close()
+        reject(e)
+      }
+    })
+    conn.on('error', (e) => {
+      if (!settled) {
+        settled = true
+        reject(e)
+      }
+    })
+    conn.on('close', () => {
+      if (!settled) {
+        settled = true
+        reject(new Error('broker closed connection'))
+      }
+    })
   })
 }
 
@@ -315,22 +379,55 @@ export async function run(tool) {
     })
   }
   if (tool === 'terraform') {
+    sweepStaleDirs()
+    // Several AWS accounts: `DEVDY_AWS_ACCOUNTS='mgmt,chemico-log-admin=log'`.
+    // A malformed value is refused here, without asking the broker.
+    let accountsEnv
+    try {
+      accountsEnv = parseAwsAccountsEnv(process.env.DEVDY_AWS_ACCOUNTS)
+    } catch (e) {
+      process.stderr.write(`devdy: terraform — ${e instanceof AwsMultiError ? e.message : 'invalid DEVDY_AWS_ACCOUNTS'}\n`)
+      process.exit(EXIT_DENIED)
+    }
     // Code that runs outside Terraform (data.external, local-exec, data.http)
     // would execute with the linked credentials during plan/validate; the
-    // broker asks the user when it is present. Fail-closed on scan errors.
+    // broker asks the user when it is present. Config pointing at the local
+    // AWS config (shared_*_file(s), -backend-config) asks too. Fail-closed on
+    // scan errors.
     let scan
     try {
-      scan = scanTerraformExternalCode(terraformWorkDir(argv, process.cwd()))
+      scan = scanTerraformConfig(terraformWorkDir(argv, process.cwd()))
     } catch {
-      scan = { detected: true, hits: ['.:scan-error'] }
+      scan = {
+        external: { detected: true, hits: ['.:scan-error'] },
+        localConfig: { detected: true, hits: ['.:scan-error'] },
+        profiles: [],
+      }
     }
-    req.tf_external_code = scan.detected
-    req.tf_external_hits = scan.hits
+    const backend = parseBackendConfigArgs(argv, process.cwd())
+    req.tf_external_code = scan.external.detected
+    req.tf_external_hits = scan.external.hits
+    req.tf_aws_local_config = scan.localConfig.detected || backend.hits.length > 0
+    req.tf_aws_local_config_hits = [...scan.localConfig.hits, ...backend.hits].slice(0, 5)
+    const tfProfiles = [...new Set([...scan.profiles, ...backend.tfProfiles])].slice(0, 32)
+    if (accountsEnv || tfProfiles.length > 0) {
+      // The broker decides whether this really needs several accounts.
+      req.aws_multi = true
+      req.aws_accounts = accountsEnv ? accountsEnv.accounts : []
+      req.aws_profile_aliases = accountsEnv ? accountsEnv.aliases : []
+      req.aws_tf_profiles = tfProfiles
+    }
   }
 
   let resp
+  /** terraform only: closes the broker connection (revokes the grant). */
+  let closeBroker = () => {}
   try {
-    resp = await ask(sock, req)
+    if (tool === 'terraform') {
+      ;({ resp, close: closeBroker } = await askAndHold(sock, req))
+    } else {
+      resp = await ask(sock, req)
+    }
   } catch {
     process.stderr.write(
       `devdy: broker unreachable — ${tool} denied (fail-closed)\n`,
@@ -339,12 +436,14 @@ export async function run(tool) {
   }
 
   if (!resp || resp.decision !== 'allow') {
+    closeBroker()
     const reason = (resp && resp.reason) || 'denied by policy'
     process.stderr.write(`devdy: ${tool} — ${reason}\n`)
     process.exit(EXIT_DENIED)
   }
 
   if (wrangler) return execWrangler(resp, argv, wrangler)
+  if (tool === 'terraform') return execTerraform(resp, argv, { sock, projectId, closeBroker })
 
   const realBin = resolveReal(tool)
   if (!realBin) {
@@ -363,25 +462,14 @@ export async function run(tool) {
   delete childEnv.DEVDY_PROJECT_ID
   delete childEnv.DEVDY_RUN_ID
   delete childEnv.DEVDY_AWS_ACCOUNT
+  delete childEnv.DEVDY_AWS_ACCOUNTS
   delete childEnv.DEVDY_AZURE_ACCOUNT
   delete childEnv.DEVDY_ORIGINAL_AWS_CONFIG_FILE
   delete childEnv.DEVDY_ORIGINAL_AWS_SHARED_CREDENTIALS_FILE
 
-  const hasAws = Boolean(
-    (resp.aws_access_key_id && resp.aws_secret_access_key) || resp.aws_profile,
-  )
   const hasAzure = Boolean(resp.azure_config_dir)
 
-  // The sidecar's AZURE_CONFIG_DIR is Devdy's empty sandbox; keep it for a
-  // terraform child without a linked Azure account so azurerm never falls back
-  // to ~/.azure.
-  const sandboxAzureConfigDir = childEnv.AZURE_CONFIG_DIR
   scrubCloudEnv(childEnv, tool)
-
-  if (tool === 'terraform' && !hasAws && !hasAzure) {
-    process.stderr.write(`devdy: ${tool} — credential unavailable\n`)
-    process.exit(EXIT_DENIED)
-  }
 
   if (tool === 'az') {
     if (!hasAzure) {
@@ -391,63 +479,41 @@ export async function run(tool) {
     // The account dir holds the Devdy-managed az session with the project's
     // default subscription; nothing else is needed.
     childEnv.AZURE_CONFIG_DIR = resp.azure_config_dir
-  } else if (tool === 'aws' || tool === 'terraform') {
-    if (tool === 'aws') {
-      // The broker already picked the account (a `--profile` naming an enabled
-      // account selects it), and the sandbox config holds no profiles, so drop
-      // the flag instead of letting `aws` fail on it.
-      const sanitized = stripAwsProfileArgs(argv)
-      if (sanitized.stripped && resp.aws_account_label) {
-        process.stderr.write(
-          `devdy: aws — using the project's AWS account "${resp.aws_account_label}" (--profile handled by Devdy)\n`,
-        )
-      }
-      execArgv = sanitized.argv
+  } else if (tool === 'aws') {
+    // The broker already picked the account (a `--profile` naming an enabled
+    // account selects it), and the sandbox config holds no profiles, so drop
+    // the flag instead of letting `aws` fail on it.
+    const sanitized = stripAwsProfileArgs(argv)
+    if (sanitized.stripped && resp.aws_account_label) {
+      process.stderr.write(
+        `devdy: aws — using the project's AWS account "${resp.aws_account_label}" (--profile handled by Devdy)\n`,
+      )
     }
-    // terraform: same AWS env as the aws CLI — the AWS provider/S3 backend read
-    // the standard env credential chain (or AWS_PROFILE for SSO profiles). AWS is
-    // optional for terraform (an Azure-only project has none).
-    if (tool === 'aws' || hasAws) {
-      if (resp.aws_region) {
-        childEnv.AWS_REGION = resp.aws_region
-        childEnv.AWS_DEFAULT_REGION = resp.aws_region
-      }
-      if (resp.aws_access_key_id && resp.aws_secret_access_key) {
-        childEnv.AWS_ACCESS_KEY_ID = resp.aws_access_key_id
-        childEnv.AWS_SECRET_ACCESS_KEY = resp.aws_secret_access_key
-        if (resp.aws_session_token) childEnv.AWS_SESSION_TOKEN = resp.aws_session_token
-        else delete childEnv.AWS_SESSION_TOKEN
-        delete childEnv.AWS_PROFILE
-        delete childEnv.AWS_DEFAULT_PROFILE
-      } else if (resp.aws_profile) {
-        childEnv.AWS_PROFILE = resp.aws_profile
-        if (originalAwsConfigFile) childEnv.AWS_CONFIG_FILE = originalAwsConfigFile
-        else delete childEnv.AWS_CONFIG_FILE
-        if (originalAwsCredentialsFile) childEnv.AWS_SHARED_CREDENTIALS_FILE = originalAwsCredentialsFile
-        else delete childEnv.AWS_SHARED_CREDENTIALS_FILE
-        delete childEnv.AWS_SDK_LOAD_CONFIG
-        delete childEnv.AWS_ACCESS_KEY_ID
-        delete childEnv.AWS_SECRET_ACCESS_KEY
-        delete childEnv.AWS_SESSION_TOKEN
-      } else {
-        process.stderr.write(`devdy: ${tool} — credential unavailable\n`)
-        process.exit(EXIT_DENIED)
-      }
+    execArgv = sanitized.argv
+    if (resp.aws_region) {
+      childEnv.AWS_REGION = resp.aws_region
+      childEnv.AWS_DEFAULT_REGION = resp.aws_region
     }
-    if (tool === 'terraform' && hasAzure) {
-      // azurerm (and the azurerm state backend) authenticate via Azure CLI:
-      // they run `az account get-access-token` against this config dir.
-      childEnv.AZURE_CONFIG_DIR = resp.azure_config_dir
-      if (resp.azure_tenant_id) childEnv.ARM_TENANT_ID = resp.azure_tenant_id
-      if (resp.azure_subscription_id) childEnv.ARM_SUBSCRIPTION_ID = resp.azure_subscription_id
-    } else if (tool === 'terraform' && sandboxAzureConfigDir) {
-      childEnv.AZURE_CONFIG_DIR = sandboxAzureConfigDir
-    }
-    if (tool === 'terraform') {
-      // Drop the shim dir from the child's PATH: azurerm shells out to `az
-      // account get-access-token`, which via the az shim would fail (broker env
-      // is stripped from this child, and policy denies get-access-token).
-      childEnv.PATH = pathWithoutDir(childEnv.PATH, shimDir())
+    if (resp.aws_access_key_id && resp.aws_secret_access_key) {
+      childEnv.AWS_ACCESS_KEY_ID = resp.aws_access_key_id
+      childEnv.AWS_SECRET_ACCESS_KEY = resp.aws_secret_access_key
+      if (resp.aws_session_token) childEnv.AWS_SESSION_TOKEN = resp.aws_session_token
+      else delete childEnv.AWS_SESSION_TOKEN
+      delete childEnv.AWS_PROFILE
+      delete childEnv.AWS_DEFAULT_PROFILE
+    } else if (resp.aws_profile) {
+      childEnv.AWS_PROFILE = resp.aws_profile
+      if (originalAwsConfigFile) childEnv.AWS_CONFIG_FILE = originalAwsConfigFile
+      else delete childEnv.AWS_CONFIG_FILE
+      if (originalAwsCredentialsFile) childEnv.AWS_SHARED_CREDENTIALS_FILE = originalAwsCredentialsFile
+      else delete childEnv.AWS_SHARED_CREDENTIALS_FILE
+      delete childEnv.AWS_SDK_LOAD_CONFIG
+      delete childEnv.AWS_ACCESS_KEY_ID
+      delete childEnv.AWS_SECRET_ACCESS_KEY
+      delete childEnv.AWS_SESSION_TOKEN
+    } else {
+      process.stderr.write(`devdy: ${tool} — credential unavailable\n`)
+      process.exit(EXIT_DENIED)
     }
   } else if (resp.token) {
     if (tool === 'gh') {
@@ -462,10 +528,10 @@ export async function run(tool) {
     }
   }
 
-  // az / terraform(azurerm): tee stderr so an Azure "MFA required" rejection
-  // can be explained — the real CLI's advice (`az logout`/`az login`) does not
-  // apply inside a run, whose login lives in Devdy's managed account dir.
-  const watchMfa = hasAzure && (tool === 'az' || tool === 'terraform')
+  // az: tee stderr so an Azure "MFA required" rejection can be explained —
+  // the real CLI's advice (`az logout`/`az login`) does not apply inside a
+  // run, whose login lives in Devdy's managed account dir.
+  const watchMfa = hasAzure && tool === 'az'
   const child = spawn(realBin, execArgv, {
     stdio: watchMfa
       ? ['inherit', 'inherit', 'pipe']
@@ -478,7 +544,7 @@ export async function run(tool) {
     child.stdin.on('error', () => {})
     child.stdin.end(stdinBuf)
   }
-  forwardTermination(child, { forward: tool !== 'terraform' })
+  forwardTermination(child)
   let mfaRequired = false
   if (watchMfa) {
     let tail = ''
@@ -500,6 +566,155 @@ export async function run(tool) {
   })
 }
 
+/** Printable, bounded form of a broker-provided line. */
+function printable(s, max = 300) {
+  return String(s).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max)
+}
+
+/**
+ * Run the real terraform after an allow. The child always reads an AWS config
+ * the shim wrote into a fresh 0700 temp dir (never ~/.aws, never a path from
+ * the env):
+ *   - several accounts (`resp.aws_multi`): one profile per account/name, each
+ *     using the devdy-aws-cred.mjs `credential_process` helper with the
+ *     broker grant (session.json); no key in the env;
+ *   - one account: `[default] region` + the injected keys, as before;
+ *   - no AWS (Azure-only project): `[default]` only.
+ * The broker connection stays open until the child is gone (then the grant
+ * is revoked) and the temp dir is removed before exiting.
+ */
+function execTerraform(resp, argv, { sock, projectId, closeBroker }) {
+  const deny = (msg) => {
+    closeBroker()
+    process.stderr.write(`devdy: terraform — ${msg}\n`)
+    process.exit(EXIT_DENIED)
+  }
+  const realBin = resolveReal('terraform')
+  if (!realBin) {
+    closeBroker()
+    process.stderr.write('devdy: real terraform not found on PATH (install it to use this run)\n')
+    process.exit(EXIT_REAL_NOT_FOUND)
+  }
+  const multi = resp.aws_multi || null
+  if (multi && !awsMultiValid(multi)) deny('aws_multi_response: incomplete multi-account response (denied)')
+  const hasKeys = Boolean(resp.aws_access_key_id && resp.aws_secret_access_key)
+  const hasAws = Boolean(multi) || hasKeys
+  const hasAzure = Boolean(resp.azure_config_dir)
+  if (!hasAws && !hasAzure) deny('credential unavailable')
+
+  const helper = path.join(shimDir(), 'devdy-aws-cred.mjs')
+  const configFor = (dir) =>
+    multi
+      ? buildAwsConfigIni({
+          node: process.execPath,
+          helper,
+          dir,
+          accounts: multi.accounts,
+          defaultIndex: multi.default_index,
+          profiles: multi.profiles,
+        })
+      : singleConfigIni(hasKeys ? resp.aws_region : null)
+  // Validate every value (names, regions, node/helper paths) before touching
+  // the disk: a bad one means nothing is written.
+  try {
+    configFor(os.tmpdir())
+  } catch (e) {
+    deny(e instanceof AwsMultiError ? e.message : 'invalid AWS config (denied)')
+  }
+
+  let tmp
+  try {
+    tmp = makeTempAwsDir()
+    const config = configFor(tmp.dir)
+    if (multi) tmp.write('session.json', JSON.stringify({ sock, grant: multi.grant, project_id: projectId }))
+    tmp.write('config', config)
+    tmp.write('credentials', '')
+  } catch (e) {
+    if (tmp) tmp.cleanup()
+    deny(e instanceof AwsMultiError ? e.message : 'could not prepare the AWS config (denied)')
+  }
+  let cleaned = false
+  const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
+    closeBroker()
+    tmp.cleanup()
+  }
+  process.on('exit', cleanup)
+
+  let childEnv = { ...process.env }
+  for (const k of ['DEVDY_BROKER_SOCK', 'DEVDY_PROJECT_ID', 'DEVDY_RUN_ID', 'DEVDY_AWS_ACCOUNT', 'DEVDY_AWS_ACCOUNTS', 'DEVDY_AZURE_ACCOUNT']) {
+    delete childEnv[k]
+  }
+  // The sidecar's AZURE_CONFIG_DIR is Devdy's empty sandbox; keep it for a
+  // child without a linked Azure account so azurerm never falls back to ~/.azure.
+  const sandboxAzureConfigDir = childEnv.AZURE_CONFIG_DIR
+  scrubCloudEnv(childEnv, 'terraform')
+  childEnv = awsChildEnv(childEnv, {
+    dir: tmp.dir,
+    multi: Boolean(multi),
+    sandboxRegion: multi ? multi.sandbox_region : null,
+    single: hasKeys ? resp : null,
+  })
+  if (hasAzure) {
+    // azurerm (and the azurerm state backend) authenticate via Azure CLI:
+    // they run `az account get-access-token` against this config dir.
+    childEnv.AZURE_CONFIG_DIR = resp.azure_config_dir
+    if (resp.azure_tenant_id) childEnv.ARM_TENANT_ID = resp.azure_tenant_id
+    if (resp.azure_subscription_id) childEnv.ARM_SUBSCRIPTION_ID = resp.azure_subscription_id
+  } else if (sandboxAzureConfigDir) {
+    childEnv.AZURE_CONFIG_DIR = sandboxAzureConfigDir
+  }
+  // Drop the shim dir from the child's PATH: azurerm shells out to `az
+  // account get-access-token`, which via the az shim would fail (broker env is
+  // stripped from this child, and policy denies get-access-token).
+  childEnv.PATH = pathWithoutDir(childEnv.PATH, shimDir())
+
+  const unmatched = ((multi ? multi.unmatched_profiles : resp.aws_unmatched_profiles) || []).filter(validProfileName)
+  if (unmatched.length) {
+    process.stderr.write(
+      `devdy: terraform — AWS profile(s) ${unmatched.map((p) => `"${p}"`).join(', ')} match no Devdy AWS account of this project; ` +
+        "map them with DEVDY_AWS_ACCOUNTS='<default-label>,<profile>=<label>'\n",
+    )
+  }
+  const warnings = (multi && Array.isArray(multi.warnings) ? multi.warnings : []).map((w) => printable(w))
+  if (warnings.length) process.stderr.write(`devdy: terraform — ${warnings.join('; ')}\n`)
+  const defaultLabel = multi ? multi.accounts[multi.default_index].label : resp.aws_account_label || null
+
+  // Tee stderr when it is not a terminal (agent runs) to explain a missing
+  // AWS profile, and for azurerm's MFA rejection. A terminal keeps its TTY.
+  const watchStderr = hasAzure || !process.stderr.isTTY
+  const child = spawn(realBin, argv, {
+    stdio: watchStderr ? ['inherit', 'inherit', 'pipe'] : 'inherit',
+    env: childEnv,
+  })
+  forwardTermination(child, { forward: false })
+  let mfaRequired = false
+  let missingProfile = null
+  if (watchStderr) {
+    let tail = ''
+    child.stderr.on('data', (chunk) => {
+      process.stderr.write(chunk)
+      // Keep a short rolling tail so a marker split across chunks still matches.
+      tail = (tail + chunk.toString('utf8')).slice(-4096)
+      if (hasAzure && !mfaRequired && azureMfaRequired(tail)) mfaRequired = true
+      if (!missingProfile) missingProfile = missingProfileFromStderr(tail)
+    })
+  }
+  child.on('error', () => {
+    cleanup()
+    process.stderr.write('devdy: failed to exec terraform\n')
+    process.exit(EXIT_EXEC_FAILED)
+  })
+  // 'close' (not 'exit') so the piped stderr is fully drained first.
+  child.on('close', (code, signal) => {
+    if (mfaRequired) process.stderr.write(AZURE_MFA_HINT)
+    if (missingProfile) process.stderr.write(missingProfileHint(missingProfile, defaultLabel))
+    cleanup()
+    exitLikeChild(code, signal)
+  })
+}
+
 /**
  * Run the Devdy-managed wrangler after an allow: node + entry from the broker
  * (never PATH), stripped/pinned env, filtered `--env-file`; the temp env file
@@ -511,7 +726,7 @@ function execWrangler(resp, argv, { spec, args, candidates, read }) {
     process.exit(EXIT_DENIED)
   }
   const baseEnv = { ...process.env }
-  for (const k of ['DEVDY_BROKER_SOCK', 'DEVDY_PROJECT_ID', 'DEVDY_RUN_ID', 'DEVDY_CLOUDFLARE_ACCOUNT', 'DEVDY_AWS_ACCOUNT', 'DEVDY_AZURE_ACCOUNT', 'DEVDY_ORIGINAL_AWS_CONFIG_FILE', 'DEVDY_ORIGINAL_AWS_SHARED_CREDENTIALS_FILE']) {
+  for (const k of ['DEVDY_BROKER_SOCK', 'DEVDY_PROJECT_ID', 'DEVDY_RUN_ID', 'DEVDY_CLOUDFLARE_ACCOUNT', 'DEVDY_AWS_ACCOUNT', 'DEVDY_AWS_ACCOUNTS', 'DEVDY_AZURE_ACCOUNT', 'DEVDY_ORIGINAL_AWS_CONFIG_FILE', 'DEVDY_ORIGINAL_AWS_SHARED_CREDENTIALS_FILE']) {
     delete baseEnv[k]
   }
   let content
