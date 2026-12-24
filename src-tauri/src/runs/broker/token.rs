@@ -723,6 +723,11 @@ pub const UNKNOWN_CLOUD_ACCOUNT: &str = "unknown_cloud_account";
 /// (`DEVDY_AWS_ACCOUNT=prod aws s3 ls`). Read by the aws / terraform shims.
 pub const AWS_ACCOUNT_ENV: &str = "DEVDY_AWS_ACCOUNT";
 
+/// Env var a terraform command sets to use several of the project's enabled
+/// AWS accounts at once (`DEVDY_AWS_ACCOUNTS='mgmt,log-admin=log' terraform
+/// plan`; first entry = default). Read by the terraform shim.
+pub const AWS_ACCOUNTS_ENV: &str = "DEVDY_AWS_ACCOUNTS";
+
 /// Env var a command sets to pick one of the project's enabled Azure accounts
 /// (`DEVDY_AZURE_ACCOUNT=prod az group list`). Read by the az / terraform shims.
 pub const AZURE_ACCOUNT_ENV: &str = "DEVDY_AZURE_ACCOUNT";
@@ -1676,6 +1681,28 @@ async fn cloud_account_lines(db: &Db, project_id: &str) -> Vec<String> {
              automatically."
                 .to_string()
         });
+        lines.push(if multi_aws {
+            format!(
+                "terraform can use several of these AWS accounts in one command: \
+                 `{AWS_ACCOUNTS_ENV}='<default-label>,<label>,<tf-profile>=<label>' terraform plan`. \
+                 The first entry is the default account (provider/backend without `profile`); every \
+                 account also gets an AWS profile named after its label and its linked profile, plus \
+                 each `<tf-profile>=` alias. A literal `profile = \"…\"` in the .tf files that names \
+                 an enabled account (label, linked profile or account id) is picked up automatically. \
+                 Never write your own AWS config or call terraform outside the Devdy shim."
+            )
+        } else {
+            format!(
+                "If the .tf files use a `profile = \"…\"` that is not this account's label or linked \
+                 profile, map it: `{AWS_ACCOUNTS_ENV}='<label>,<tf-profile>=<label>' terraform plan`."
+            )
+        });
+        lines.push(
+            "A multi-account terraform credential session lasts at most 12 hours and ends 10 minutes \
+             after the run stops; if terraform reports `aws_multi_session`, run the terraform command \
+             again."
+                .to_string(),
+        );
     }
     let azure = azure_accounts_for(db, project_id).await.unwrap_or_default();
     let azure_default = pick_azure_account(db, project_id, None)
@@ -2665,6 +2692,8 @@ mod tests {
         assert!(ctx.contains("- AWS: account \"main\" (111111111111) in ap-1 via profile main-sso\n"), "{ctx}");
         assert!(ctx.contains("- AWS: account \"prod\" (222222222222) in us-1 via profile prod-sso — default\n"), "{ctx}");
         assert!(ctx.contains("DEVDY_AWS_ACCOUNT=prod aws s3 ls"), "{ctx}");
+        assert!(ctx.contains("DEVDY_AWS_ACCOUNTS='<default-label>,<label>,<tf-profile>=<label>' terraform plan"), "{ctx}");
+        assert!(ctx.contains("aws_multi_session"), "{ctx}");
         // A single Azure account is listed without a default marker or selector hint.
         assert!(ctx.contains("- Azure: account \"Az\" with default subscription \"Dev\" (sub-1) in tenant ten-1\n"), "{ctx}");
         assert!(!ctx.contains(AZURE_ACCOUNT_ENV), "{ctx}");
@@ -2674,6 +2703,23 @@ mod tests {
         assert_eq!(a.id, "a1");
         let e = pick_aws_account(&db, "p1", Some("other")).await.err().unwrap();
         assert!(e.starts_with(UNKNOWN_CLOUD_ACCOUNT), "{e}");
+    }
+
+    #[tokio::test]
+    async fn account_context_mentions_devdy_aws_accounts() {
+        let db = mem_db().await;
+        for sql in [
+            "ALTER TABLE projects ADD COLUMN aws_account_id TEXT",
+            "CREATE TABLE aws_accounts (id TEXT PRIMARY KEY, label TEXT, auth_method TEXT, account_id TEXT, arn TEXT, region TEXT, profile_name TEXT)",
+            "CREATE TABLE project_aws_accounts (project_id TEXT, account_id TEXT, created_at TEXT)",
+            "INSERT INTO aws_accounts VALUES ('a1', 'main', 'profile', '111111111111', NULL, 'ap-1', 'main-sso')",
+            "INSERT INTO projects (id, aws_account_id) VALUES ('p1', 'a1')",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+        let ctx = build_account_context(&db, "p1", None).await.unwrap();
+        assert!(ctx.contains("DEVDY_AWS_ACCOUNTS='<label>,<tf-profile>=<label>' terraform plan"), "{ctx}");
+        assert!(ctx.contains("at most 12 hours and ends 10 minutes after the run stops"), "{ctx}");
     }
 
     async fn cloudflare_db() -> Db {

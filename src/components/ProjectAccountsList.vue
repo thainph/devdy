@@ -3,6 +3,8 @@
 // an on/off switch (like the Deploy servers list) and a "make default" action.
 // Sessions may use any enabled account; commands without DEVDY_GIT_ACCOUNT /
 // DEVDY_AWS_ACCOUNT / DEVDY_AZURE_ACCOUNT / DEVDY_CLOUDFLARE_ACCOUNT use the default.
+// With two or more AWS accounts enabled, a hint shows terraform's
+// DEVDY_AWS_ACCOUNTS (several accounts in one command).
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RouterLink } from 'vue-router'
@@ -65,6 +67,10 @@ const enabledCount = computed(() => props.accounts.filter(a => enabled.value.has
     <p class="px-4 pt-3 text-meta text-muted-foreground leading-relaxed">
       {{ t(`projectDetail.${config.hint}`) }}
       <code class="text-primary">{{ config.envVar }}=&lt;label&gt;</code>.
+    </p>
+    <p v-if="provider === 'aws' && enabledCount >= 2" class="px-4 pt-1.5 text-meta text-muted-foreground leading-relaxed">
+      {{ t('projectDetail.awsMultiTerraformHint') }}
+      <code class="text-primary">DEVDY_AWS_ACCOUNTS='&lt;default&gt;,&lt;profile&gt;=&lt;label&gt;' terraform plan</code>.
     </p>
 
     <div v-if="accounts.length === 0" class="px-4 py-5 text-center text-xs text-muted-foreground">

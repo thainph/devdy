@@ -101,6 +101,7 @@
   "noBoards": "Chưa có GitHub Project board nào.",
   "noGitlabAccounts": "Chưa có tài khoản GitLab nào.",
   "awsAccountHint": "Bật mọi tài khoản AWS dự án này được phép dùng. Trong session, aws và terraform dùng tài khoản mặc định, trừ khi agent chọn tài khoản đã bật khác bằng",
+  "awsMultiTerraformHint": "terraform có thể dùng nhiều tài khoản trong một lệnh (mục đầu là tài khoản mặc định; ánh xạ tên profile trong .tf bằng <profile>=<label>):",
   "noAwsAccounts": "Chưa có tài khoản AWS nào.",
   "toolPermissions": "Quyền tool",
   "toolPermsIntro": "Các quyết định \"allow always\" / \"deny always\" đã lưu cho project này. Thu hồi để tool được hỏi lại bình thường. Áp dụng ngay cho cả run đang mở.",

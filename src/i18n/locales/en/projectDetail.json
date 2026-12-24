@@ -101,6 +101,7 @@
   "noBoards": "No GitHub Project boards yet.",
   "noGitlabAccounts": "No GitLab accounts yet.",
   "awsAccountHint": "Turn on every AWS account this project may use. Sessions use the default account for aws and terraform unless the agent picks another enabled account with",
+  "awsMultiTerraformHint": "terraform can use several of them in one command (first entry = default account; map a .tf profile name with <profile>=<label>):",
   "noAwsAccounts": "No AWS accounts yet.",
   "toolPermissions": "Tool Permissions",
   "toolPermsIntro": "Saved \"allow always\" / \"deny always\" decisions for this project. Revoke to have the tool ask again normally. Applies immediately to the open run too.",
