@@ -189,7 +189,8 @@
       "running": "đang chạy",
       "idle": "xong",
       "failed": "lỗi",
-      "cancelled": "đã dừng"
+      "cancelled": "đã dừng",
+      "interrupted": "bị gián đoạn"
     },
     "open": "Mở",
     "stop": "Dừng worker",
@@ -293,6 +294,7 @@
       "awaiting": "Chờ duyệt",
       "failed": "Lỗi",
       "cancelled": "Đã dừng",
+      "interrupted": "Bị gián đoạn",
       "idle": "Xong"
     },
     "unread": "Chưa đọc",

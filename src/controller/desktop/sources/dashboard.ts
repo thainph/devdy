@@ -194,8 +194,8 @@ export function createDashboardSource(
     })
     if (!finishedRuns.length) return null
     const failed = finishedRuns.filter((r) => r.status === 'error' || r.status === 'failed').length
-    const toRecentStatus = (s: string): 'done' | 'failed' | 'cancelled' =>
-      s === 'error' || s === 'failed' ? 'failed' : s === 'cancelled' ? 'cancelled' : 'done'
+    const toRecentStatus = (s: string): 'done' | 'failed' | 'cancelled' | 'interrupted' =>
+      s === 'error' || s === 'failed' ? 'failed' : s === 'cancelled' || s === 'interrupted' ? s : 'done'
     const recent: RecentRun[] = finishedRuns
       .map((r) => ({
         runId: r.id,

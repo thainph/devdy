@@ -65,12 +65,12 @@ export function webRunLabel(run: WebRunInfo, t: Translate): string {
   return `${run.type === 'analyze_issue' ? t('run.labelIssue') : t('run.labelPr')} #${run.ref_number ?? ''}`
 }
 
-/** The status dot: running (pulsing) · done · failed · cancelled · draft. */
+/** The status dot: running (pulsing) · done · failed · cancelled · interrupted · draft. */
 export function webRunDot(run: WebRunInfo): RunDot {
   if (isRunning(run)) return 'running'
   // A `running` row the Host does not actually run (left over) reads cancelled.
   const status = listedRunStatus(run)
-  if (status === 'done' || status === 'failed' || status === 'cancelled') return status
+  if (status === 'done' || status === 'failed' || status === 'cancelled' || status === 'interrupted') return status
   return 'draft'
 }
 

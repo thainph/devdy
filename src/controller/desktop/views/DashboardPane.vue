@@ -163,9 +163,9 @@ function runDisplayTitle(run: RunInfo): string {
   return listedRunTitle(run) ?? run.title ?? t('dashboard.untitled')
 }
 
-function historyStatusKey(run: RunInfo): 'done' | 'failed' | 'cancelled' {
+function historyStatusKey(run: RunInfo): 'done' | 'failed' | 'cancelled' | 'interrupted' {
   const s = listedRunStatus(run)
-  if (s === 'cancelled') return 'cancelled'
+  if (s === 'cancelled' || s === 'interrupted') return s
   if (s === 'failed' || s === 'error') return 'failed'
   return 'done'
 }

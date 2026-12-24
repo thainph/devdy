@@ -16,7 +16,7 @@ export function useSessionText() {
     return `${kind} #${run.refNumber}`
   }
 
-  /** Run status (fetched / running / done / failed / cancelled); a fetched session is a draft. */
+  /** Run status (fetched / running / done / failed / cancelled / interrupted); a fetched session is a draft. */
   function runStatusLabel(run: Pick<SessionLink, 'status' | 'runType'>): string {
     if (run.status === 'fetched' && run.runType === 'session') return t('common.status.draft')
     return t(`common.status.${run.status}`)

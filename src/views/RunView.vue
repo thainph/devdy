@@ -43,6 +43,7 @@ import {
 import { type SavedPrompt, parseSavedPrompts } from '@/lib/savedPrompts'
 import CapturePicker from '@/components/CapturePicker.vue'
 import RunActionItems from '@/components/RunActionItems.vue'
+import { useInterruptedRunsStore } from '@/stores/interruptedRuns'
 import RunLinkedKindMenu from '@/components/sessions/RunLinkedKindMenu.vue'
 import { useRunLinkedItems } from '@/composables/useRunLinkedItems'
 import { linkTargetRun, type LinkTarget } from '@/lib/sessionLinks'
@@ -148,6 +149,7 @@ const route = useRoute()
 const router = useRouter()
 const projectStore = useProjectsStore()
 const runsStore = useRunsStore()
+const interruptedRuns = useInterruptedRunsStore()
 const live = useLiveRunsStore()
 const conductorStore = useConductorStore()
 const tabsStore = useWorkspaceTabsStore()
@@ -1193,10 +1195,10 @@ function runKind(run: RunRecord) {
   return historyType({ runType: run.run_type, workerCount: runWorkerCount(run) })
 }
 
-/** The status dot: running (pulsing) · done · failed · cancelled · draft (never ran / only fetched). */
-function runDot(run: RunRecord): 'running' | 'done' | 'failed' | 'cancelled' | 'draft' {
+/** The status dot: running (pulsing) · done · failed · cancelled · interrupted · draft (never ran / only fetched). */
+function runDot(run: RunRecord): 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted' | 'draft' {
   if (runIsRunning(run)) return 'running'
-  if (run.status === 'done' || run.status === 'failed' || run.status === 'cancelled') return run.status
+  if (run.status === 'done' || run.status === 'failed' || run.status === 'cancelled' || run.status === 'interrupted') return run.status
   return 'draft'
 }
 
@@ -2846,7 +2848,7 @@ const chatEligible = computed(() => {
   if (currentStatus.value === 'fetched') return true
   // Allow resume when this run captured a session id (thread id for Codex).
   if (!currentSessionId.value) return false
-  return ['done', 'cancelled', 'failed'].includes(currentStatus.value)
+  return ['done', 'cancelled', 'failed', 'interrupted'].includes(currentStatus.value)
 })
 
 const engineLabel = computed(() => currentRun.value?.engine || effectiveEngine.value || t('run.engineFallback'))
@@ -3779,6 +3781,7 @@ function runActionProps(run: RunRecord) {
     githubUrl: runGithubUrl(run),
     unread: runIsUnread(run),
     stoppable: true,
+    resumable: run.status === 'interrupted',
     busy: {
       refetching: refetchingRunId.value === run.id,
       pinning: pinningRunId.value === run.id,
@@ -3803,6 +3806,7 @@ function runActionHandlers(run: RunRecord) {
     markRead: (read: boolean) => handleMarkRead(run, read),
     copyLink: () => copyRunLink(run),
     stop: () => handleStopRun(run),
+    resumeInterrupted: () => handleResumeInterrupted(run),
   }
 }
 
@@ -3828,6 +3832,19 @@ async function copyRunLink(run: RunRecord) {
   try {
     await navigator.clipboard.writeText(url)
     toast.success(t('dashboard.history.menu.linkCopied'))
+  } catch (e) {
+    toast.error(String(e))
+  }
+}
+
+/** History menu: resume a session stopped by a crash / power loss, with the
+ * recovery follow-up (a conductor brings its interrupted workers). */
+async function handleResumeInterrupted(run: RunRecord) {
+  try {
+    const report = await interruptedRuns.resume([run.id])
+    const own = report.results.find((r) => r.run_id === run.id)
+    if (own?.outcome === 'not_resumable') toast.error(t('recovery.toast.notResumable'))
+    else if (own?.outcome === 'failed') toast.error(own.error ?? t('recovery.toast.partial', { n: 1 }))
   } catch (e) {
     toast.error(String(e))
   }

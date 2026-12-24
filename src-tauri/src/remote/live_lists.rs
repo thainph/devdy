@@ -51,13 +51,14 @@ struct Due {
     runs: bool,
     projects: bool,
     appearance: bool,
+    interrupted: bool,
 }
 
 /// The listeners of one session and the task that turns them into pushes.
 /// Dropped with the session's [`HandlerCtx`].
 pub struct LiveLists {
     app: AppHandle,
-    listeners: [tauri::EventId; 3],
+    listeners: [tauri::EventId; 4],
     task: tokio::task::AbortHandle,
 }
 
@@ -81,6 +82,12 @@ pub fn start_live_lists(ctx: &Arc<HandlerCtx>) {
         // Runs carry their project's name, so a rename re-sends them too.
         let _ = projects_tx.send(Due { runs: true, projects: true, ..Due::default() });
     });
+    // A resume / dismiss (here or on the desktop): re-send the interrupted list
+    // to a Controller that can act on it.
+    let interrupted_tx = tx.clone();
+    let interrupted = ctx.app.listen_any(crate::runs::recovery::INTERRUPTED_CHANGED_EVENT, move |_| {
+        let _ = interrupted_tx.send(Due { interrupted: true, ..Due::default() });
+    });
     // A slider drag saves softness step by step: the debounce sends the last.
     let appearance = ctx.app.listen_any(APPEARANCE_CHANGED_EVENT, move |_| {
         let _ = tx.send(Due { appearance: true, ..Due::default() });
@@ -94,8 +101,12 @@ pub fn start_live_lists(ctx: &Arc<HandlerCtx>) {
                 due.runs |= more.runs;
                 due.projects |= more.projects;
                 due.appearance |= more.appearance;
+                due.interrupted |= more.interrupted;
             }
             let Some(ctx) = weak.upgrade() else { break };
+            if due.interrupted && ctx.run_actions && ctx.multi_run {
+                let _ = crate::remote::recovery::send_list(&ctx, None).await;
+            }
             if due.appearance {
                 send_appearance(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq).await;
             }
@@ -118,7 +129,7 @@ pub fn start_live_lists(ctx: &Arc<HandlerCtx>) {
     });
     let _ = ctx.live_lists.set(LiveLists {
         app: ctx.app.clone(),
-        listeners: [runs, projects, appearance],
+        listeners: [runs, projects, appearance, interrupted],
         task: task.abort_handle(),
     });
 }

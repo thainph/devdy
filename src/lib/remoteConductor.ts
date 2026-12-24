@@ -11,7 +11,7 @@ export const MAX_MAX_WORKERS = 100
 /** The fields of a `ConductorWorkerInfo` these helpers read. */
 export interface WorkerLike {
   id: string
-  /** `running` | `idle` | `failed` | `cancelled`. */
+  /** `running` | `idle` | `failed` | `cancelled` | `interrupted`. */
   status: string
   awaiting_permission?: boolean
   role_label?: string | null

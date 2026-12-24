@@ -2644,7 +2644,9 @@ async fn consume_conductor_cancel(app: &AppHandle, db_pool: &sqlx::SqlitePool, r
 }
 
 /// The final status write of a turn that was not superseded (binds: status,
-/// finished_at, finished_at, run id).
+/// finished_at, finished_at, run id). A row already `cancelled` keeps it: a
+/// stop (user cancel, clean quit — `recovery::mark_quit_cancelled`) decided
+/// how the run ended, and the killed process must not turn it into `failed`.
 fn final_status_sql(turn_end: TurnEnd) -> &'static str {
     if turn_end == TurnEnd::Cancelled {
         "UPDATE runs SET status = ?, finished_at = ?, \
@@ -2653,7 +2655,7 @@ fn final_status_sql(turn_end: TurnEnd) -> &'static str {
     } else {
         "UPDATE runs SET status = ?, finished_at = ?, \
          last_activity_at = COALESCE(last_activity_at, finished_at, started_at, created_at, ?) \
-         WHERE id = ?"
+         WHERE id = ? AND status != 'cancelled'"
     }
 }
 
@@ -4733,7 +4735,7 @@ mod turn_end_tests {
                     .unwrap();
             }
         };
-        sqlx::query("INSERT INTO runs (id, status) VALUES ('resumed', 'running'), ('stopped', 'cancelled'), ('own', 'running')")
+        sqlx::query("INSERT INTO runs (id, status) VALUES ('resumed', 'running'), ('stopped', 'cancelled'), ('own', 'running'), ('quit', 'cancelled'), ('was-done', 'done')")
             .execute(&db)
             .await
             .unwrap();
@@ -4747,6 +4749,13 @@ mod turn_end_tests {
         // Its own turn ended: the final status always lands.
         finish("own", TurnEnd::Finished, "done").await;
         assert_eq!(status("own").await, "done");
+        // A clean quit marked it cancelled before killing it: the killed
+        // process's exit does not turn it into failed.
+        finish("quit", TurnEnd::Finished, "failed").await;
+        assert_eq!(status("quit").await, "cancelled");
+        // Any other prior status still takes the turn's end.
+        finish("was-done", TurnEnd::Finished, "failed").await;
+        assert_eq!(status("was-done").await, "failed");
     }
 
     #[test]

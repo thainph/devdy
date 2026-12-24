@@ -83,7 +83,7 @@ export interface TimelineRun {
   title: string | null
   /** RFC3339. */
   finishedAt: string
-  status: 'done' | 'failed' | 'cancelled'
+  status: 'done' | 'failed' | 'cancelled' | 'interrupted'
 }
 
 export interface RecentRun {
@@ -91,7 +91,7 @@ export interface RecentRun {
   projectId: string
   projectName: string
   title: string | null
-  status: 'done' | 'failed' | 'cancelled'
+  status: 'done' | 'failed' | 'cancelled' | 'interrupted'
   /** Short reason for failed, no secrets. */
   error: string | null
   finishedAt: string

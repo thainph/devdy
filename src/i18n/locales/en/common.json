@@ -24,6 +24,7 @@
     "done": "Done",
     "failed": "Failed",
     "cancelled": "Cancelled",
+    "interrupted": "Interrupted",
     "fetched": "Fetched",
     "draft": "Draft",
     "stopped": "Stopped",

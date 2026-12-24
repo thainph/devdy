@@ -5,8 +5,8 @@
 import type { Component } from 'vue'
 import type { RunHistoryDensity } from './runHistoryView'
 
-/** A History row's status dot: running (pulsing) · done · failed · cancelled · draft. */
-export type RunDot = 'running' | 'done' | 'failed' | 'cancelled' | 'draft'
+/** A History row's status dot: running (pulsing) · done · failed · cancelled · interrupted · draft. */
+export type RunDot = 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted' | 'draft'
 
 /** The kind tile on the left of a History row. */
 export type RunRowKind = 'pr' | 'pr_fix' | 'issue' | 'conductor' | 'session'

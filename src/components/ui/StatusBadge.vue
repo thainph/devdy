@@ -21,6 +21,8 @@ const TONE: Record<string, 'running' | 'success' | 'error' | 'warning' | 'info' 
   done: 'success',
   failed: 'error',
   cancelled: 'warning',
+  // Stopped by a crash / power loss (resumable from the recovery dialog).
+  interrupted: 'warning',
   fetched: 'info',
   // Process states (Devdy Browser): stopped / stopping fall back to neutral.
   starting: 'info',

@@ -13,7 +13,7 @@ export interface WebWorkerInfo {
   id: string
   role_label: string | null
   title: string | null
-  /** `running` | `idle` | `failed` | `cancelled` (live). */
+  /** `running` | `idle` | `failed` | `cancelled` | `interrupted` (live). */
   status: string
   /** The raw run status (`done`, `error`, `fetched` …). */
   run_status: string

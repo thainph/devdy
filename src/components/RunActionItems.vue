@@ -3,7 +3,7 @@
 // row's right-click menu. RunView owns the handlers (and their busy state);
 // this only renders and emits.
 //
-//   section 'actions'  Pop out · Open on GitHub · Refetch | Mark read / unread |
+//   section 'actions'  Resume (interrupted, when `resumable`) | Pop out · Open on GitHub · Refetch | Mark read / unread |
 //                      Rename · Pin · Protect | Copy link · Copy session ID ·
 //                      Copy log path · View log file
 //   section 'delete'   | Stop (running, when `stoppable`) or Delete (not running)
@@ -24,6 +24,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  PowerOff,
   RefreshCw,
   ScrollText,
   Shield,
@@ -48,9 +49,12 @@ withDefaults(defineProps<{
   stoppable?: boolean
   /** Offer Protect, Refetch and the log items (false: a Host without them). */
   extras?: boolean
-}>(), { unread: null, stoppable: false, extras: true })
+  /** Offer "Resume" for a run stopped by a crash / power loss (`interrupted`). */
+  resumable?: boolean
+}>(), { unread: null, stoppable: false, extras: true, resumable: false })
 
 const emit = defineEmits<{
+  resumeInterrupted: []
   popout: []
   openGithub: []
   refetch: []
@@ -71,6 +75,13 @@ const { t } = useI18n()
 
 <template>
   <template v-if="section === 'actions'">
+    <template v-if="resumable && run.status === 'interrupted'">
+      <DropdownItem @click="emit('resumeInterrupted')">
+        <PowerOff class="h-3.5 w-3.5 shrink-0 text-warning" :stroke-width="1.75" />
+        {{ t('recovery.resume') }}
+      </DropdownItem>
+      <DropdownSeparator />
+    </template>
     <!-- Pop this session out into its own OS window (one per run). Hidden inside
          a session window — can't re-pop what's popped. -->
     <DropdownItem v-if="!isSessionWindow" @click="emit('popout')">

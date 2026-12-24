@@ -1,0 +1,35 @@
+{
+  "title": "Session bị gián đoạn | {n} session bị gián đoạn | {n} session bị gián đoạn",
+  "message": "Devdy đã dừng đột ngột (crash, mất điện hoặc buộc thoát) khi các session này đang chạy. Khi tiếp tục, session sẽ được yêu cầu kiểm tra trạng thái hiện tại trước (git status, file đang sửa, lệnh chạy dở) rồi mới làm tiếp.",
+  "workers": "{n} worker | {n} worker",
+  "notResumable": "không có session đã lưu",
+  "git": "{changed} file sửa · {untracked} file mới",
+  "gitClean": "không có thay đổi chưa commit",
+  "conductorHint": "Chọn conductor thì các worker của nó cũng được tiếp tục.",
+  "resumeSelected": "Tiếp tục mục đã chọn",
+  "resumeAll": "Tiếp tục tất cả",
+  "dismiss": "Bỏ qua",
+  "dismissHint": "Đánh dấu các session đã chọn là đã dừng; chúng vẫn nằm trong History và vẫn có thể tiếp tục bằng cách gửi tin nhắn.",
+  "later": "Để sau",
+  "resume": "Tiếp tục sau gián đoạn",
+  "toast": {
+    "resumed": "Đã tiếp tục {n} session | Đã tiếp tục {n} session",
+    "partial": "{n} session không tiếp tục được",
+    "notResumable": "Session này không có CLI session đã lưu để tiếp tục.",
+    "dismissed": "Đã bỏ qua {n} session | Đã bỏ qua {n} session"
+  },
+  "review": "Xem",
+  "errors": {
+    "run_active": "session đang chạy",
+    "over_budget": "đã chạm giới hạn ngân sách",
+    "engine_missing": "máy tính chưa cài engine",
+    "engine_broken": "engine trên máy tính bị lỗi",
+    "engine_installing": "engine đang được cài",
+    "engine_outdated": "engine trên máy tính đã cũ",
+    "engine_unsupported_platform": "engine không hỗ trợ máy tính này",
+    "worktree_missing": "worktree của session không còn",
+    "session_missing": "CLI session không còn",
+    "not_a_conductor": "session không phải conductor",
+    "resume_failed": "không tiếp tục được (xem trên máy tính)"
+  }
+}

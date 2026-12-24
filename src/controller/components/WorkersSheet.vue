@@ -24,6 +24,7 @@ function dotClass(status: string, awaiting: boolean): string {
   if (awaiting) return 'bg-warning'
   if (status === 'running') return 'bg-success animate-pulse'
   if (status === 'failed') return 'bg-destructive'
+  if (status === 'interrupted') return 'bg-warning'
   return 'bg-subtle-foreground/60'
 }
 function openWorker(id: string): void {

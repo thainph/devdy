@@ -35,6 +35,7 @@ const DOT: Record<TimelineRun['status'], string> = {
   done: 'bg-success',
   failed: 'bg-destructive',
   cancelled: 'bg-muted-foreground',
+  interrupted: 'bg-warning',
 }
 function dotTitle(r: TimelineRun, at: number): string {
   return `${r.title || t('dashboard.untitled')} · ${clockLabel(at)} · ${t(`dashboard.stat.today.status.${r.status}`)}`

@@ -5,6 +5,7 @@ pub mod liveness;
 pub mod model_usage;
 pub mod permission;
 pub mod pricing;
+pub mod recovery;
 pub mod run_history;
 pub mod runtime;
 pub mod runtime_snapshot;

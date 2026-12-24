@@ -20,7 +20,7 @@
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronRight, CircleAlert, CircleCheck, CircleSlash, CircleX, GitBranch, Loader2, Pin } from 'lucide-vue-next'
+import { ChevronRight, CircleAlert, CircleCheck, CircleSlash, CircleX, GitBranch, Loader2, Pin, PowerOff } from 'lucide-vue-next'
 import RunActionSheet from './RunActionSheet.vue'
 import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
@@ -127,13 +127,14 @@ function onRowClick(run: RunInfo) {
 
 const FAILED_STATUSES = new Set(['failed', 'error', 'cancelled'])
 
-type StatusKind = 'running' | 'awaiting' | 'failed' | 'cancelled' | 'idle'
+type StatusKind = 'running' | 'awaiting' | 'failed' | 'cancelled' | 'interrupted' | 'idle'
 
 /** Coarse status of a row: drives its glyph (shape, not just colour) and label. */
 function statusKind(run: RunInfo): StatusKind {
   if (pending.value.has(run.id)) return 'awaiting'
   if (isRunRunning(run)) return 'running'
   if (run.status === 'cancelled') return 'cancelled'
+  if (run.status === 'interrupted') return 'interrupted'
   if (FAILED_STATUSES.has(run.status)) return 'failed'
   return 'idle'
 }
@@ -142,6 +143,7 @@ const STATUS = {
   awaiting: { icon: CircleAlert, tone: 'text-warning' },
   failed: { icon: CircleX, tone: 'text-destructive' },
   cancelled: { icon: CircleSlash, tone: 'text-muted-foreground' },
+  interrupted: { icon: PowerOff, tone: 'text-warning' },
   idle: { icon: CircleCheck, tone: 'text-subtle-foreground' },
 } as const
 const LABEL_TONE: Record<StatusKind, string> = {
@@ -149,6 +151,7 @@ const LABEL_TONE: Record<StatusKind, string> = {
   awaiting: 'text-warning',
   failed: 'text-destructive',
   cancelled: 'text-muted-foreground',
+  interrupted: 'text-warning',
   idle: '',
 }
 

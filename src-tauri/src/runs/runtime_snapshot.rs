@@ -429,7 +429,7 @@ fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
 /// external transcript (inserted already `done` with `started_at = created_at`;
 /// every Devdy turn stamps its own `started_at`).
 const DEVDY_FINISHED: &str =
-    "r.status IN ('done', 'failed', 'cancelled') AND r.finished_at IS NOT NULL \
+    "r.status IN ('done', 'failed', 'cancelled', 'interrupted') AND r.finished_at IS NOT NULL \
      AND r.started_at IS NOT NULL AND r.started_at <> r.created_at";
 
 /// Runs that finished / failed on `now`'s local day (counts and a timeline,

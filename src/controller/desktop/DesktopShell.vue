@@ -37,6 +37,7 @@ import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import { useControllerSession } from '../session'
 import { installKeymap, isEditableTarget, isMacPlatform, modalOpen } from './keymap'
 import PermissionCorner from './PermissionCorner.vue'
+import WebInterruptedRuns from '../components/WebInterruptedRuns.vue'
 import { useShellNav } from './shellNav'
 import { createShellSource, type ProjectLiveState } from './sources/shell'
 import { useSurfaceRouter } from './surfaceRouter'
@@ -401,5 +402,7 @@ const CONNECTION_DOT = { ok: 'bg-success', wait: 'bg-warning', down: 'bg-destruc
     <ConfirmModal />
     <PromptModal />
     <ToastHost />
+    <!-- Sessions a crash / power loss interrupted (host feature run_recovery) -->
+    <WebInterruptedRuns layout="desktop" />
   </div>
 </template>

@@ -60,6 +60,7 @@ import { CONDUCTOR_STRIP_KEY } from './conductorStore'
 import { FILE_STORE_KEY } from './fileStore'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import GlobalToast from './components/GlobalToast.vue'
+import WebInterruptedRuns from './components/WebInterruptedRuns.vue'
 import ProcessesView from './components/ProcessesView.vue'
 import {
   createNavDriver,
@@ -2064,6 +2065,8 @@ watch(shellShown, (shown) => {
         @pick="onPickNewSessionProject"
         @close="newSessionPickerOpen = false"
       />
+      <!-- Sessions a crash / power loss interrupted (host feature run_recovery) -->
+      <WebInterruptedRuns layout="phone" />
       <!-- A2: Global toast host (every tab), floating above the tab bar -->
       <GlobalToast :notice="store.state.notice" @clear="store.clearNotice()" />
     </div>

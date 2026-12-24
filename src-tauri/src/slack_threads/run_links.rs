@@ -27,7 +27,7 @@ pub struct SlackThreadRunLink {
     /// `session` | `analyze_issue` | `review_pr`
     pub run_type: String,
     pub ref_number: Option<i64>,
-    /// `fetched` | `running` | `done` | `failed` | `cancelled`
+    /// `fetched` | `running` | `done` | `failed` | `cancelled` | `interrupted`
     pub status: String,
     pub engine: String,
     pub last_activity_at: Option<String>,

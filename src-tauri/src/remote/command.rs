@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 174] = [
+pub const ALLOW_LIST: [&str; 177] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -266,6 +266,10 @@ pub const ALLOW_LIST: [&str; 174] = [
     // Engine status (host feature `engines_status`): state + disk usage, path stripped.
     // Install / gc / uninstall are desktop_only.
     "engines.status",
+    // Power-loss recovery (see RECOVERY_ACTIONS).
+    "interrupted_runs_list",
+    "interrupted_runs_resume",
+    "interrupted_runs_dismiss",
 ];
 
 /// The file-tree mutation actions (host feature
@@ -482,6 +486,22 @@ pub fn run_fetch_action_permitted(action: &str, run_actions_enabled: bool) -> bo
     run_actions_enabled || !is_run_fetch_action(action)
 }
 
+/// Power-loss recovery (host feature
+/// [`crate::remote::protocol::FEATURE_RUN_RECOVERY`]): allow-listed, but only
+/// for a Controller that advertised `run_actions` (and, checked in the
+/// handler, `multi_run`), like the session menu.
+pub const RECOVERY_ACTIONS: [&str; 3] = ["interrupted_runs_list", "interrupted_runs_resume", "interrupted_runs_dismiss"];
+
+/// Whether `action` is one of the [`RECOVERY_ACTIONS`].
+pub fn is_recovery_action(action: &str) -> bool {
+    RECOVERY_ACTIONS.contains(&action)
+}
+
+/// Whether a session may run `action` given its negotiated `run_actions` flag.
+pub fn recovery_action_permitted(action: &str, run_actions_enabled: bool) -> bool {
+    run_actions_enabled || !is_recovery_action(action)
+}
+
 /// The handoff action: allow-listed, but only for a Controller that advertised
 /// [`crate::remote::protocol::FEATURE_HANDOFF`].
 pub const HANDOFF_ACTIONS: [&str; 1] = ["handoff_run"];
@@ -630,7 +650,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (opening a run
 /// asks for the list, history, meta, usage and files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 51] = [
+pub const READ_ONLY_ACTIONS: [&str; 52] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -733,6 +753,9 @@ pub const READ_ONLY_ACTIONS: [&str; 51] = [
     "settings_snapshot",
     // Engine state snapshot — path stripped, install/gc/uninstall are desktop-only.
     "engines.status",
+    // The interrupted sessions list. Resume and dismiss stay on the command
+    // budget.
+    "interrupted_runs_list",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).
@@ -1169,6 +1192,7 @@ mod tests {
             .chain(PR_ACTIONS.iter())
             .chain(RUN_ACTIONS.iter())
             .chain(RUN_MENU_ACTIONS.iter())
+            .chain(RECOVERY_ACTIONS.iter())
             .chain(MENTION_ACTIONS.iter())
             .chain(SLACK_ACTIONS.iter())
         {
@@ -1322,6 +1346,25 @@ mod tests {
         }
         assert!(is_read_only_action("run_fetch_repos"), "listing repos is browse traffic");
         assert!(!is_read_only_action("run_fetch"), "a fetch stays on the command budget");
+    }
+
+    #[test]
+    fn recovery_actions_are_allow_listed_gated_and_budgeted() {
+        for a in RECOVERY_ACTIONS {
+            assert!(is_allowed_action(a), "{a} must be allow-listed");
+            assert!(!recovery_action_permitted(a, false), "{a} needs the run_actions flag");
+            assert!(recovery_action_permitted(a, true));
+        }
+        for a in ["list_runs", "run_rename", "todo_list"] {
+            assert!(recovery_action_permitted(a, false), "{a} does not depend on recovery");
+        }
+        assert!(is_read_only_action("interrupted_runs_list"), "listing is browse traffic");
+        for a in ["interrupted_runs_resume", "interrupted_runs_dismiss"] {
+            assert!(!is_read_only_action(a), "{a} stays on the command budget");
+        }
+        for a in ["resume_interrupted_runs", "dismiss_interrupted_runs", "list_interrupted_runs"] {
+            assert!(!is_allowed_action(a), "{a}: the desktop command names are not Host actions");
+        }
     }
 
     #[test]

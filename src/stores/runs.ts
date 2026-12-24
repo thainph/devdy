@@ -84,7 +84,7 @@ export interface RunRecord {
   repo_id: string | null
   run_type: string
   ref_number: number | null
-  status: 'fetched' | 'running' | 'done' | 'failed' | 'cancelled'
+  status: 'fetched' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted'
   engine: string
   /**
    * Model the run last executed with. Null until the run has started, or when the
