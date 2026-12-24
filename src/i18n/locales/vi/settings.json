@@ -194,6 +194,7 @@
     "ssoLoggingIn": "Đang mở trình duyệt để đăng nhập SSO…",
     "labelPlaceholder": "Nhãn",
     "regionPlaceholder": "ap-northeast-1",
+    "invalidRegion": "Region AWS không hợp lệ. Hãy dùng mã region, ví dụ ap-northeast-1.",
     "profileLabel": "AWS profile",
     "profileSelectPlaceholder": "Chọn một profile…",
     "profileNonSso": "profile",
