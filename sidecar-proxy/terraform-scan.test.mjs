@@ -93,3 +93,30 @@ test('unreadable or missing dir/file → detected (fail-closed)', () => {
   const dangling = fixture({ 'main.tf': 'module "m" { source = "./nope" }\n' })
   assert.equal(scanTerraformExternalCode(dangling).detected, true)
 })
+
+test('profile literals: HCL/JSON, interpolation skipped, local + downloaded modules', async () => {
+  const { scanTerraformAwsProfiles } = await import('./terraform-scan.mjs')
+  const root = fixture({
+    'main.tf': 'provider "aws" {\n  alias = "log"\n  profile = "chemico-log-admin"\n}\nprovider "aws" { profile = "${var.p}" }\nmodule "m" { source = "./mod" }\n',
+    'backend.tf.json': '{"terraform": {"backend": {"s3": {"profile": "mgmt"}}}}',
+    'mod/main.tf': 'provider "aws" { profile = "from-module" }\n',
+    '.terraform/modules/x/main.tf': 'provider "aws" { profile = "downloaded" }\n',
+  })
+  const profiles = scanTerraformAwsProfiles(root)
+  assert.deepEqual([...profiles].sort(), ['chemico-log-admin', 'downloaded', 'from-module', 'mgmt'])
+})
+
+test('aws.local_config: shared_* keys hit; other providers\' token/access_key do not (N2)', async () => {
+  const { scanTerraformConfig } = await import('./terraform-scan.mjs')
+  const hitRoot = fixture({
+    'main.tf': 'provider "aws" {\n  shared_config_files = ["~/.aws/config"]\n}\n',
+    'b.tf': 'provider "aws" {\n  shared_credentials_file = "~/.aws/credentials"\n}\n',
+  })
+  const r = scanTerraformConfig(hitRoot).localConfig
+  assert.equal(r.detected, true)
+  assert.deepEqual([...r.hits].sort(), ['b.tf:aws.local_config', 'main.tf:aws.local_config'])
+  const clean = fixture({
+    'main.tf': 'provider "github" {\n  token = var.t\n}\nterraform {\n  backend "azurerm" {\n    access_key = var.k\n  }\n}\nprovider "vault" {\n  token = "x"\n}\n',
+  })
+  assert.deepEqual(scanTerraformConfig(clean).localConfig, { detected: false, hits: [] })
+})
