@@ -36,12 +36,13 @@ export function validProfileName(name) {
 }
 
 /**
- * AWS region shape (`ap-northeast-1`, `us-gov-west-1`, `cn-north-1`). Mirrors
+ * AWS region shape (`ap-northeast-1`, `us-gov-west-1`, `cn-north-1`,
+ * `eusc-de-east-1`). Mirrors
  * `aws_sandbox::valid_aws_region` in Rust.
  * @param {string} region
  */
 export function validRegion(region) {
-  return typeof region === 'string' && region.length <= 32 && /^[a-z]{2}(-[a-z]+)+-\d{1,2}$/.test(region)
+  return typeof region === 'string' && region.length <= 32 && /^[a-z]{2,4}(-[a-z]+)+-\d{1,2}$/.test(region)
 }
 
 /**

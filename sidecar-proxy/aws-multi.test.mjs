@@ -51,8 +51,8 @@ test('validProfileName', () => {
 })
 
 test('validRegion', () => {
-  for (const ok of ['ap-northeast-1', 'us-gov-west-1', 'cn-north-1', 'il-central-1']) assert.ok(validRegion(ok), ok)
-  for (const bad of ['ap-northeast-1\ncredential_process = /bin/sh -c id', 'x y', '', 'AP-NORTHEAST-1', 'ap-1']) {
+  for (const ok of ['ap-northeast-1', 'us-gov-west-1', 'cn-north-1', 'il-central-1', 'eusc-de-east-1']) assert.ok(validRegion(ok), ok)
+  for (const bad of ['ap-northeast-1\ncredential_process = /bin/sh -c id', 'x y', '', 'AP-NORTHEAST-1', 'ap-1', 'a-northeast-1', 'apxxx-northeast-1', 'eusc-1']) {
     assert.ok(!validRegion(bad), JSON.stringify(bad))
   }
 })

@@ -54,10 +54,10 @@ fn atomic_write(path: &Path, contents: &str) -> std::io::Result<()> {
 }
 
 /// Is `region` shaped like an AWS region (`ap-northeast-1`, `us-gov-west-1`,
-/// `cn-north-1`, `il-central-1`)? Whitelist for every value Devdy writes into an
+/// `cn-north-1`, `il-central-1`, `eusc-de-east-1`)? Whitelist for every value Devdy writes into an
 /// AWS INI file: a region carrying a newline could otherwise inject a
 /// `credential_process = <cmd>` line. Mirrors `validRegion` in
-/// `sidecar-proxy/aws-multi.mjs` (`^[a-z]{2}(-[a-z]+)+-\d{1,2}$`).
+/// `sidecar-proxy/aws-multi.mjs` (`^[a-z]{2,4}(-[a-z]+)+-\d{1,2}$`).
 pub fn valid_aws_region(region: &str) -> bool {
     let parts: Vec<&str> = region.split('-').collect();
     if parts.len() < 3 || region.len() > 32 {
@@ -66,7 +66,7 @@ pub fn valid_aws_region(region: &str) -> bool {
     let letters = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase());
     let (first, rest) = (parts[0], &parts[1..]);
     let (last, middle) = rest.split_last().expect("len >= 3");
-    first.len() == 2
+    (2..=4).contains(&first.len())
         && letters(first)
         && middle.iter().all(|p| letters(p))
         && (1..=2).contains(&last.len())
@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn valid_region_whitelist() {
-        for ok in ["ap-northeast-1", "us-gov-west-1", "cn-north-1", "il-central-1", "eu-west-3", "ap-southeast-12"] {
+        for ok in ["ap-northeast-1", "us-gov-west-1", "cn-north-1", "il-central-1", "eu-west-3", "ap-southeast-12", "eusc-de-east-1", "apx-northeast-1"] {
             assert!(valid_aws_region(ok), "{ok}");
         }
         for bad in [
@@ -152,7 +152,9 @@ mod tests {
             "ap-northeast-1\ncredential_process = /bin/sh -c id",
             "ap-northeast-1 ",
             "ap--1",
-            "apx-northeast-1",
+            "a-northeast-1",
+            "apxxx-northeast-1",
+            "eusc-1",
             "ap-northeast-123",
             "ap-northeast-",
             "ap-north east-1",
