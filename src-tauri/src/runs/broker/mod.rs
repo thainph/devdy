@@ -17,6 +17,7 @@
 
 pub mod approver;
 pub mod audit;
+pub mod aws_multi;
 pub mod github_inbox;
 pub mod groups;
 pub mod mcp_creds;
@@ -118,6 +119,34 @@ pub struct BrokerRequest {
     /// of the audit).
     #[serde(default)]
     pub payload: Option<serde_json::Value>,
+    /// terraform: the shim saw `DEVDY_AWS_ACCOUNTS` or `.tf` profile literals
+    /// and can run several AWS accounts (see `aws_multi`). Absent → old format.
+    #[serde(default)]
+    pub aws_multi: bool,
+    /// terraform: the selectors of `DEVDY_AWS_ACCOUNTS`, in order (`[0]` = the
+    /// default account).
+    #[serde(default)]
+    pub aws_accounts: Vec<String>,
+    /// terraform: the `profile=selector` entries of `DEVDY_AWS_ACCOUNTS`.
+    #[serde(default)]
+    pub aws_profile_aliases: Vec<aws_multi::AwsProfileAlias>,
+    /// terraform: literal `profile = "…"` values from the `.tf` files and
+    /// `-backend-config` (at most `aws_multi::MAX_TF_PROFILES` are used).
+    #[serde(default)]
+    pub aws_tf_profiles: Vec<String>,
+    /// aws_cred: the grant of the terraform command (secret-ish; never logged).
+    #[serde(default)]
+    pub aws_grant: Option<String>,
+    /// aws_cred: which account of the grant.
+    #[serde(default)]
+    pub aws_account_index: Option<usize>,
+    /// terraform: the shim found `shared_*_file(s)` in the `.tf` files or a
+    /// local-config / static-credential key in a `-backend-config`.
+    #[serde(default)]
+    pub tf_aws_local_config: bool,
+    /// Up to a few short labels backing `tf_aws_local_config` (no values).
+    #[serde(default)]
+    pub tf_aws_local_config_hits: Vec<String>,
 }
 
 /// Response returned to the shim (one NDJSON line). Secret fields are only
@@ -155,6 +184,17 @@ pub struct BrokerResponse {
     /// shim can tell the agent which account a `--profile` resolved to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aws_account_label: Option<String>,
+    /// aws_cred: expiry of the creds (RFC 3339), for `credential_process`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws_expiration: Option<String>,
+    /// terraform with several AWS accounts: grant + account/profile layout. No
+    /// secret (creds only travel through `aws_cred`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws_multi: Option<aws_multi::AwsMultiResp>,
+    /// terraform single-account path: `.tf` profile literals that matched no
+    /// enabled account (the shim prints a hint).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws_unmatched_profiles: Option<Vec<String>>,
     /// Azure fields for the az/terraform shims: the linked account's isolated
     /// AZURE_CONFIG_DIR plus tenant/subscription ids. The path itself is not a
     /// credential, but the dir holds a plaintext MSAL token cache (refresh
@@ -433,6 +473,9 @@ async fn handle_connection(
 ) -> Result<(), String> {
     let (read_half, mut write_half) = stream.into_split();
     let mut lines = BufReader::new(read_half).lines();
+    // Grants created on this connection; revoked when it is dropped, i.e. on
+    // every way out of this function (EOF, error, peer gone mid-request).
+    let mut conn = aws_multi::ConnState::new();
     // Lines that arrived while a previous request was still being processed.
     let mut queued: std::collections::VecDeque<String> = std::collections::VecDeque::new();
 
@@ -452,7 +495,7 @@ async fn handle_connection(
         // Bash call timed out, the command was killed) nobody can use the answer.
         // Dropping the processing future then withdraws its prompt (see
         // `approver::PendingPromptGuard`). `next_line` is cancel-safe.
-        let processing = process_line(&line, db, resolver.as_ref(), app.as_ref());
+        let processing = process_line(&line, db, resolver.as_ref(), app.as_ref(), &mut conn);
         tokio::pin!(processing);
         let resp = loop {
             tokio::select! {
@@ -485,6 +528,7 @@ async fn process_line(
     db: &Db,
     resolver: &dyn ApproverResolver,
     app: Option<&AppHandle>,
+    conn: &mut aws_multi::ConnState,
 ) -> BrokerResponse {
     // 1. Parse — malformed → deny (fail-closed).
     let req: BrokerRequest = match serde_json::from_str(line) {
@@ -516,6 +560,10 @@ async fn process_line(
     if req.tool == groups::TOOL {
         return groups::process(&req, db, resolver).await;
     }
+    // terraform multi-account `credential_process` helper: grant → creds.
+    if req.tool == aws_multi::CRED_TOOL {
+        return aws_multi::process_cred(&req, db, resolver, app).await;
+    }
 
     // Audit under the run that issued the request (falls back to "?").
     let run_id = req.run_id.as_deref().unwrap_or("?");
@@ -524,11 +572,11 @@ async fn process_line(
     let decision = policy::evaluate_policy(&req.tool, &req.argv);
     let decision = match req.tool.as_str() {
         "az" => az_subscription_guard(db, &req, decision).await,
-        "terraform" => policy::escalate_terraform_external_code(
-            decision,
+        "terraform" => policy::escalate_terraform_aws_local_config(
+            policy::escalate_terraform_external_code(decision, &req.argv, req.tf_external_code, &req.tf_external_hits),
             &req.argv,
-            req.tf_external_code,
-            &req.tf_external_hits,
+            req.tf_aws_local_config,
+            &req.tf_aws_local_config_hits,
         ),
         "gh" | "glab" => policy::deny_ai_traces(decision, &req.ai_trace_hits),
         _ => decision,
@@ -581,8 +629,35 @@ async fn process_line(
             return BrokerResponse::deny(e);
         }
     };
+    // terraform with several AWS accounts: resolve the whole set before any
+    // prompt (an unknown / conflicting entry is denied without asking), and
+    // only for a run that is alive right now, in its own project.
+    let aws_multi = if req.tool == "terraform" && !matches!(decision, PolicyDecision::Deny { .. }) {
+        match aws_multi::plan_aws_multi(db, &req).await {
+            Ok(v) => v,
+            Err(e) => {
+                let code = e.split(':').next().unwrap_or("aws_multi").to_string();
+                audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(&code));
+                return BrokerResponse::deny(e);
+            }
+        }
+    } else {
+        None
+    };
+    let multi_plan = match &aws_multi {
+        Some(aws_multi::MultiOutcome::Multi(p)) => Some(p),
+        _ => None,
+    };
+    if multi_plan.is_some() {
+        let live = req.run_id.as_deref().and_then(|r| resolver.run_project(r));
+        if live.as_deref() != Some(req.project_id.as_str()) {
+            let reason = format!("{}: no live run of this project for this terraform command", aws_multi::AWS_MULTI_SESSION);
+            audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(&reason));
+            return BrokerResponse::deny(reason);
+        }
+    }
     let decision = if is_cloud_tool(&req.tool) && !matches!(decision, PolicyDecision::Deny { .. }) {
-        match cloud_ask_suffix(db, &req, &sels).await {
+        match cloud_ask_suffix(db, &req, &sels, multi_plan).await {
             Err(e) if e.starts_with(token::UNKNOWN_CLOUD_ACCOUNT) => {
                 // Lists enabled account labels/ids only — no secret.
                 audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(token::UNKNOWN_CLOUD_ACCOUNT));
@@ -689,6 +764,13 @@ async fn process_line(
     // backend via env creds) and/or Azure (azurerm via Azure CLI auth). Allowed
     // when at least one is linked; every linked account must resolve.
     if req.tool == "terraform" {
+        if let Some(aws_multi::MultiOutcome::Multi(plan)) = aws_multi {
+            return terraform_multi_allow(db, app, &req, run_id, &sels, plan, conn).await;
+        }
+        let unmatched = match aws_multi {
+            Some(aws_multi::MultiOutcome::Single { unmatched }) if !unmatched.is_empty() => Some(unmatched),
+            _ => None,
+        };
         let aws = match token::resolve_aws_credentials_for_project(db, &req.project_id, sels.aws.as_deref()).await {
             Ok(v) => v,
             Err(e) => return aws_resolve_error_deny(app, &req, run_id, &e),
@@ -703,7 +785,9 @@ async fn process_line(
             return BrokerResponse::deny(reason);
         }
         audit::audit_request(run_id, &req.tool, &req.argv, "allow", None);
-        return BrokerResponse::allow_cloud(aws, azure);
+        let mut resp = BrokerResponse::allow_cloud(aws, azure);
+        resp.aws_unmatched_profiles = unmatched;
+        return resp;
     }
 
     // Is this a `git credential get` request? Only then do we return a username
@@ -804,34 +888,91 @@ fn aws_resolve_error_deny(
     run_id: &str,
     err: &str,
 ) -> BrokerResponse {
+    aws_resolve_error_deny_for(app, &req.project_id, run_id, &req.tool, &req.argv, err, None)
+}
+
+/// [`aws_resolve_error_deny`] for an explicit audit tool/argv; `label` names
+/// the account in the reason (several accounts may be in play).
+fn aws_resolve_error_deny_for(
+    app: Option<&AppHandle>,
+    project_id: &str,
+    run_id: &str,
+    tool: &str,
+    argv: &[String],
+    err: &str,
+    label: Option<&str>,
+) -> BrokerResponse {
     if err.starts_with(token::UNKNOWN_CLOUD_ACCOUNT) {
         // Lists enabled account labels/ids only — no secret.
-        audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(token::UNKNOWN_CLOUD_ACCOUNT));
+        audit::audit_request(run_id, tool, argv, "deny", Some(token::UNKNOWN_CLOUD_ACCOUNT));
         return BrokerResponse::deny(err);
     }
+    let which = label.map(|l| format!(" of AWS account \"{l}\"")).unwrap_or_default();
     if err == token::AWS_SSO_LOGIN_REQUIRED {
         // Actionable, machine-detectable reason: the linked SSO session
         // expired. The `aws_sso_login_required` prefix lets the UI offer
         // an in-app `aws sso login`; the text guides a human in the run.
         let reason = format!(
-            "{}: AWS SSO session expired — run `aws sso login` for the linked profile (Devdy can do this from AWS settings)",
+            "{}: AWS SSO session{which} expired — run `aws sso login` for the linked profile (Devdy can do this from AWS settings)",
             token::AWS_SSO_LOGIN_REQUIRED
         );
-        audit::audit_request(
-            run_id,
-            &req.tool,
-            &req.argv,
-            "deny",
-            Some(token::AWS_SSO_LOGIN_REQUIRED),
-        );
+        audit::audit_request(run_id, tool, argv, "deny", Some(token::AWS_SSO_LOGIN_REQUIRED));
         // Alert the user mid-run so they can re-login from AWS settings
         // without hunting through the run output for the cause.
-        notify_sso_login_required(app, &req.project_id);
+        notify_sso_login_required(app, project_id);
         return BrokerResponse::deny(reason);
     }
-    let reason = "AWS credential resolve error";
-    audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(reason));
+    let reason = format!("AWS credential resolve error{which}");
+    audit::audit_request(run_id, tool, argv, "deny", Some(&reason));
     BrokerResponse::deny(reason)
+}
+
+/// Allow a multi-account terraform command (already approved): check that
+/// every account resolves (an expired SSO session is caught before terraform
+/// starts), resolve Azure as usual, then create the grant — after the last
+/// `.await`, in one synchronous step (see `aws_multi::register_grant`).
+async fn terraform_multi_allow(
+    db: &Db,
+    app: Option<&AppHandle>,
+    req: &BrokerRequest,
+    run_id: &str,
+    sels: &CloudSelectors,
+    plan: aws_multi::AwsMultiPlan,
+    conn: &mut aws_multi::ConnState,
+) -> BrokerResponse {
+    for a in &plan.accounts {
+        match token::resolve_aws_credentials_for_project(db, &req.project_id, Some(&a.id)).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                let reason = format!(
+                    "AWS account \"{}\": credential unavailable — only profile/SSO accounts can be used by terraform with several accounts",
+                    a.account_label
+                );
+                audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(&reason));
+                return BrokerResponse::deny(reason);
+            }
+            Err(e) => {
+                return aws_resolve_error_deny_for(app, &req.project_id, run_id, &req.tool, &req.argv, &e, Some(&a.account_label));
+            }
+        }
+    }
+    let azure = match token::resolve_azure_for_project(db, &req.project_id, sels.azure.as_deref()).await {
+        Ok(v) => v,
+        Err(e) => return azure_resolve_error_deny(app, req, run_id, &e),
+    };
+    let sandbox_region = match token::resolve_aws_runtime_metadata(db, &req.project_id).await {
+        Ok(Some(m)) if crate::aws_sandbox::valid_aws_region(&m.region) => Some(m.region),
+        _ => None,
+    };
+    let audit_argv: Vec<String> = std::iter::once("grant".to_string()).chain(aws_multi::audit_accounts(&plan)).collect();
+    let ids = plan.accounts.iter().map(|a| a.id.clone()).collect();
+    // No `.await` from here on.
+    let grant = aws_multi::register_grant(conn, run_id, &req.project_id, ids);
+    audit::audit_request(run_id, &req.tool, &req.argv, "allow", None);
+    audit::audit_request(run_id, "terraform-aws", &audit_argv, "allow", None);
+    let mut resp = BrokerResponse::allow_cloud(None, azure);
+    resp.aws_multi = Some(plan.into_resp(grant, sandbox_region));
+    resp
 }
 
 /// Deny for a failed Azure account resolve. A dir without a signed-in session
@@ -1156,11 +1297,15 @@ async fn cloud_ask_suffix(
     db: &Db,
     req: &BrokerRequest,
     sels: &CloudSelectors,
+    multi: Option<&aws_multi::AwsMultiPlan>,
 ) -> Result<Option<String>, String> {
     let aws_sel = sels.aws.as_deref();
     let azure_sel = sels.azure.as_deref();
     let mut parts = Vec::new();
-    if matches!(req.tool.as_str(), "aws" | "terraform") {
+    if let Some(plan) = multi {
+        // One prompt names the whole account set.
+        parts.push(aws_multi::ask_suffix(plan));
+    } else if matches!(req.tool.as_str(), "aws" | "terraform") {
         if let Some(a) = token::pick_aws_account(db, &req.project_id, aws_sel).await? {
             parts.push(format!("as AWS account {}", token::aws_display(&a)));
         }
@@ -2475,5 +2620,541 @@ mod tests {
         assert!(reason.contains("\"CF\" (Main)") && !reason.contains("me@example.com"), "{reason}");
         assert!(approver.0.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // ---- terraform with several AWS accounts (aws_multi) ----
+
+    use super::aws_multi::test_clock::{advance_test_now, set_test_now, ClockReset, CLOCK_TEST_LOCK};
+    use crate::runs::{new_broker_runs, BrokerRunCtx, BrokerRunGuard, BrokerRuns};
+    use serde_json::{json, Value};
+
+    /// Like the real resolver: a run is live while registered in `runs`.
+    struct LiveResolver {
+        approver: Arc<dyn Approver>,
+        runs: BrokerRuns,
+    }
+
+    #[async_trait]
+    impl ApproverResolver for LiveResolver {
+        async fn resolve(&self, run_id: Option<&str>) -> Option<Arc<dyn Approver>> {
+            let live = self.runs.lock().ok()?.contains_key(run_id?);
+            live.then(|| self.approver.clone())
+        }
+        fn run_project(&self, run_id: &str) -> Option<String> {
+            self.runs.lock().ok()?.get(run_id)?.project_id.clone()
+        }
+    }
+
+    async fn start_test_broker(db: Db, resolver: Arc<dyn ApproverResolver>) -> BrokerHandle {
+        start_broker(
+            db,
+            BrokerConfig {
+                socket_label: uuid::Uuid::new_v4().to_string(),
+                resolver,
+                app: None,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// One client connection that can send several request lines.
+    struct Conn {
+        lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+        w: tokio::net::unix::OwnedWriteHalf,
+    }
+
+    impl Conn {
+        async fn open(path: &std::path::Path) -> Self {
+            let (r, w) = UnixStream::connect(path).await.unwrap().into_split();
+            Conn { lines: BufReader::new(r).lines(), w }
+        }
+        async fn send(&mut self, v: Value) -> Value {
+            let mut line = v.to_string();
+            line.push('\n');
+            self.w.write_all(line.as_bytes()).await.unwrap();
+            self.w.flush().await.unwrap();
+            serde_json::from_str(&self.lines.next_line().await.unwrap().unwrap()).unwrap()
+        }
+    }
+
+    /// A project with two profile-based AWS accounts whose creds are seeded in
+    /// the broker cache, a live run of it, and a broker.
+    struct MultiEnv {
+        db: Db,
+        runs: BrokerRuns,
+        guard: Option<BrokerRunGuard>,
+        run_id: String,
+        approver: Arc<RecordingApprover>,
+        handle: BrokerHandle,
+        tag: String,
+        ids: [String; 2],
+        profiles: [String; 2],
+        secrets: [String; 2],
+    }
+
+    async fn multi_env_with(approver: Arc<RecordingApprover>) -> MultiEnv {
+        let db = mem_db().await;
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let ids = [format!("m-{tag}"), format!("l-{tag}")];
+        let profiles = [format!("devdy-test-{tag}-m"), format!("devdy-test-{tag}-l")];
+        let secrets = [format!("SECRET-A-{tag}"), format!("SECRET-B-{tag}")];
+        let exp = chrono::Utc::now().timestamp() + 3600;
+        for (i, (label, acct)) in [("mgmt", "111111111111"), ("log", "222222222222")].into_iter().enumerate() {
+            sqlx::query("INSERT INTO aws_accounts (id, label, auth_method, account_id, region, profile_name) VALUES (?, ?, 'profile', ?, 'ap-northeast-1', ?)")
+                .bind(&ids[i])
+                .bind(label)
+                .bind(acct)
+                .bind(&profiles[i])
+                .execute(&db)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO project_aws_accounts (project_id, account_id) VALUES ('p1', ?)")
+                .bind(&ids[i])
+                .execute(&db)
+                .await
+                .unwrap();
+            token::test_aws::seed_aws_cache(&profiles[i], &format!("AKIA{i}{tag}"), &secrets[i], &format!("TOKEN-{i}-{tag}"), exp);
+        }
+        sqlx::query("INSERT INTO projects (id, aws_account_id) VALUES ('p1', ?)")
+            .bind(&ids[0])
+            .execute(&db)
+            .await
+            .unwrap();
+        let runs = new_broker_runs();
+        let run_id = format!("run-{tag}");
+        let guard = BrokerRunGuard::register(runs.clone(), run_id.clone(), BrokerRunCtx { cwd: None, project_id: Some("p1".into()) });
+        let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver { approver: approver.clone(), runs: runs.clone() });
+        let handle = start_test_broker(db.clone(), resolver).await;
+        MultiEnv { db, runs, guard: Some(guard), run_id, approver, handle, tag, ids, profiles, secrets }
+    }
+
+    async fn multi_env() -> MultiEnv {
+        multi_env_with(Arc::new(RecordingApprover::default())).await
+    }
+
+    impl MultiEnv {
+        fn tf(&self, argv: &[&str], extra: Value) -> Value {
+            let mut v = json!({
+                "project_id": "p1", "tool": "terraform", "argv": argv, "run_id": self.run_id,
+                "aws_multi": true, "aws_accounts": ["mgmt", "log"],
+                "aws_profile_aliases": [{"profile": "chemico-log-admin", "account": "log"}],
+            });
+            for (k, val) in extra.as_object().unwrap() {
+                v[k] = val.clone();
+            }
+            v
+        }
+        /// Open a connection, get a multi grant, keep the connection open.
+        async fn grant(&self) -> (Conn, String) {
+            let mut c = Conn::open(&self.handle.path).await;
+            let r = c.send(self.tf(&["plan"], json!({}))).await;
+            assert_eq!(r["decision"], "allow", "{r}");
+            let g = r["aws_multi"]["grant"].as_str().unwrap().to_string();
+            (c, g)
+        }
+        async fn cred(&self, grant: &str, index: usize) -> Value {
+            Conn::open(&self.handle.path)
+                .await
+                .send(json!({"project_id": "p1", "tool": "aws_cred", "argv": [], "aws_grant": grant, "aws_account_index": index}))
+                .await
+        }
+        fn grants_of_run(&self) -> usize {
+            aws_multi::aws_grants().lock().unwrap_or_else(|e| e.into_inner()).values().filter(|g| g.run_id == self.run_id).count()
+        }
+    }
+
+    fn is_session_deny(v: &Value, what: &str) -> bool {
+        v["decision"] == "deny" && v["reason"].as_str().is_some_and(|r| r.starts_with(aws_multi::AWS_MULTI_SESSION) && r.contains(what))
+    }
+
+    #[tokio::test]
+    async fn multi_resolves_accounts_and_names() {
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let env = multi_env().await;
+        let (_c, _g) = env.grant().await;
+        let mut c = Conn::open(&env.handle.path).await;
+        let r = c.send(env.tf(&["plan"], json!({}))).await;
+        let m = &r["aws_multi"];
+        assert_eq!(m["default_index"], 0);
+        assert_eq!(m["sandbox_region"], "ap-northeast-1");
+        assert_eq!(m["accounts"][0]["label"], "mgmt");
+        assert_eq!(m["accounts"][1]["account_id"], "222222222222");
+        let names: Vec<(String, u64)> = m["profiles"].as_array().unwrap().iter().map(|p| (p["name"].as_str().unwrap().to_string(), p["index"].as_u64().unwrap())).collect();
+        assert_eq!(names[0], ("mgmt".to_string(), 0));
+        assert!(names.contains(&("chemico-log-admin".to_string(), 1)));
+        assert!(names.contains(&(env.profiles[1].clone(), 1)));
+        let raw = r.to_string();
+        for s in &env.secrets {
+            assert!(!raw.contains(s.as_str()), "no secret in the terraform response");
+        }
+        assert!(r.get("aws_access_key_id").is_none() && r.get("aws_secret_access_key").is_none());
+        // `plan` stays Allow: nobody was asked.
+        assert!(env.approver.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn multi_unknown_selector_denied_before_ask() {
+        let env = multi_env().await;
+        let mut c = Conn::open(&env.handle.path).await;
+        for (extra, code) in [
+            (json!({"aws_accounts": ["mgmt", "nobody"]}), token::UNKNOWN_CLOUD_ACCOUNT),
+            (json!({"aws_account": "log"}), aws_multi::AWS_ACCOUNT_CONFLICT),
+            (json!({"aws_profile_aliases": [{"profile": "default", "account": "log"}]}), aws_multi::AWS_INVALID_PROFILE_NAME),
+            (json!({"aws_profile_aliases": [{"profile": "x", "account": "log"}, {"profile": "x", "account": "mgmt"}]}), aws_multi::AWS_PROFILE_CONFLICT),
+        ] {
+            let r = c.send(env.tf(&["apply"], extra)).await;
+            assert_eq!(r["decision"], "deny", "{r}");
+            assert!(r["reason"].as_str().unwrap().starts_with(code), "{r}");
+        }
+        assert!(env.approver.0.lock().unwrap().is_empty(), "the user must not be asked");
+    }
+
+    #[tokio::test]
+    async fn multi_invalid_region_denied() {
+        let env = multi_env().await;
+        sqlx::query("UPDATE aws_accounts SET region = ? WHERE id = ?")
+            .bind("ap-1\ncredential_process = x")
+            .bind(&env.ids[1])
+            .execute(&env.db)
+            .await
+            .unwrap();
+        let r = Conn::open(&env.handle.path).await.send(env.tf(&["plan"], json!({}))).await;
+        let reason = r["reason"].as_str().unwrap();
+        assert!(reason.starts_with(aws_multi::AWS_INVALID_REGION) && reason.contains("\"log\""), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn multi_none_when_no_env_and_no_match() {
+        let env = multi_env().await;
+        let r = Conn::open(&env.handle.path)
+            .await
+            .send(json!({"project_id": "p1", "tool": "terraform", "argv": ["plan"], "run_id": env.run_id, "aws_multi": true, "aws_tf_profiles": ["nope"]}))
+            .await;
+        assert_eq!(r["decision"], "allow", "{r}");
+        assert!(r.get("aws_multi").is_none());
+        assert_eq!(r["aws_unmatched_profiles"], json!(["nope"]));
+        // Old single-account format: the default account's creds.
+        assert_eq!(r["aws_secret_access_key"], env.secrets[0].as_str());
+    }
+
+    #[tokio::test]
+    async fn single_account_path_unchanged() {
+        let env = multi_env().await;
+        let r = Conn::open(&env.handle.path)
+            .await
+            .send(json!({"project_id": "p1", "tool": "terraform", "argv": ["plan"], "run_id": env.run_id}))
+            .await;
+        assert_eq!(r["decision"], "allow");
+        assert_eq!(r["aws_secret_access_key"], env.secrets[0].as_str());
+        assert_eq!(r["aws_region"], "ap-northeast-1");
+        assert_eq!(r["aws_account_label"], "mgmt");
+        for k in ["aws_multi", "aws_unmatched_profiles", "aws_expiration"] {
+            assert!(r.get(k).is_none(), "{k}");
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_ask_names_all_accounts_once() {
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let env = multi_env().await;
+        let mut c = Conn::open(&env.handle.path).await;
+        let r = c.send(env.tf(&["apply"], json!({}))).await;
+        assert_eq!(r["decision"], "allow", "{r}");
+        let reasons = env.approver.0.lock().unwrap().clone();
+        assert_eq!(reasons.len(), 1);
+        assert!(reasons[0].contains("as AWS accounts \"mgmt\" (111111111111) [default], \"log\" (222222222222)"), "{reasons:?}");
+        // Minting creds afterwards never asks again.
+        let g = r["aws_multi"]["grant"].as_str().unwrap();
+        assert_eq!(env.cred(g, 1).await["decision"], "allow");
+        assert_eq!(env.approver.0.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn multi_requires_live_run() {
+        let mut env = multi_env().await;
+        // Another project's run, or no run at all → deny.
+        let r = Conn::open(&env.handle.path).await.send(env.tf(&["plan"], json!({"run_id": "nope"}))).await;
+        assert!(is_session_deny(&r, "no live run"), "{r}");
+        drop(env.guard.take());
+        let r = Conn::open(&env.handle.path).await.send(env.tf(&["plan"], json!({}))).await;
+        assert!(is_session_deny(&r, "no live run"), "{r}");
+        // A backend command registers its call id like a run (project matches).
+        let _g = BrokerRunGuard::register(env.runs.clone(), "call-1".into(), BrokerRunCtx { cwd: None, project_id: Some("p1".into()) });
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let r = Conn::open(&env.handle.path).await.send(env.tf(&["plan"], json!({"run_id": "call-1"}))).await;
+        assert_eq!(r["decision"], "allow", "{r}");
+        let _g2 = BrokerRunGuard::register(env.runs.clone(), "other".into(), BrokerRunCtx { cwd: None, project_id: Some("p2".into()) });
+        let r = Conn::open(&env.handle.path).await.send(env.tf(&["plan"], json!({"run_id": "other"}))).await;
+        assert!(is_session_deny(&r, "no live run"), "{r}");
+    }
+
+    #[tokio::test]
+    async fn multi_one_account_sso_expired_denies_all() {
+        let env = multi_env().await;
+        token::test_aws::force_error(&env.profiles[1], token::AWS_SSO_LOGIN_REQUIRED);
+        let r = Conn::open(&env.handle.path).await.send(env.tf(&["plan"], json!({}))).await;
+        let reason = r["reason"].as_str().unwrap();
+        assert!(reason.starts_with(token::AWS_SSO_LOGIN_REQUIRED) && reason.contains("\"log\""), "{reason}");
+        assert!(r.get("aws_multi").is_none());
+        assert_eq!(env.grants_of_run(), 0);
+    }
+
+    #[tokio::test]
+    async fn cred_on_second_connection_while_first_open() {
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let env = multi_env().await;
+        let (_c, g) = env.grant().await;
+        for (i, secret) in env.secrets.iter().enumerate() {
+            let r = env.cred(&g, i).await;
+            assert_eq!(r["decision"], "allow", "{r}");
+            assert_eq!(r["aws_secret_access_key"], secret.as_str());
+            assert!(r["aws_access_key_id"].as_str().unwrap().starts_with("AKIA"));
+            let exp = r["aws_expiration"].as_str().unwrap();
+            assert!(chrono::DateTime::parse_from_rfc3339(exp).is_ok(), "{exp}");
+        }
+        assert!(env.approver.0.lock().unwrap().is_empty());
+        let _ = &env.tag;
+    }
+
+    #[tokio::test]
+    async fn cred_after_first_connection_closed_denied() {
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let env = multi_env().await;
+        let (c, g) = env.grant().await;
+        drop(c);
+        // The broker notices the EOF asynchronously.
+        for _ in 0..50 {
+            if env.grants_of_run() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(env.grants_of_run(), 0);
+        assert!(is_session_deny(&env.cred(&g, 0).await, "session ended"));
+        assert!(is_session_deny(&env.cred("deadbeef", 0).await, "session ended"));
+    }
+
+    #[tokio::test]
+    async fn cred_wrong_project_or_index_denied() {
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let env = multi_env().await;
+        let (_c, g) = env.grant().await;
+        let r = Conn::open(&env.handle.path)
+            .await
+            .send(json!({"project_id": "p2", "tool": "aws_cred", "argv": [], "aws_grant": g, "aws_account_index": 0}))
+            .await;
+        assert!(is_session_deny(&r, "another project"), "{r}");
+        assert!(is_session_deny(&env.cred(&g, 2).await, "account index"));
+        // Still usable afterwards.
+        assert_eq!(env.cred(&g, 0).await["decision"], "allow");
+    }
+
+    #[tokio::test]
+    async fn cred_account_disabled_midway_denied() {
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let env = multi_env().await;
+        let (_c, g) = env.grant().await;
+        sqlx::query("DELETE FROM project_aws_accounts WHERE account_id = ?").bind(&env.ids[1]).execute(&env.db).await.unwrap();
+        assert!(is_session_deny(&env.cred(&g, 1).await, "no longer enabled"));
+        assert_eq!(env.cred(&g, 0).await["decision"], "allow");
+    }
+
+    #[tokio::test]
+    async fn cred_allowed_within_grace_after_run_gone() {
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let _reset = ClockReset;
+        let mut env = multi_env().await;
+        let t0 = chrono::Utc::now().timestamp();
+        set_test_now(t0);
+        let (_c, g) = env.grant().await;
+        drop(env.guard.take());
+        // Marked at the drop, not lazily at the next aws_cred.
+        let gone = aws_multi::aws_grants().lock().unwrap().get(&g).unwrap().run_gone_at;
+        assert_eq!(gone, Some(t0));
+        set_test_now(t0 + 9 * 60);
+        assert_eq!(env.cred(&g, 1).await["decision"], "allow");
+    }
+
+    #[tokio::test]
+    async fn cred_first_call_long_after_run_gone_denied() {
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let _reset = ClockReset;
+        let mut env = multi_env().await;
+        let t0 = chrono::Utc::now().timestamp();
+        set_test_now(t0);
+        let (_c, g) = env.grant().await;
+        drop(env.guard.take());
+        set_test_now(t0 + 11 * 60);
+        assert!(is_session_deny(&env.cred(&g, 0).await, "run ended"));
+        // The grant is gone: the next call is denied as an ended session.
+        assert!(aws_multi::aws_grants().lock().unwrap().get(&g).is_none());
+        assert!(is_session_deny(&env.cred(&g, 0).await, "session ended"));
+    }
+
+    #[tokio::test]
+    async fn cred_denied_after_grace_lazy_mark() {
+        // The guard's Drop hook bypassed (run removed from the map directly):
+        // the first aws_cred marks the run gone, the grace still applies.
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let _reset = ClockReset;
+        let mut env = multi_env().await;
+        let t0 = chrono::Utc::now().timestamp();
+        set_test_now(t0);
+        let (_c, g) = env.grant().await;
+        env.runs.lock().unwrap().remove(&env.run_id);
+        std::mem::forget(env.guard.take());
+        assert_eq!(env.cred(&g, 0).await["decision"], "allow");
+        set_test_now(t0 + 10 * 60 + 1);
+        assert!(is_session_deny(&env.cred(&g, 0).await, "run ended"));
+    }
+
+    #[tokio::test]
+    async fn gone_mark_is_permanent_after_resume() {
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let _reset = ClockReset;
+        let mut env = multi_env().await;
+        let t0 = chrono::Utc::now().timestamp();
+        set_test_now(t0);
+        let (_c1, old) = env.grant().await;
+        drop(env.guard.take());
+        // resume_run registers the same run id again.
+        env.guard = Some(BrokerRunGuard::register(env.runs.clone(), env.run_id.clone(), BrokerRunCtx { cwd: None, project_id: Some("p1".into()) }));
+        set_test_now(t0 + 60);
+        let (_c2, new) = env.grant().await;
+        set_test_now(t0 + 11 * 60);
+        assert!(is_session_deny(&env.cred(&old, 0).await, "run ended"));
+        assert_eq!(env.cred(&new, 0).await["decision"], "allow");
+    }
+
+    #[tokio::test]
+    async fn wall_clock_max_age_and_backwards_clock() {
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let _reset = ClockReset;
+        let env = multi_env().await;
+        let t0 = chrono::Utc::now().timestamp();
+        set_test_now(t0);
+        let (_c, g) = env.grant().await;
+        // Run alive, 12 h + 1 s later → too old.
+        advance_test_now(aws_multi::GRANT_MAX_AGE + 1);
+        let r = env.cred(&g, 0).await;
+        assert!(is_session_deny(&r, "too old") && r["reason"].as_str().unwrap().contains("run the terraform command again"), "{r}");
+        // A clock that went back before created_at (beyond the skew) → expired.
+        set_test_now(t0);
+        let (_c2, g2) = env.grant().await;
+        set_test_now(t0 - 30);
+        assert_eq!(env.cred(&g2, 0).await["decision"], "allow", "small NTP step is fine");
+        set_test_now(t0 - 61);
+        assert!(is_session_deny(&env.cred(&g2, 0).await, "too old"));
+    }
+
+    #[tokio::test]
+    async fn grant_mutex_not_held_across_resolve() {
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let env = multi_env().await;
+        let (_c1, g1) = env.grant().await;
+        let (_c2, g2) = env.grant().await;
+        let gate = aws_multi::test_hooks::gate(&env.ids[0]);
+        let path = env.handle.path.clone();
+        let g1c = g1.clone();
+        let stuck = tokio::spawn(async move {
+            Conn::open(&path)
+                .await
+                .send(json!({"project_id": "p1", "tool": "aws_cred", "argv": [], "aws_grant": g1c, "aws_account_index": 0}))
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let other = tokio::time::timeout(std::time::Duration::from_secs(1), env.cred(&g2, 1)).await.expect("not blocked by the stuck request");
+        assert_eq!(other["decision"], "allow");
+        gate.notify_one();
+        assert_eq!(stuck.await.unwrap()["decision"], "allow");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn drop_guard_concurrent_with_cred_no_deadlock() {
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let env = multi_env().await;
+        let (_c, g) = env.grant().await;
+        let runs = env.runs.clone();
+        let run_id = env.run_id.clone();
+        let churn = tokio::task::spawn_blocking(move || {
+            for _ in 0..1000 {
+                let guard = BrokerRunGuard::register(runs.clone(), run_id.clone(), BrokerRunCtx { cwd: None, project_id: Some("p1".into()) });
+                drop(guard);
+            }
+        });
+        let creds = async {
+            for i in 0..200 {
+                let r = env.cred(&g, i % 2).await;
+                assert_eq!(r["decision"], "allow", "{r}");
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            creds.await;
+            churn.await.unwrap();
+        })
+        .await
+        .expect("no deadlock");
+    }
+
+    #[tokio::test]
+    async fn grant_not_orphaned_when_peer_closes_early() {
+        /// Never answers: the request is pending when the peer goes away.
+        struct HangingApprover;
+        #[async_trait]
+        impl Approver for HangingApprover {
+            async fn approve(&self, _req: &BrokerRequest, _reason: &str) -> bool {
+                std::future::pending::<()>().await;
+                true
+            }
+        }
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let env = multi_env().await;
+        let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver { approver: Arc::new(HangingApprover), runs: env.runs.clone() });
+        let handle = start_test_broker(env.db.clone(), resolver).await;
+        let mut stream = UnixStream::connect(&handle.path).await.unwrap();
+        let mut line = env.tf(&["apply"], json!({})).to_string();
+        line.push('\n');
+        stream.write_all(line.as_bytes()).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(stream);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(env.grants_of_run(), 0);
+    }
+
+    #[tokio::test]
+    async fn multi_audit_has_no_secret_or_grant() {
+        let _l = CLOCK_TEST_LOCK.lock().await;
+        let env = multi_env().await;
+        let (_c, g) = env.grant().await;
+        assert_eq!(env.cred(&g, 1).await["decision"], "allow");
+        let lines = audit::test_sink::lines_of(&env.run_id);
+        assert!(lines.iter().any(|l| l.contains("tool=terraform-aws argv=[grant mgmt(111111111111) log(222222222222)] decision=allow")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("tool=terraform-aws argv=[cred log] decision=allow")), "{lines:?}");
+        for l in &lines {
+            assert!(!l.contains(&g), "grant id in audit: {l}");
+            for s in &env.secrets {
+                assert!(!l.contains(s.as_str()), "secret in audit: {l}");
+            }
+        }
+    }
+
+    #[test]
+    fn mark_run_gone_survives_poisoned_map() {
+        // Other grant tests must not see the map poisoned meanwhile.
+        let _l = CLOCK_TEST_LOCK.blocking_lock();
+        let run = format!("poison-{}", uuid::Uuid::new_v4());
+        let mut conn = aws_multi::ConnState::new();
+        let g = aws_multi::register_grant(&mut conn, &run, "p1", vec!["a".into()]);
+        let _ = std::thread::spawn(|| {
+            let _m = aws_multi::aws_grants().lock().unwrap();
+            panic!("poison the grant map");
+        })
+        .join();
+        aws_multi::mark_run_gone(&run);
+        let map = aws_multi::aws_grants().lock().unwrap_or_else(|e| e.into_inner());
+        assert!(map.get(&g).unwrap().run_gone_at.is_some());
+        drop(map);
+        aws_multi::aws_grants().clear_poison();
     }
 }

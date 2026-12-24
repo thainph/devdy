@@ -47,6 +47,7 @@ pub struct CommitIdentity {
 
 /// Metadata for a project's linked AWS account. Contains no secret and is safe
 /// for prompts/per-run env setup.
+#[derive(Clone)]
 pub struct AwsRuntimeMetadata {
     /// Devdy's account id (`aws_accounts.id`).
     pub id: String,
@@ -72,6 +73,8 @@ pub struct ResolvedAwsCredentials {
     pub secret_access_key: Option<String>,
     pub session_token: Option<String>,
     pub profile_name: Option<String>,
+    /// Absolute expiry of the minted creds (unix seconds), when known. Not secret.
+    pub expires_at: Option<i64>,
 }
 
 // ============================================================================
@@ -439,6 +442,37 @@ fn put_cached_aws_secret(profile: &str, sec: &CachedAwsSecret) {
     }
 }
 
+/// Test seams for the AWS resolve path: seed the minted-creds cache (so no
+/// `aws` CLI is spawned) or force a resolve error for one profile. The cache
+/// is process-wide, so every test uses its own profile name.
+#[cfg(test)]
+pub(crate) mod test_aws {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    static FORCED: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+    pub(crate) fn seed_aws_cache(profile: &str, access_key_id: &str, secret: &str, session_token: &str, expires_at: i64) {
+        super::put_cached_aws_secret(
+            profile,
+            &super::CachedAwsSecret {
+                access_key_id: access_key_id.into(),
+                secret_access_key: secret.into(),
+                session_token: Some(session_token.into()),
+                expires_at,
+            },
+        );
+    }
+
+    pub(crate) fn force_error(profile: &str, err: &str) {
+        FORCED.lock().unwrap().get_or_insert_with(HashMap::new).insert(profile.into(), err.into());
+    }
+
+    pub(super) fn forced_error(profile: &str) -> Option<String> {
+        FORCED.lock().unwrap().as_ref()?.get(profile).cloned()
+    }
+}
+
 /// Heuristic: does this `aws` stderr mean "the SSO session needs a fresh login"?
 /// Matches the CLI's varied phrasings (e.g. `Error loading SSO Token: Token for
 /// <session> does not exist`, `The SSO session ... has expired`).
@@ -541,6 +575,7 @@ fn resolved_from_minted(meta: &AwsRuntimeMetadata, sec: CachedAwsSecret) -> Reso
         secret_access_key: Some(sec.secret_access_key),
         session_token: sec.session_token,
         profile_name: None,
+        expires_at: Some(sec.expires_at),
     }
 }
 
@@ -571,6 +606,10 @@ pub async fn resolve_aws_credentials_for_project(
     };
     // Serve fresh-enough cached creds without spawning `aws`.
     let now = chrono::Utc::now().timestamp();
+    #[cfg(test)]
+    if let Some(err) = test_aws::forced_error(&profile_name) {
+        return Err(err);
+    }
     if let Some(sec) = get_cached_aws_secret(&profile_name, now) {
         return Ok(Some(resolved_from_minted(&meta, sec)));
     }
@@ -627,10 +666,32 @@ pub async fn pick_aws_account(
     project_id: &str,
     selector: Option<&str>,
 ) -> Result<Option<AwsRuntimeMetadata>, String> {
+    let (accounts, default) = aws_accounts_with_default(db, project_id).await?;
+    let idx = pick_aws_index(&accounts, default.as_deref(), selector)?;
+    Ok(idx.map(|i| accounts.into_iter().nth(i).expect("index in range")))
+}
+
+/// The project's enabled AWS accounts ([`aws_accounts_for`]) plus the id of
+/// its default account.
+pub async fn aws_accounts_with_default(
+    db: &Db,
+    project_id: &str,
+) -> Result<(Vec<AwsRuntimeMetadata>, Option<String>), String> {
     let default = project_default_account(db, project_id, "aws_account_id").await?;
     let accounts = aws_accounts_for(db, project_id).await?;
-    let idx = pick_cloud_index(
-        &accounts,
+    Ok((accounts, default))
+}
+
+/// [`pick_aws_account`] over an already-loaded account list: the index of the
+/// account `selector` names, else the default, else the first. `Err` prefixed
+/// [`UNKNOWN_CLOUD_ACCOUNT`] when the selector names no enabled account.
+pub fn pick_aws_index(
+    accounts: &[AwsRuntimeMetadata],
+    default: Option<&str>,
+    selector: Option<&str>,
+) -> Result<Option<usize>, String> {
+    pick_cloud_index(
+        accounts,
         |a| &a.id,
         |a| {
             [Some(a.account_label.as_str()), a.account_id.as_deref(), a.profile_name.as_deref()]
@@ -638,11 +699,10 @@ pub async fn pick_aws_account(
                 .flatten()
                 .collect()
         },
-        default.as_deref(),
+        default,
         selector,
     )
-    .map_err(|want| unknown_cloud_account_reason("AWS", AWS_ACCOUNT_ENV, want, accounts.iter().map(aws_display)))?;
-    Ok(idx.map(|i| accounts.into_iter().nth(i).expect("index in range")))
+    .map_err(|want| unknown_cloud_account_reason("AWS", AWS_ACCOUNT_ENV, want, accounts.iter().map(aws_display)))
 }
 
 /// `"label" (123456789012)` for prompts and deny reasons.
