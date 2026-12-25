@@ -113,6 +113,10 @@ pub(crate) struct Bundle {
     #[serde(default)]
     pub(crate) slack_channels: Vec<SlackChannelEntry>,
     #[serde(default)]
+    pub(crate) slack_accounts: Vec<SlackAccountEntry>,
+    #[serde(default)]
+    pub(crate) slack_customers: Vec<SlackCustomerEntry>,
+    #[serde(default)]
     pub(crate) projects: Vec<ProjectEntry>,
     /// `$HOME` of the exporting machine: project paths under it are moved under this machine's.
     #[serde(default)]
@@ -610,6 +614,28 @@ pub(crate) struct SlackChannelEntry {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct SlackAccountEntry {
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) team_id: Option<String>,
+    pub(crate) team_name: String,
+    pub(crate) host: String,
+    #[serde(default)]
+    pub(crate) user_name: Option<String>,
+    pub(crate) is_bot: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct SlackCustomerEntry {
+    pub(crate) team_id: String,
+    pub(crate) user_id: String,
+    #[serde(default)]
+    pub(crate) project_name: Option<String>,
+    pub(crate) note: String,
+    pub(crate) created_at: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SealedSecrets {
     pub(crate) kdf: String,
     pub(crate) opslimit: u64,
@@ -641,6 +667,9 @@ pub(crate) struct SecretPayload {
     /// password, so it needs that password too once imported.
     #[serde(default)]
     pub(crate) secret_vault: Option<crate::secret_vault::VaultData>,
+    /// Slack tokens by exported slack_accounts.id.
+    #[serde(default)]
+    pub(crate) slack: BTreeMap<String, String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -721,7 +750,9 @@ impl Bundle {
             ("codexAccounts", self.codex_accounts.len()),
             ("notes", self.notes.len()),
             ("todos", self.todos.len()),
+            ("slackAccounts", self.slack_accounts.len()),
             ("slackThreads", self.slack_threads.len()),
+            ("slackCustomers", self.slack_customers.len()),
             ("projects", self.projects.len()),
         ]
         .into_iter()
@@ -1094,6 +1125,8 @@ pub(crate) async fn collect_sections_in(
         bundle.slack_threads = threads;
         bundle.slack_users = users;
         bundle.slack_channels = channels;
+        bundle.slack_accounts = collect_slack_accounts(db, with_secrets, &mut secret).await?;
+        bundle.slack_customers = collect_slack_customers(db).await?;
     }
     if sections.projects {
         bundle.projects = collect_projects(db).await?;
@@ -1821,6 +1854,224 @@ pub(crate) async fn collect_slack(
     Ok((threads, users, channels))
 }
 
+/// Slack accounts and their tokens (when `with_secrets`).
+pub(crate) async fn collect_slack_accounts(
+    db: &Db,
+    with_secrets: bool,
+    secret: &mut SecretPayload,
+) -> Result<Vec<SlackAccountEntry>, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    let tokens = if with_secrets {
+        crate::secrets::slack_tokens().ok().unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let mut accounts = Vec::new();
+    for row in sqlx::query(
+        "SELECT id, team_id, team_name, host, user_name, is_bot \
+         FROM slack_accounts ORDER BY created_at ASC, id ASC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(err)?
+    {
+        let id: String = row.get("id");
+        if let Some(tok) = tokens.get(&id) {
+            secret.slack.insert(id.clone(), tok.clone());
+        }
+        accounts.push(SlackAccountEntry {
+            id,
+            team_id: row.get("team_id"),
+            team_name: row.get("team_name"),
+            host: row.get("host"),
+            user_name: row.get("user_name"),
+            is_bot: row.get::<i64, _>("is_bot") != 0,
+        });
+    }
+    Ok(accounts)
+}
+
+pub(crate) async fn collect_slack_customers(db: &Db) -> Result<Vec<SlackCustomerEntry>, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    Ok(sqlx::query(
+        "SELECT c.team_id, c.user_id, c.note, c.created_at, p.name AS project_name \
+         FROM slack_customers c LEFT JOIN projects p ON p.id = c.project_id \
+         ORDER BY c.team_id, c.user_id",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(err)?
+    .iter()
+    .map(|row| SlackCustomerEntry {
+        team_id: row.get("team_id"),
+        user_id: row.get("user_id"),
+        project_name: row.get("project_name"),
+        note: row.get("note"),
+        created_at: row.get("created_at"),
+    })
+    .collect())
+}
+
+pub(crate) async fn import_slack_account(
+    db: &Db,
+    entry: &SlackAccountEntry,
+    token: Option<&String>,
+) -> Result<Upsert, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    let (id, outcome) = if let Some(ref team_id) = entry.team_id {
+        match sqlx::query_scalar::<_, String>(
+            "SELECT id FROM slack_accounts WHERE team_id = ? LIMIT 1",
+        )
+        .bind(team_id)
+        .fetch_optional(db)
+        .await
+        .map_err(err)?
+        {
+            Some(id) => {
+                let changed = sqlx::query(
+                    "UPDATE slack_accounts SET team_name = ?, host = ?, user_name = ?, is_bot = ? \
+                     WHERE id = ? AND (team_name IS NOT ? OR host IS NOT ? OR user_name IS NOT ? OR is_bot IS NOT ?)",
+                )
+                .bind(&entry.team_name)
+                .bind(&entry.host)
+                .bind(&entry.user_name)
+                .bind(entry.is_bot)
+                .bind(&id)
+                .bind(&entry.team_name)
+                .bind(&entry.host)
+                .bind(&entry.user_name)
+                .bind(entry.is_bot)
+                .execute(db)
+                .await
+                .map_err(err)?
+                .rows_affected()
+                    > 0;
+                (id, if changed { Upsert::Updated } else { Upsert::Unchanged })
+            }
+            None => {
+                let id = free_id(db, "slack_accounts", &entry.id).await;
+                sqlx::query(
+                    "INSERT INTO slack_accounts \
+                     (id, team_id, team_name, host, user_name, is_bot, created_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(&id)
+                .bind(team_id)
+                .bind(&entry.team_name)
+                .bind(&entry.host)
+                .bind(&entry.user_name)
+                .bind(entry.is_bot)
+                .bind(chrono::Utc::now().to_rfc3339())
+                .execute(db)
+                .await
+                .map_err(err)?;
+                (id, Upsert::Created)
+            }
+        }
+    } else {
+        match id_by(db, "slack_accounts", "id", &entry.id).await? {
+            Some(id) => {
+                let changed = sqlx::query(
+                    "UPDATE slack_accounts SET team_name = ?, host = ?, user_name = ?, is_bot = ? \
+                     WHERE id = ? AND (team_name IS NOT ? OR host IS NOT ? OR user_name IS NOT ? OR is_bot IS NOT ?)",
+                )
+                .bind(&entry.team_name)
+                .bind(&entry.host)
+                .bind(&entry.user_name)
+                .bind(entry.is_bot)
+                .bind(&id)
+                .bind(&entry.team_name)
+                .bind(&entry.host)
+                .bind(&entry.user_name)
+                .bind(entry.is_bot)
+                .execute(db)
+                .await
+                .map_err(err)?
+                .rows_affected()
+                    > 0;
+                (id, if changed { Upsert::Updated } else { Upsert::Unchanged })
+            }
+            None => {
+                let id = free_id(db, "slack_accounts", &entry.id).await;
+                sqlx::query(
+                    "INSERT INTO slack_accounts \
+                     (id, team_id, team_name, host, user_name, is_bot, created_at) \
+                     VALUES (?, NULL, ?, ?, ?, ?, ?)",
+                )
+                .bind(&id)
+                .bind(&entry.team_name)
+                .bind(&entry.host)
+                .bind(&entry.user_name)
+                .bind(entry.is_bot)
+                .bind(chrono::Utc::now().to_rfc3339())
+                .execute(db)
+                .await
+                .map_err(err)?;
+                (id, Upsert::Created)
+            }
+        }
+    };
+    apply_token(
+        outcome,
+        token,
+        || crate::secrets::slack_tokens().ok()?.remove(&id),
+        |t| crate::secrets::change_slack_tokens(&[(id.clone(), t.to_string())], &[]),
+    )
+}
+
+pub(crate) async fn import_slack_customer(
+    db: &Db,
+    entry: &SlackCustomerEntry,
+) -> Result<Upsert, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    let project_id: Option<String> = match &entry.project_name {
+        Some(name) => id_by(db, "projects", "name", name).await?,
+        None => None,
+    };
+    let exists: bool = sqlx::query_scalar::<_, i64>(
+        "SELECT 1 FROM slack_customers WHERE team_id = ? AND user_id = ?",
+    )
+    .bind(&entry.team_id)
+    .bind(&entry.user_id)
+    .fetch_optional(db)
+    .await
+    .map_err(err)?
+    .is_some();
+    if exists {
+        let changed = sqlx::query(
+            "UPDATE slack_customers SET project_id = ?, note = ? \
+             WHERE team_id = ? AND user_id = ? \
+             AND (project_id IS NOT ? OR note IS NOT ?)",
+        )
+        .bind(&project_id)
+        .bind(&entry.note)
+        .bind(&entry.team_id)
+        .bind(&entry.user_id)
+        .bind(&project_id)
+        .bind(&entry.note)
+        .execute(db)
+        .await
+        .map_err(err)?
+        .rows_affected()
+            > 0;
+        Ok(if changed { Upsert::Updated } else { Upsert::Unchanged })
+    } else {
+        sqlx::query(
+            "INSERT INTO slack_customers (team_id, user_id, project_id, note, created_at) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&entry.team_id)
+        .bind(&entry.user_id)
+        .bind(&project_id)
+        .bind(&entry.note)
+        .bind(&entry.created_at)
+        .execute(db)
+        .await
+        .map_err(err)?;
+        Ok(Upsert::Created)
+    }
+}
+
 /// Table / column names are literals from the callers, never user input.
 async fn collect_groups(
     db: &Db,
@@ -2053,6 +2304,11 @@ async fn apply_bundle(
         let result = import_codex(app_data.as_deref(), db, entry).await;
         report.record("codexAccounts", &entry.label, result);
     }
+    for entry in &bundle.slack_accounts {
+        let token = secret.slack.get(&entry.id);
+        let result = import_slack_account(db, entry, token).await;
+        report.record("slackAccounts", &entry.team_name, result);
+    }
     // Projects before notes / todos / threads so those can re-link to them.
     let mut project_ids: Vec<(usize, String)> = Vec::new();
     for (index, entry) in bundle.projects.iter().enumerate() {
@@ -2075,6 +2331,10 @@ async fn apply_bundle(
         }
     }
 
+    for entry in &bundle.slack_customers {
+        let result = import_slack_customer(db, entry).await;
+        report.record("slackCustomers", &format!("{}/{}", entry.team_id, entry.user_id), result);
+    }
     for entry in &bundle.notes {
         let result = import_note(db, entry).await;
         report.record("notes", &entry.title, result);
@@ -4234,6 +4494,8 @@ mod tests {
             slack_threads: threads,
             slack_users: users,
             slack_channels: channels,
+            slack_accounts: vec![],
+            slack_customers: vec![],
             projects: vec![],
             home_dir: None,
             secrets: None,
@@ -4531,5 +4793,60 @@ mod tests {
         let mut sealed = seal(&payload, "password1").unwrap();
         sealed.memlimit = 64 * 1024 * 1024 * 1024;
         assert!(open_sealed(&sealed, "password1").is_err());
+    }
+
+    #[tokio::test]
+    async fn import_slack_account_upserts_by_team_id_and_id() {
+        let db = test_db().await;
+        // Verified account: match by team_id.
+        let entry = SlackAccountEntry {
+            id: "acct-1".into(),
+            team_id: Some("T123".into()),
+            team_name: "Acme".into(),
+            host: "acme.slack.com".into(),
+            user_name: Some("alice".into()),
+            is_bot: false,
+        };
+        assert_eq!(import_slack_account(&db, &entry, None).await.unwrap(), Upsert::Created);
+        assert_eq!(import_slack_account(&db, &entry, None).await.unwrap(), Upsert::Unchanged);
+        let changed = SlackAccountEntry { team_name: "Acme Corp".into(), ..entry.clone() };
+        assert_eq!(import_slack_account(&db, &changed, None).await.unwrap(), Upsert::Updated);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM slack_accounts WHERE team_id = 'T123'")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(n, 1);
+
+        // Unverified account: match by id.
+        let unverified = SlackAccountEntry {
+            id: "unv-1".into(),
+            team_id: None,
+            team_name: "Pending".into(),
+            host: String::new(),
+            user_name: None,
+            is_bot: false,
+        };
+        assert_eq!(import_slack_account(&db, &unverified, None).await.unwrap(), Upsert::Created);
+        assert_eq!(import_slack_account(&db, &unverified, None).await.unwrap(), Upsert::Unchanged);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM slack_accounts").fetch_one(&db).await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn import_slack_customer_upserts_by_composite_key() {
+        let db = test_db().await;
+        sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/tmp/shop', 'c')")
+            .execute(&db).await.unwrap();
+        let entry = SlackCustomerEntry {
+            team_id: "T1".into(),
+            user_id: "U1".into(),
+            project_name: Some("shop".into()),
+            note: "big client".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        assert_eq!(import_slack_customer(&db, &entry).await.unwrap(), Upsert::Created);
+        assert_eq!(import_slack_customer(&db, &entry).await.unwrap(), Upsert::Unchanged);
+        let pid: Option<String> = sqlx::query_scalar("SELECT project_id FROM slack_customers WHERE team_id = 'T1' AND user_id = 'U1'")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(pid.as_deref(), Some("p1"));
+        let updated = SlackCustomerEntry { note: "enterprise".into(), ..entry };
+        assert_eq!(import_slack_customer(&db, &updated).await.unwrap(), Upsert::Updated);
     }
 }
