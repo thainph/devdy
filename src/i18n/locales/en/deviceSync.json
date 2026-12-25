@@ -168,6 +168,10 @@
     "claude_login_needed": "Claude account '{account}' was added and is signed out on this machine.",
     "codex_login_needed": "Codex account '{account}' was added and is signed out on this machine.",
     "aws_keys_added": "AWS profile '{profile}' (account '{account}') was added to ~/.aws with its access keys. Ready to use.",
+    "aws_profile_ready": "AWS profile '{profile}' (account '{account}') was added to ~/.aws/config. It gets its credentials through a role, a command or a token file, which must also work on this machine.",
+    "aws_profile_updated": "AWS profile '{profile}' (account '{account}') in ~/.aws was updated to the other machine's copy (the previous files are kept as ~/.aws/config.devdy.bak and credentials.devdy.bak). Sign in again if it asks.",
+    "aws_profile_renamed": "AWS profile '{from}' of account '{account}' was added here as '{profile}', so this machine keeps its own default profile. The account now uses '{profile}'.",
+    "aws_profile_not_carried": "AWS profile '{profile}' (account '{account}') was not carried and is not in ~/.aws on this machine: set it up here (sync with secrets to carry access keys).",
     "other": "{message}",
     "changed_meanwhile": "{section} '{name}': edited here during the sync, left as it is.",
     "undo_edited_since": "{section} '{name}': edited after the sync, not undone.",
@@ -273,7 +277,8 @@
       "both_changed": "Changed on both machines",
       "deleted_there": "Deleted on {name}, changed here",
       "deleted_here": "Deleted here, changed on {name}",
-      "first_sync": "Different on the two machines"
+      "first_sync": "Different on the two machines",
+      "breaks_local": "Taking it would sign out accounts only on this machine"
     },
     "deleted": "Deleted",
     "notHere": "Not on this machine",
@@ -288,11 +293,13 @@
     "secretNote": "Secret note {id}",
     "suggested": "Suggested",
     "impact": "Deleting it here also changes:",
+    "impactReplace": "Using {name}'s copy also signs out (they need to sign in again):",
     "impactKinds": {
       "project": "projects",
       "skillGroup": "skill groups",
       "ruleGroup": "rule groups",
-      "sessions": "linked sessions"
+      "sessions": "linked sessions",
+      "googleAccount": "Google accounts only on this machine"
     }
   },
   "history": {

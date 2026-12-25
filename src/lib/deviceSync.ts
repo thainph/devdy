@@ -56,6 +56,7 @@ export interface SyncReport {
  * `undo_partial` / `item_partial` / `dependencies_changed` / `undo_aws_profile_left` / `undo_secret_left` /
  * `undo_not_exact` {section, name}, `undo_link_kept_newer` {section, name, error}, `history_failed` / `undo_link_failed` {section, name, error}, `aws_profile_added` {profile, account, url},
  * `aws_keys_added` {profile, account}, `aws_profile_conflict` {profile, section}, `aws_profile_failed` {profile, error},
+ * `aws_profile_ready` / `aws_profile_updated` / `aws_profile_not_carried` {profile, account}, `aws_profile_renamed` {profile, from, account},
  * `azure_login_needed` / `claude_login_needed` {account, id}, `cloudflare_login_needed` {account, id}, `other` {message}.
  */
 export interface SyncWarning {
@@ -68,6 +69,9 @@ export type SyncWarningGroup = 'folders' | 'links' | 'leftAlone' | 'problems' | 
 const WARNING_GROUP: Record<string, SyncWarningGroup> = {
   aws_profile_added: 'login',
   aws_keys_added: 'ready',
+  aws_profile_ready: 'ready',
+  aws_profile_updated: 'ready',
+  aws_profile_renamed: 'ready',
   azure_login_needed: 'login',
   cloudflare_login_needed: 'login',
   claude_login_needed: 'login',
@@ -315,7 +319,7 @@ export function reportTotals(report: SyncReport): SyncCounts {
 /** Which copy a conflict keeps: `a` the other machine's, `b` this machine's. */
 export type SyncSide = 'a' | 'b'
 
-export type ConflictReason = 'both_changed' | 'deleted_there' | 'deleted_here' | 'first_sync'
+export type ConflictReason = 'both_changed' | 'deleted_there' | 'deleted_here' | 'first_sync' | 'breaks_local'
 
 /** What the analysis plans for one category (`device_sync_analyze`). */
 export interface CategoryPlan {

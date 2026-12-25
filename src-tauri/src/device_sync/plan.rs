@@ -293,6 +293,7 @@ pub(crate) fn build_plan(
             impact: Vec::new(),
         });
     }
+    guard_google_client(&mut items);
     items.sort_by(|x, y| kind_order(x.kind).cmp(&kind_order(y.kind)).then_with(|| x.key.cmp(&y.key)));
     Plan {
         id: uuid::Uuid::new_v4().to_string(),
@@ -305,6 +306,29 @@ pub(crate) fn build_plan(
         payload,
         ticked: ticked.clone(),
         projects: ProjectResolution::default(),
+    }
+}
+
+/// Taking the source's Google OAuth client in place of this machine's own signs out the Google
+/// accounts only this machine has (their refresh tokens belong to its client): never automatic,
+/// it is asked, listing those accounts, and keeping the local client is suggested.
+fn guard_google_client(items: &mut [PlannedItem]) {
+    let local_only: Vec<Impact> = items
+        .iter()
+        .filter(|i| i.kind == "googleAccounts" && i.a.is_none() && i.b.is_some())
+        .map(|i| Impact { kind: "googleAccount".to_string(), name: i.label.clone() })
+        .collect();
+    if local_only.is_empty() {
+        return;
+    }
+    for item in items.iter_mut().filter(|i| i.kind == "googleClient") {
+        let replaces = item.a.is_some() && item.b.is_some();
+        if replaces && matches!(item.decision, Decision::Take | Decision::Conflict(_)) {
+            if item.decision == Decision::Take {
+                item.decision = Decision::Conflict(ConflictReason::BreaksLocal);
+            }
+            item.impact = local_only.clone();
+        }
     }
 }
 

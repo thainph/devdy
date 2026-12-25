@@ -255,6 +255,14 @@ fn project_by_name(v: &mut Value) {
     }
 }
 
+/// Mark the default account in a projection. Only when set, so every other account keeps the
+/// hash it had before defaults were compared.
+fn with_default(proj: &mut Value, is_default: bool) {
+    if let (true, Some(map)) = (is_default, proj.as_object_mut()) {
+        map.insert("is_default".to_string(), Value::Bool(true));
+    }
+}
+
 fn str_field(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(Value::as_str).map(str::to_string)
 }
@@ -352,7 +360,16 @@ pub(crate) fn extract_items(
         for e in &bundle.aws_accounts {
             let entry = to_value(e);
             let proj = pick(&entry, &["auth_method", "region", "profile_name", "tags", "profile_config"]);
-            let secret = secrets.aws_keys.get(&e.id).map(to_value);
+            // The profile's own keys as older versions sent them, plus its chain's under `sources`.
+            let own = secrets.aws_keys.get(&e.id).map(to_value);
+            let secret = match secrets.aws_source_keys.get(&e.id).filter(|m| !m.is_empty()) {
+                None => own,
+                Some(sources) => {
+                    let mut v = own.unwrap_or_else(|| json!({}));
+                    v["sources"] = to_value(sources);
+                    Some(v)
+                }
+            };
             out.push(Item::new("awsAccounts", e.label.clone(), e.label.clone(), None, entry, proj, secret, hmac));
         }
         for e in &bundle.azure_accounts {
@@ -375,17 +392,23 @@ pub(crate) fn extract_items(
         }
         for e in &bundle.google_accounts {
             let entry = to_value(e);
-            let proj = pick(&entry, &["email", "scope"]);
+            let mut proj = pick(&entry, &["email", "scope"]);
+            with_default(&mut proj, e.is_default);
             let secret = secrets.google_accounts.get(&e.id).map(|t| json!(t));
             out.push(Item::new("googleAccounts", e.label.clone(), e.label.clone(), None, entry, proj, secret, hmac));
         }
         for e in &bundle.claude_accounts {
-            // Metadata only, the label is the whole identity.
-            out.push(Item::new("claudeAccounts", e.label.clone(), e.label.clone(), None, to_value(e), json!({}), None, hmac));
+            // Metadata only, the label is the whole identity, plus which one is the default. The
+            // provider / auth method are this machine's own detection (fill-only), not compared.
+            let mut proj = json!({});
+            with_default(&mut proj, e.is_default);
+            out.push(Item::new("claudeAccounts", e.label.clone(), e.label.clone(), None, to_value(e), proj, None, hmac));
         }
         for e in &bundle.codex_accounts {
-            // Label only — no codex_home, no auth.json.
-            out.push(Item::new("codexAccounts", e.label.clone(), e.label.clone(), None, to_value(e), json!({}), None, hmac));
+            // Label (+ default) only — no codex_home, no auth.json.
+            let mut proj = json!({});
+            with_default(&mut proj, e.is_default);
+            out.push(Item::new("codexAccounts", e.label.clone(), e.label.clone(), None, to_value(e), proj, None, hmac));
         }
     }
 

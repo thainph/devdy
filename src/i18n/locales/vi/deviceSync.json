@@ -168,6 +168,10 @@
     "claude_login_needed": "Đã thêm Claude account '{account}', máy này chưa đăng nhập.",
     "codex_login_needed": "Đã thêm tài khoản Codex '{account}', máy này chưa đăng nhập.",
     "aws_keys_added": "Đã thêm AWS profile '{profile}' (account '{account}') kèm access key vào ~/.aws. Dùng được ngay.",
+    "aws_profile_ready": "Đã thêm AWS profile '{profile}' (account '{account}') vào ~/.aws/config. Profile lấy credential qua role, lệnh hoặc token file — những thứ đó cũng phải dùng được trên máy này.",
+    "aws_profile_updated": "AWS profile '{profile}' (account '{account}') trong ~/.aws đã được cập nhật theo bản của máy kia (file cũ được giữ ở ~/.aws/config.devdy.bak và credentials.devdy.bak). Đăng nhập lại nếu được hỏi.",
+    "aws_profile_renamed": "AWS profile '{from}' của account '{account}' được thêm ở đây với tên '{profile}' để máy này giữ default profile của riêng nó. Account giờ dùng '{profile}'.",
+    "aws_profile_not_carried": "AWS profile '{profile}' (account '{account}') không được mang sang và chưa có trong ~/.aws trên máy này: hãy cấu hình ở đây (sync kèm secret để mang access key).",
     "other": "{message}",
     "changed_meanwhile": "{section} '{name}': vừa được sửa ở đây trong lúc đồng bộ, giữ nguyên.",
     "undo_edited_since": "{section} '{name}': đã sửa sau lần đồng bộ, không hoàn tác.",
@@ -273,7 +277,8 @@
       "both_changed": "Đã sửa ở cả hai máy",
       "deleted_there": "Đã xoá trên {name}, ở đây có sửa",
       "deleted_here": "Đã xoá ở đây, trên {name} có sửa",
-      "first_sync": "Hai máy đang khác nhau"
+      "first_sync": "Hai máy đang khác nhau",
+      "breaks_local": "Lấy bản kia sẽ đăng xuất các account chỉ có trên máy này"
     },
     "deleted": "Đã xoá",
     "notHere": "Không có trên máy này",
@@ -288,11 +293,13 @@
     "secretNote": "Secret note {id}",
     "suggested": "Gợi ý",
     "impact": "Xoá ở đây cũng sẽ thay đổi:",
+    "impactReplace": "Dùng bản của {name} cũng sẽ đăng xuất (cần đăng nhập lại):",
     "impactKinds": {
       "project": "project",
       "skillGroup": "nhóm skill",
       "ruleGroup": "nhóm rule",
-      "sessions": "session liên kết"
+      "sessions": "session liên kết",
+      "googleAccount": "Google account chỉ có trên máy này"
     }
   },
   "history": {
