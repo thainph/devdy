@@ -8,9 +8,10 @@
 // also remembers each server's last test result while the screen lives.
 import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { open } from '@tauri-apps/plugin-dialog'
+import { open, save } from '@tauri-apps/plugin-dialog'
 import {
-  AlertCircle, CheckCircle2, Copy, CopyPlus, KeyRound, Loader2, MoreHorizontal, Plug, Trash2, Upload, X, XCircle,
+  AlertCircle, AlertTriangle, CheckCircle2, CopyPlus, Download, KeyRound, Loader2, MoreHorizontal, Plug, ShieldCheck, Trash2,
+  Upload, X, XCircle,
 } from 'lucide-vue-next'
 import { Banner, Button, DropdownItem, DropdownMenu, DropdownSeparator, Input, SegmentedControl } from '@/components/ui'
 import DetailHeader from '@/components/listDetail/DetailHeader.vue'
@@ -18,7 +19,7 @@ import DetailSection from '@/components/listDetail/DetailSection.vue'
 import { useToast } from '@/composables/useToast'
 import { relativeAge } from '@/lib/itemText'
 import { splitTags } from '@/lib/listGroups'
-import { addTags, joinTags, serverStatus, sshCommand } from '@/lib/serverRows'
+import { addTags, joinTags, keyNeedsPassphraseWarning, keyState, serverStatus } from '@/lib/serverRows'
 import {
   useServersStore,
   type AuthMethod,
@@ -131,14 +132,69 @@ function basename(path: string): string {
   return slash >= 0 ? clean.slice(slash + 1) : clean
 }
 
+// Where the saved server's key lives: the Keychain (Devdy-managed, no file) or the
+// user's own key file. Only meaningful while the auth method is still "key".
+const savedKey = computed(() => (props.server && props.server.auth_method === 'key' ? keyState(props.server) : 'none'))
+const inKeychain = computed(() => savedKey.value === 'keychain' || savedKey.value === 'keychainMissing')
 const selectedPrivateKeyName = computed(() => basename(privateKeySourcePath.value))
-const storedPrivateKeyName = computed(() => basename(privateKeyPath.value))
+const storedPrivateKeyName = computed(() => {
+  if (inKeychain.value) return props.server?.key_file_name ?? ''
+  return basename(privateKeyPath.value)
+})
 const privateKeyName = computed(() => selectedPrivateKeyName.value || storedPrivateKeyName.value)
 const privateKeyStateLabel = computed(() => {
   if (selectedPrivateKeyName.value) return t('servers.editor.selectedKeyFile')
+  if (savedKey.value === 'keychain') return t('servers.editor.keyInKeychain')
+  if (savedKey.value === 'keychainMissing') return t('servers.editor.keyMissingInKeychain')
+  if (savedKey.value === 'file' || savedKey.value === 'fileMissing') return t('servers.editor.externalKeyFile')
   if (storedPrivateKeyName.value) return t('servers.editor.storedKeyFile')
   return t('servers.editor.noPrivateKey')
 })
+const showFingerprint = computed(() => !selectedPrivateKeyName.value && !!props.server?.key_fingerprint && savedKey.value !== 'none')
+const showNoPassphraseWarning = computed(
+  () => !selectedPrivateKeyName.value && !!props.server && isKey.value && keyNeedsPassphraseWarning(props.server),
+)
+const canImportKey = computed(() => !selectedPrivateKeyName.value && isKey.value && savedKey.value === 'file')
+const canExportKey = computed(() => !!props.server && props.server.auth_method === 'key' && savedKey.value === 'keychain')
+const importingKey = ref(false)
+
+async function handleImportKey() {
+  if (!props.server || importingKey.value) return
+  if (dirty.value) {
+    toast.error(t('servers.editor.saveBeforeImport'))
+    return
+  }
+  importingKey.value = true
+  try {
+    const updated = await store.importKey(props.server.id)
+    applyServer(updated)
+    baseline.value = snapshot()
+    toast.success(t('servers.editor.toast.keyImported'))
+    emit('saved', updated, false)
+  } catch (e) {
+    toast.error(String(e))
+  } finally {
+    importingKey.value = false
+  }
+}
+
+async function handleExportKey() {
+  const s = props.server
+  if (!s) return
+  const dest = await save({
+    title: t('servers.detail.exportKeyDialog'),
+    defaultPath: s.key_file_name || 'id_key',
+  })
+  if (!dest) return
+  try {
+    await store.exportKey(s.id, dest)
+    toast.success(t('servers.detail.toast.keyExported'))
+  } catch (e) {
+    const code = String(e)
+    if (code === 'auth_cancelled') return
+    toast.error(te(`servers.detail.exportError.${code}`) ? t(`servers.detail.exportError.${code}`) : code)
+  }
+}
 
 const authOptions = computed<{ value: AuthMethod; label: string }[]>(() => [
   { value: 'agent', label: t('servers.editor.authOptionAgent') },
@@ -185,7 +241,8 @@ function validate(): { field: Field; message: string } | null {
   if (!Number.isInteger(p) || p < 1 || p > 65535) {
     return { field: 'port', message: t('servers.editor.validation.portRange') }
   }
-  if (isKey.value && !privateKeyPath.value.trim() && !privateKeySourcePath.value.trim()) {
+  const keychainKey = inKeychain.value && !!props.server?.key_present
+  if (isKey.value && !keychainKey && !privateKeyPath.value.trim() && !privateKeySourcePath.value.trim()) {
     return { field: 'key', message: t('servers.editor.validation.keyRequired') }
   }
   return null
@@ -266,16 +323,6 @@ const meta = computed(() => {
   return parts.join(' · ')
 })
 
-async function copySsh() {
-  if (!props.server) return
-  try {
-    await navigator.clipboard.writeText(sshCommand(props.server))
-    toast.success(t('servers.detail.sshCopied'))
-  } catch (e) {
-    toast.error(String(e))
-  }
-}
-
 const labelClass = 'text-meta font-medium text-muted-foreground uppercase tracking-wider'
 /** Prefix for the field / error-message ids that tie labels and errors to inputs. */
 const fid = useId()
@@ -295,9 +342,9 @@ const fid = useId()
               <MoreHorizontal class="h-3.5 w-3.5" :stroke-width="1.75" />
             </Button>
           </template>
-          <DropdownItem @click="copySsh">
-            <Copy class="h-3.5 w-3.5" :stroke-width="1.75" />
-            {{ t('servers.detail.copySsh') }}
+          <DropdownItem v-if="canExportKey" @click="handleExportKey">
+            <Download class="h-3.5 w-3.5" :stroke-width="1.75" />
+            {{ t('servers.detail.exportKey') }}
           </DropdownItem>
           <DropdownItem @click="emit('duplicate')">
             <CopyPlus class="h-3.5 w-3.5" :stroke-width="1.75" />
@@ -385,7 +432,12 @@ const fid = useId()
             <span :class="labelClass">{{ t('servers.editor.privateKeyFile') }}</span>
             <div class="flex items-center gap-2">
               <div class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-muted/30 px-2.5 text-xs">
-                <KeyRound class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                <ShieldCheck
+                  v-if="!selectedPrivateKeyName && savedKey === 'keychain'"
+                  class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                  :stroke-width="1.75"
+                />
+                <KeyRound v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
                 <div class="min-w-0 flex-1">
                   <div class="truncate font-mono" :class="privateKeyName ? 'text-foreground' : 'text-muted-foreground'">
                     {{ privateKeyName || privateKeyStateLabel }}
@@ -413,9 +465,24 @@ const fid = useId()
                 <X class="h-3.5 w-3.5" :stroke-width="1.75" />
               </Button>
             </div>
+            <p v-if="showFingerprint" class="truncate font-mono text-2xs text-muted-foreground" :title="server?.key_fingerprint ?? ''">
+              {{ server?.key_fingerprint }}
+            </p>
             <p v-if="fieldError('key')" class="text-meta text-destructive">{{ fieldError('key') }}</p>
-            <p class="text-2xs text-muted-foreground">
+            <div v-if="canImportKey" class="flex items-center gap-2">
+              <p class="min-w-0 flex-1 text-2xs text-muted-foreground">{{ t('servers.editor.externalKeyHint') }}</p>
+              <Button variant="outline" size="xs" class="shrink-0" :disabled="importingKey" @click="handleImportKey">
+                <Loader2 v-if="importingKey" class="h-3 w-3 animate-spin" :stroke-width="2" />
+                <ShieldCheck v-else class="h-3 w-3" :stroke-width="1.75" />
+                {{ t('servers.editor.importKey') }}
+              </Button>
+            </div>
+            <p v-else class="text-2xs text-muted-foreground">
               {{ t('servers.editor.keyCopiedHint') }}
+            </p>
+            <p v-if="showNoPassphraseWarning" class="flex items-start gap-1 text-2xs text-warning">
+              <AlertTriangle class="mt-px h-3 w-3 shrink-0" :stroke-width="1.75" />
+              {{ t('servers.editor.noPassphraseWarning') }}
             </p>
           </div>
           <div v-if="isKey" class="space-y-1.5">

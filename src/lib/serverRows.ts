@@ -1,6 +1,6 @@
 // Pure helpers behind the Servers screen: sidebar filtering (search, tag,
-// status) and grouping by first tag, the tag-chip editor's parsing, the SSH
-// command for the ⋯ menu, and the "Test all" summary.
+// status) and grouping by first tag, the tag-chip editor's parsing, the key
+// storage label, and the "Test all" summary.
 import { groupRows, haystack, matchesSearch, splitTags, type RowGroup } from './listGroups.ts'
 
 export type ServerStatus = 'online' | 'offline' | 'unknown'
@@ -63,8 +63,25 @@ export function joinTags(tags: readonly string[]): string | null {
   return clean.length > 0 ? clean.join(', ') : null
 }
 
-export function sshCommand(server: Pick<ServerLike, 'host' | 'port' | 'username'>): string {
-  return `ssh -p ${server.port} ${server.username}@${server.host}`
+/** What the detail pane says about a key-auth server's private key. */
+export type KeyState = 'keychain' | 'keychainMissing' | 'file' | 'fileMissing' | 'none'
+
+export interface KeyLike {
+  auth_method: string
+  key_storage?: 'keychain' | 'file' | null
+  key_present?: boolean
+}
+
+export function keyState(server: KeyLike): KeyState {
+  if (server.auth_method !== 'key') return 'none'
+  if (server.key_storage === 'keychain') return server.key_present ? 'keychain' : 'keychainMissing'
+  if (server.key_storage === 'file') return server.key_present ? 'file' : 'fileMissing'
+  return 'none'
+}
+
+/** A key stored without a passphrase deserves a (soft) warning; unknown → no warning. */
+export function keyNeedsPassphraseWarning(server: KeyLike & { key_encrypted?: boolean | null }): boolean {
+  return keyState(server) === 'keychain' && server.key_encrypted === false
 }
 
 /** Counts the results of a "Test all" run (a rejected test counts as offline). */

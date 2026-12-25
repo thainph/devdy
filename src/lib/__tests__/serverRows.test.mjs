@@ -9,8 +9,9 @@ import {
   filterServers,
   groupServers,
   joinTags,
+  keyNeedsPassphraseWarning,
+  keyState,
   serverStatus,
-  sshCommand,
   summarizeTests,
 } from '../serverRows.ts'
 
@@ -79,8 +80,21 @@ test('joinTags stores a comma-separated string or null', () => {
   assert.equal(joinTags([]), null)
 })
 
-test('sshCommand always includes the port', () => {
-  assert.equal(sshCommand({ host: '1.2.3.4', port: 2222, username: 'ops' }), 'ssh -p 2222 ops@1.2.3.4')
+test('keyState tells where the private key lives', () => {
+  assert.equal(keyState({ auth_method: 'agent', key_storage: null }), 'none')
+  assert.equal(keyState({ auth_method: 'key', key_storage: 'keychain', key_present: true }), 'keychain')
+  assert.equal(keyState({ auth_method: 'key', key_storage: 'keychain', key_present: false }), 'keychainMissing')
+  assert.equal(keyState({ auth_method: 'key', key_storage: 'file', key_present: true }), 'file')
+  assert.equal(keyState({ auth_method: 'key', key_storage: 'file', key_present: false }), 'fileMissing')
+  assert.equal(keyState({ auth_method: 'key' }), 'none')
+})
+
+test('keyNeedsPassphraseWarning only for a Keychain key known to be unencrypted', () => {
+  const k = { auth_method: 'key', key_storage: 'keychain', key_present: true }
+  assert.equal(keyNeedsPassphraseWarning({ ...k, key_encrypted: false }), true)
+  assert.equal(keyNeedsPassphraseWarning({ ...k, key_encrypted: true }), false)
+  assert.equal(keyNeedsPassphraseWarning({ ...k, key_encrypted: null }), false)
+  assert.equal(keyNeedsPassphraseWarning({ auth_method: 'key', key_storage: 'file', key_present: true, key_encrypted: false }), false)
 })
 
 test('summarizeTests counts rejections as offline', () => {
