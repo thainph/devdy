@@ -343,6 +343,22 @@ pub fn e1_args(cmd: &E1Command, dir: &Path) -> Vec<String> {
     args
 }
 
+/// The env of an E1 command: the E1 env, except that `--version` runs at
+/// `WRANGLER_LOG=log` — wrangler prints its version through `logger.log`, so
+/// the E1 default (`error`) leaves stdout empty. (`--json` output goes through
+/// `logger.json`, which ignores the level, so the other commands keep `error`.)
+pub fn e1_command_env(cmd: &E1Command, dir: &Path, path: &str) -> Vec<(String, String)> {
+    let mut env = e1_env(dir, path);
+    if *cmd == E1Command::Version {
+        for (k, v) in env.iter_mut() {
+            if k == "WRANGLER_LOG" {
+                *v = "log".into();
+            }
+        }
+    }
+    env
+}
+
 /// What an E1 wrangler call produced. `stderr` is for classification only and
 /// is never forwarded to a run.
 #[derive(Debug, Clone, Default)]
@@ -389,7 +405,7 @@ async fn run_entry(
     c.arg(entry_js)
         .args(e1_args(cmd, dir))
         .env_clear()
-        .envs(e1_env(dir, &path))
+        .envs(e1_command_env(cmd, dir, &path))
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -585,5 +601,22 @@ mod tests {
         assert_eq!(e1_args(&E1Command::Login { scopes: None }, d)[0], "login");
         assert!(!e1_args(&E1Command::Login { scopes: None }, d).contains(&"--scopes".to_string()));
         assert_eq!(e1_args(&E1Command::Version, d), ["--version"]);
+    }
+
+    /// `--version` prints via `logger.log`: it must not run at `WRANGLER_LOG=error`
+    /// (stdout would be empty and the install check would fail).
+    #[test]
+    fn version_runs_at_log_level() {
+        let d = Path::new("/acct/D");
+        let level = |c: &E1Command| {
+            e1_command_env(c, d, "/usr/bin")
+                .into_iter()
+                .filter(|(k, _)| k == "WRANGLER_LOG")
+                .map(|(_, v)| v)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(level(&E1Command::Version), ["log"]);
+        assert_eq!(level(&E1Command::AuthToken), ["error"]);
+        assert_eq!(level(&E1Command::Whoami), ["error"]);
     }
 }
