@@ -167,6 +167,8 @@
     "cloudflare_login_needed": "Cloudflare account '{account}' was added and is signed out on this machine.",
     "claude_login_needed": "Claude account '{account}' was added and is signed out on this machine.",
     "codex_login_needed": "Codex account '{account}' was added and is signed out on this machine.",
+    "vps_agent_auth": "VPS server '{label}' uses agent auth — load your SSH key into this machine's ssh-agent (run ssh-add) before connecting.",
+    "vps_key_missing": "VPS server '{label}': the private key file is not on this machine. Open the server settings and pick the key file.",
     "aws_keys_added": "AWS profile '{profile}' (account '{account}') was added to ~/.aws with its access keys. Ready to use.",
     "other": "{message}",
     "changed_meanwhile": "{section} '{name}': edited here during the sync, left as it is.",
