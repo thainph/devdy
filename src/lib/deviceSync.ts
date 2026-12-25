@@ -315,7 +315,7 @@ export function reportTotals(report: SyncReport): SyncCounts {
 /** Which copy a conflict keeps: `a` the other machine's, `b` this machine's. */
 export type SyncSide = 'a' | 'b'
 
-export type ConflictReason = 'both_changed' | 'deleted_there' | 'deleted_here' | 'first_sync'
+export type ConflictReason = 'both_changed' | 'deleted_there' | 'deleted_here' | 'first_sync' | 'missing_here'
 
 /** What the analysis plans for one category (`device_sync_analyze`). */
 export interface CategoryPlan {
@@ -326,7 +326,7 @@ export interface CategoryPlan {
   /** Changed only here: kept. */
   keep: number
   unchanged: number
-  /** Deleted here, unchanged there: not re-created. */
+  /** Deleted here, unchanged there, and kept deleted at an earlier sync: not re-created. */
   stayDeleted: number
   conflicts: number
 }
@@ -473,9 +473,17 @@ export function projectChoiceOptions(
   ]
 }
 
+/**
+ * The side a conflict takes when nothing was chosen: its suggestion, else the other machine's
+ * copy (a pull makes this machine like the source; what it replaces stays undoable).
+ */
+export function defaultSide(c: Pick<SyncConflict, 'suggested'>): SyncSide {
+  return c.suggested === 'b' ? 'b' : 'a'
+}
+
 /** Conflict choices kept across a re-analysis: only ids still in conflict, new ones suggested. */
 export function carryChoices(prev: Record<string, SyncSide>, conflicts: SyncConflict[]): Record<string, SyncSide> {
-  return Object.fromEntries(conflicts.map(c => [c.id, prev[c.id] ?? c.suggested]))
+  return Object.fromEntries(conflicts.map(c => [c.id, prev[c.id] ?? defaultSide(c)]))
 }
 
 /** One applied sync that can be undone (`device_sync_history`). */
@@ -515,7 +523,7 @@ export function planTotals(plan: Pick<PlanSummary, 'categories'>): Record<PlanCo
 
 /** Every conflict on its suggested side: the conflict step's starting state. */
 export function initialChoices(conflicts: SyncConflict[]): Record<string, SyncSide> {
-  return Object.fromEntries(conflicts.map(c => [c.id, c.suggested]))
+  return Object.fromEntries(conflicts.map(c => [c.id, defaultSide(c)]))
 }
 
 /** `choices` with every conflict of `category` set to `side`. */
@@ -530,10 +538,10 @@ export function chooseCategory(
   return next
 }
 
-/** How many conflicts take each side; a conflict without a choice keeps this machine's. */
+/** How many conflicts take each side; a conflict without a choice takes its default side. */
 export function choiceCounts(choices: Record<string, SyncSide>, conflicts: SyncConflict[]): Record<SyncSide, number> {
   const out = { a: 0, b: 0 }
-  for (const c of conflicts) out[choices[c.id] === 'a' ? 'a' : 'b']++
+  for (const c of conflicts) out[choices[c.id] ?? defaultSide(c)]++
   return out
 }
 

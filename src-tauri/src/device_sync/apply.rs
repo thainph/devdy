@@ -29,10 +29,10 @@ use crate::device_sync::bundle::{
     collect_builtin_disabled, missing_folders, projects_using, sync_project, SyncCategories,
     SyncWarning,
 };
-use crate::device_sync::items::{delete_order, extract_items, kind_info, kind_order, Item};
+use crate::device_sync::items::{delete_order, extract_items, is_unset, kind_info, kind_order, source_id, Item};
 use crate::device_sync::plan::{
-    conflict_id, ikey, now_ms, seeded_clock, sections_of, set_category, ApplyEnv, Impact,
-    ItemKey, Plan, PlannedItem, Side,
+    conflict_id, ikey, now_ms, seeded_clock, sections_of, set_category, suggested_side, ApplyEnv,
+    Impact, ItemKey, Plan, PlannedItem, Side,
 };
 use crate::device_sync::versioning::{entries_to_prune, Decision};
 use crate::secrets;
@@ -564,6 +564,9 @@ pub(crate) struct WriteCtx {
     created_threads: Vec<String>,
     library_names: BTreeSet<String>,
     kinds_written: BTreeSet<&'static str>,
+    /// The source read its secrets for the bundle (`SyncPayload::secrets_included`): an MCP server
+    /// / VPS server it sends without a secret has none there, so taking it removes the local one.
+    explicit_secrets: bool,
     // ---- Per item (reset before each item's change)
     /// A Keychain / file side effect may have happened: a later failure must keep the journal
     /// row (recovery classifies it), never treat the item as "nothing changed".
@@ -731,12 +734,24 @@ async fn write_item(
     ctx.kinds_written.insert(kind);
     match kind {
         "settings" => {
-            let value = entry.as_str().ok_or("bad setting value")?;
             let current: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
                 .bind(key)
                 .fetch_optional(db)
                 .await
                 .map_err(|e| e.to_string())?;
+            // Unset on the source: back to the default here (no row).
+            if entry.is_null() {
+                if current.is_none() {
+                    return Ok(Written::Done(Upsert::Unchanged));
+                }
+                sqlx::query("DELETE FROM settings WHERE key = ?")
+                    .bind(key)
+                    .execute(db)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Ok(Written::Done(Upsert::Updated));
+            }
+            let value = entry.as_str().ok_or("bad setting value")?;
             if current.as_deref() == Some(value) {
                 return Ok(Written::Done(Upsert::Unchanged));
             }
@@ -778,7 +793,8 @@ async fn write_item(
         "mcpServers" => {
             let server: mcp::McpServer = de(entry)?;
             let r = mcp::import_backup_mcp(db, &server.id, &server, None).await?;
-            swap_secret(env, db, kind, key, expected, secret, restore, ctx).await?;
+            let exact = restore || ctx.explicit_secrets;
+            swap_secret(env, db, kind, key, expected, secret, exact, ctx).await?;
             Ok(Written::Done(r))
         }
         "vpsServers" => {
@@ -810,7 +826,9 @@ async fn write_item(
                     ctx.cleanup.push(Cleanup::VpsKey { server_id: id, staged: after, replaced: before });
                 }
             }
-            swap_secret(env, db, kind, key, expected, secret, restore, ctx).await?;
+            // No passphrase on the source (explicitly): none here either.
+            let exact = restore || ctx.explicit_secrets;
+            swap_secret(env, db, kind, key, expected, secret, exact, ctx).await?;
             Ok(Written::Done(r))
         }
         "githubAccounts" => {
@@ -1312,7 +1330,8 @@ fn slot_part(kind: &str, secret: Option<&Value>) -> Option<Value> {
 }
 
 /// Write the item's secret with compare-and-swap against the copy read at the check
-/// (`expected`). `exact` (undo / delete): `secret: None` removes it; else `None` leaves it.
+/// (`expected`). `exact` (undo / delete, or a source that explicitly has none): `secret: None`
+/// (or no slot part, e.g. a VPS server without passphrase) removes it; else `None` leaves it.
 #[allow(clippy::too_many_arguments)]
 async fn swap_secret(
     env: &ApplyEnv<'_>,
@@ -1325,14 +1344,11 @@ async fn swap_secret(
     ctx: &mut WriteCtx,
 ) -> Result<(), String> {
     let Some(slot) = slot_of(kind) else { return Ok(()) };
-    if !env.secrets || (secret.is_none() && !exact) {
+    if !env.secrets {
         return Ok(());
     }
-    let new = slot_part(kind, secret);
+    let Some(new) = secret_write(kind, secret, exact) else { return Ok(()) };
     let want = slot_part(kind, expected.and_then(|e| e.secret.as_ref()));
-    if new.is_none() && !exact {
-        return Ok(());
-    }
     let id = match slot {
         secrets::SecretSlot::GoogleClient => String::new(),
         _ => local_id(db, kind, key).await?.ok_or("item missing")?,
@@ -1346,6 +1362,16 @@ async fn swap_secret(
         Ok(false) => Err(CHANGED.into()),
         Err(e) => Err(format!("keychain: {e}")),
     }
+}
+
+/// What a write puts in an item's secret slot: `None` leaves it as it is (no secret given and not
+/// `exact`), `Some(None)` removes it, `Some(Some(v))` stores `v`.
+pub(crate) fn secret_write(kind: &str, secret: Option<&Value>, exact: bool) -> Option<Option<Value>> {
+    let new = slot_part(kind, secret);
+    if new.is_none() && !exact {
+        return None;
+    }
+    Some(new)
 }
 
 /// Read-only check of the item's secret against the copy read at the check, before any side
@@ -1510,10 +1536,11 @@ async fn set_base(
     local_hash: Option<&str>,
     diverged: bool,
     version: &str,
+    source_id: Option<&str>,
 ) -> Result<(), String> {
     sqlx::query(
-        "INSERT OR REPLACE INTO device_sync_base (source_device_id, kind, key, hash, local_hash, version, diverged) \
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO device_sync_base (source_device_id, kind, key, hash, local_hash, version, diverged, source_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(source)
     .bind(kind)
@@ -1522,11 +1549,18 @@ async fn set_base(
     .bind(local_hash)
     .bind(version)
     .bind(diverged as i64)
+    .bind(source_id)
     .execute(db)
     .await
     .map(|_| ())
     .map_err(|e| e.to_string())
 }
+
+/// Base hash recorded for an item a sync wrote only partially (`<marker><source hash>`): it never
+/// equals a real hash, so the next sync sees the source "changed" and — the local copy still being
+/// what this sync left (`local_hash`) — takes it again automatically (a retry, not a conflict). An
+/// edit here meanwhile makes it a conflict as usual.
+pub(crate) const PARTIAL_BASE: &str = "partial:";
 
 async fn drop_base(db: &Db, source: &str, kind: &str, key: &str) -> Result<(), String> {
     sqlx::query("DELETE FROM device_sync_base WHERE source_device_id = ? AND kind = ? AND key = ?")
@@ -1725,8 +1759,8 @@ enum Outcome {
     Done { exact: bool, changed: bool },
 }
 
-/// Apply `plan` with the user's `choices` (conflict id → side; a conflict without a choice keeps
-/// the local copy). See the module docs for the guarantees.
+/// Apply `plan` with the user's `choices` (conflict id → side; a conflict without a choice takes
+/// its suggested side, see `plan::suggested_side`). See the module docs for the guarantees.
 pub(crate) async fn apply_plan(
     env: &ApplyEnv<'_>,
     db: &Db,
@@ -1737,21 +1771,26 @@ pub(crate) async fn apply_plan(
     store: &UndoSecrets<'_>,
 ) -> Result<SyncReport, String> {
     let mut counts: BTreeMap<String, SyncCounts> = BTreeMap::new();
-    let mut ctx = WriteCtx::default();
+    let mut ctx = WriteCtx { explicit_secrets: plan.payload.secrets_included, ..Default::default() };
     // (index into plan.items, op, resolved side)
     let mut ops: Vec<(usize, Op, Option<Side>)> = Vec::new();
     for (i, item) in plan.items.iter().enumerate() {
         let c = counts.entry(item.kind.to_string()).or_default();
         let (op, resolved) = match item.decision {
-            Decision::Take | Decision::Create => (Some(Op::Write), None),
+            Decision::Take | Decision::Create | Decision::Rename => (Some(Op::Write), None),
             Decision::Delete => (Some(Op::Delete), None),
-            Decision::Conflict(_) => match choices.get(&conflict_id(item.kind, &item.key)) {
-                Some(Side::A) if item.a.is_some() => (Some(Op::Write), Some(Side::A)),
-                Some(Side::A) => (Some(Op::Delete), Some(Side::A)),
-                _ => (Some(Op::Base), Some(Side::B)),
-            },
+            // No choice sent for it: its suggested side (see `suggested_side`).
+            Decision::Conflict(_) => {
+                let side = choices.get(&conflict_id(item.kind, &item.key)).copied().unwrap_or_else(|| suggested_side(item));
+                match side {
+                    Side::A if item.a.is_some() => (Some(Op::Write), Some(Side::A)),
+                    Side::A => (Some(Op::Delete), Some(Side::A)),
+                    Side::B => (Some(Op::Base), Some(Side::B)),
+                }
+            }
             Decision::Keep => {
                 match (&item.a, &item.b) {
+                    (Some(a), None) if is_unset(a) => c.unchanged += 1,
                     (Some(_), None) => c.skipped += 1,
                     (Some(a), Some(b)) if a.hash == b.hash => c.unchanged += 1,
                     (Some(_), Some(_)) => c.kept += 1,
@@ -1776,8 +1815,11 @@ pub(crate) async fn apply_plan(
         }
     });
 
-    // A secret notes vault header the source has and this machine lacks comes first.
-    if env.secrets && ops.iter().any(|(i, op, _)| *op == Op::Write && plan.items[*i].kind == "secretNotes") {
+    // The source's secret notes vault header comes first, whenever secret notes are synced (not only
+    // when a note is written): a vault this machine lacks is taken, and a newer password set there
+    // (its header supersedes this machine's) replaces the local one, so the notes sealed under it
+    // open with the source's password here too. Another vault is only parked (`secret_vault::import`).
+    if env.secrets && plan.cats.secret_notes {
         if let Some(vault) = &plan.payload.secrets.secret_vault {
             let headers = crate::secret_vault::VaultData {
                 header: vault.header.clone(),
@@ -1895,8 +1937,15 @@ pub(crate) async fn apply_plan(
         }
     };
 
-    // Folder notes first: they explain why nothing landed on disk for those projects.
-    let mut warnings = missing_folders(db, &ctx.touched_projects).await;
+    // What needs attention first: items written only partly or not at all are retried by the next
+    // sync (no base recorded as agreed for them); each one is listed in its own warning below.
+    let totals = totals_of(&counts);
+    let mut warnings = Vec::new();
+    if totals.partial + totals.failed > 0 {
+        warnings.push(SyncWarning::new("retry_next_sync", &[("n", &(totals.partial + totals.failed).to_string())]));
+    }
+    // Folder notes next: they explain why nothing landed on disk for those projects.
+    warnings.extend(missing_folders(db, &ctx.touched_projects).await);
     warnings.extend(ctx.warnings);
     warnings.extend(plain.warnings.into_iter().map(SyncWarning::other));
     let mut deduped: Vec<SyncWarning> = Vec::with_capacity(warnings.len());
@@ -1933,9 +1982,17 @@ async fn base_only(
         match &item.a {
             // A kept local copy that differs from the source's: later changes there are asked.
             Some(a) => {
-                let diverged = resolved == Some(Side::B) && cur.as_ref().map(|c| &c.hash) != Some(&a.hash);
-                let local = cur.as_ref().map(|c| c.hash.as_str());
-                set_base(tx.db(), source, item.kind, &item.key, &a.hash, local, diverged, version).await?;
+                // A setting without a row here reads as "unset" once a sync knew it.
+                let unset_here = cur.is_none() && item.kind == "settings";
+                let local_now = match &cur {
+                    Some(c) => Some(c.hash.clone()),
+                    None if unset_here => Some(crate::device_sync::items::unset_setting(&item.key, hmac).hash),
+                    None => None,
+                };
+                let diverged = resolved == Some(Side::B) && local_now.as_ref() != Some(&a.hash);
+                let sid = source_id(a);
+                set_base(tx.db(), source, item.kind, &item.key, &a.hash, local_now.as_deref(), diverged, version, sid.as_deref())
+                    .await?;
             }
             None => drop_base(tx.db(), source, item.kind, &item.key).await?,
         }
@@ -2046,13 +2103,16 @@ async fn change_item(
     let (kind, key, label) = (item.kind, item.key.as_str(), item.label.as_str());
     let source = plan.source_device_id.as_str();
     let failed = |e: String| Outcome::Failed("item_failed", e);
+    // A rename: the local copy is read under its old key, and the new key must still be free.
+    let renamed_from = item.rename_from.as_deref().filter(|_| op == Op::Write);
+    let read_key = renamed_from.unwrap_or(key);
 
     // ---- 1. Freshness check + pending history row
     let tx = match ItemTx::begin(db).await {
         Ok(t) => t,
         Err(e) => return failed(e),
     };
-    let cur = match current_item(env, tx.db(), kind, key, hmac).await {
+    let cur = match current_item(env, tx.db(), kind, read_key, hmac).await {
         Ok(c) => c,
         Err(e) => {
             tx.rollback().await;
@@ -2063,9 +2123,22 @@ async fn change_item(
         tx.rollback().await;
         return Outcome::Skipped("changed_meanwhile");
     }
+    if renamed_from.is_some() {
+        match current_item(env, tx.db(), kind, key, hmac).await {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                tx.rollback().await;
+                return Outcome::Skipped("changed_meanwhile");
+            }
+            Err(e) => {
+                tx.rollback().await;
+                return failed(e);
+            }
+        }
+    }
     if op == Op::Delete {
         match impact_of(tx.db(), kind, key).await {
-            Ok(now) if now == item.impact => {}
+            Ok(now) if impact_approved(&now, &item.impact) => {}
             Ok(_) => {
                 tx.rollback().await;
                 return Outcome::Skipped("dependencies_changed");
@@ -2091,14 +2164,15 @@ async fn change_item(
         let action = match (op, &cur) {
             (Op::Delete, _) => "deleted",
             (_, None) => "created",
+            _ if renamed_from.is_some() => "renamed",
             _ => "updated",
         };
         // A sealed note goes to the Keychain store only (its secret part).
         let previous = cur.as_ref().map(|c| if kind == "secretNotes" { json!({ "sealed": true }) } else { c.entry.clone() });
         sqlx::query(
             "INSERT INTO device_sync_history_items (id, history_id, seq, kind, key, label, action, version, previous, \
-             has_secret, after_hash, prev_hash, prev_full, links, state, side_prev, side_expected, prev_sql) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 'pending', ?, ?, ?)",
+             has_secret, after_hash, prev_hash, prev_full, links, state, side_prev, side_expected, prev_sql, renamed_from) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 'pending', ?, ?, ?, ?)",
         )
         .bind(&item_id)
         .bind(&hid)
@@ -2115,6 +2189,7 @@ async fn change_item(
         .bind(&side_prev)
         .bind(&side_expected)
         .bind(sql_fp(kind, cur.as_ref()))
+        .bind(renamed_from)
         .execute(tx.db())
         .await
         .map_err(|e| e.to_string())?;
@@ -2159,7 +2234,7 @@ async fn change_item(
         Ok(t) => t,
         Err(e) => return drop_pending(failed(e)).await,
     };
-    let check = current_item(env, tx.db(), kind, key, hmac).await;
+    let check = current_item(env, tx.db(), kind, read_key, hmac).await;
     let fresh = match check {
         Ok(c) if c.as_ref().map(|c| &c.full) == cur.as_ref().map(|c| &c.full) => c,
         Ok(_) => {
@@ -2171,7 +2246,7 @@ async fn change_item(
             return drop_pending(failed(e)).await;
         }
     };
-    if op == Op::Delete && !matches!(impact_of(tx.db(), kind, key).await, Ok(now) if now == item.impact) {
+    if op == Op::Delete && !matches!(impact_of(tx.db(), kind, key).await, Ok(now) if impact_approved(&now, &item.impact)) {
         tx.rollback().await;
         return drop_pending(Outcome::Skipped("dependencies_changed")).await;
     }
@@ -2183,6 +2258,10 @@ async fn change_item(
         let written = match op {
             Op::Write => {
                 let a = item.a.as_ref().expect("a write has a source copy");
+                if let Some(old) = renamed_from {
+                    rename_local(tx.db(), kind, old, key).await?;
+                    drop_base(tx.db(), source, kind, old).await?;
+                }
                 write_item(env, tx.db(), kind, key, &a.entry, a.secret.as_ref(), fresh.as_ref(), false, ctx).await?
             }
             _ => {
@@ -2227,15 +2306,26 @@ async fn change_item(
         let exact = as_written
             && match (&item.a, &after) {
                 (Some(a), Some(now)) => a.hash == now.hash,
+                // Unset there: no row here is exactly that.
+                (Some(a), None) => is_unset(a),
                 (None, None) => true,
                 _ => false,
             };
-        // Written, but not like the source's copy: the old base stays (the next sync asks).
+        let sid = item.a.as_ref().and_then(source_id);
         if exact {
             match (&item.a, &after) {
-                (Some(a), Some(now)) => set_base(tx.db(), source, kind, key, &a.hash, Some(&now.hash), false, version).await?,
+                (Some(a), Some(now)) => {
+                    set_base(tx.db(), source, kind, key, &a.hash, Some(&now.hash), false, version, sid.as_deref()).await?
+                }
+                (Some(a), None) => set_base(tx.db(), source, kind, key, &a.hash, None, false, version, sid.as_deref()).await?,
                 _ => drop_base(tx.db(), source, kind, key).await?,
             }
+        } else if let Some(now) = &after {
+            // Written, but not like the source's copy (a link target missing here, a merge-only
+            // field…): remembered as "partial" so the next sync retries it on its own while this
+            // copy is left as it is (an edit here meanwhile is asked as a conflict).
+            let marker = format!("{PARTIAL_BASE}{}", item.a.as_ref().map_or("", |a| a.hash.as_str()));
+            set_base(tx.db(), source, kind, key, &marker, Some(&now.hash), false, version, sid.as_deref()).await?;
         }
         Ok(Outcome::Done { exact, changed: changed || wrote })
     }
@@ -2288,6 +2378,44 @@ pub(crate) fn keep_journal(changed_meanwhile: bool, side_started: bool) -> bool 
     side_started || !changed_meanwhile
 }
 
+/// Whether a deletion still only takes along what the user approved: the same links, or fewer
+/// (e.g. a group the same sync already updated no longer lists it). Anything new is asked again.
+pub(crate) fn impact_approved(now: &[Impact], approved: &[Impact]) -> bool {
+    now.iter().all(|i| approved.contains(i))
+}
+
+/// Rename an item's local row from key `from` to `to` (same row id, so its Keychain secrets,
+/// links and sessions stay). Only for [`crate::device_sync::items::RENAME_KINDS`] (SQLite only).
+pub(crate) async fn rename_local(db: &Db, kind: &str, from: &str, to: &str) -> Result<(), String> {
+    let (table, col) = match kind {
+        "githubAccounts" => ("github_accounts", "label"),
+        "gitlabAccounts" => ("gitlab_accounts", "label"),
+        "awsAccounts" => ("aws_accounts", "label"),
+        "azureAccounts" => ("azure_accounts", "label"),
+        "cloudflareAccounts" => ("cloudflare_accounts", "label"),
+        "googleAccounts" => ("google_accounts", "label"),
+        "claudeAccounts" => ("claude_accounts", "label"),
+        "codexAccounts" => ("codex_accounts", "label"),
+        "mcpServers" => ("mcp_servers", "name"),
+        "vpsServers" => ("servers", "label"),
+        other => return Err(format!("{other} cannot be renamed by a sync")),
+    };
+    if backup::id_by(db, table, col, to).await?.is_some() {
+        return Err(CHANGED.into());
+    }
+    let n = sqlx::query(&format!("UPDATE {table} SET {col} = ? WHERE {col} = ?"))
+        .bind(to)
+        .bind(from)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+    if n != 1 {
+        return Err(CHANGED.into());
+    }
+    Ok(())
+}
+
 /// The entry an undo of a `side_only` row writes: the item's current SQLite fields with the
 /// previous copy's file fields (skill files, rule content, AWS profile).
 pub(crate) fn side_only_entry(current: &Value, previous: &Value) -> Value {
@@ -2333,20 +2461,36 @@ pub(crate) async fn recover_row(env: &ApplyEnv<'_>, db: &Db, hmac: &[u8; 32], id
     let tx = ItemTx::begin(db).await?;
     let r: Result<Recovered, String> = async {
         #[allow(clippy::type_complexity)]
-        let row: Option<(String, String, String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT state, kind, key, side_prev, side_expected, prev_sql FROM device_sync_history_items WHERE id = ?",
+        let row: Option<(String, String, String, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT state, kind, key, side_prev, side_expected, prev_sql, renamed_from FROM device_sync_history_items WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(tx.db())
         .await
         .map_err(|e| e.to_string())?;
-        let Some((state, kind, key, side_prev, side_expected, prev_sql)) = row else {
+        let Some((state, kind, key, side_prev, side_expected, prev_sql, renamed_from)) = row else {
             return Ok(Recovered::NotPending);
         };
         if state != "pending" {
             return Ok(Recovered::NotPending);
         }
+        // A rename whose SQLite part rolled back leaves nothing under its new key.
+        let rename_rolled_back = match (&renamed_from, kind_info(&kind)) {
+            (Some(_), Some(info)) => current_item(env, tx.db(), info.kind, &key, hmac).await?.is_none(),
+            _ => false,
+        };
         let (to, after) = match (side_expected, kind_info(&kind)) {
+            // A rename whose SQLite part rolled back: the copy is under its old key again. Nothing
+            // happened if its side is as before; anything else is never guessed.
+            (Some(_), Some(info)) if rename_rolled_back => {
+                let old = renamed_from.as_deref().unwrap_or_default();
+                let now = current_item(env, tx.db(), info.kind, old, hmac).await?;
+                if side_fp(info.kind, now.as_ref()) == side_prev {
+                    (Recovered::Dropped, None)
+                } else {
+                    (Recovered::NeedsAttention, None)
+                }
+            }
             (Some(expected), Some(info)) => {
                 let now = current_item(env, tx.db(), info.kind, &key, hmac).await?;
                 let fp = side_fp(info.kind, now.as_ref());
@@ -2667,10 +2811,10 @@ pub(crate) async fn undo_sync(
     .into_iter()
     .collect();
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(String, String, String, String, Option<String>, i64, Option<String>, Option<String>, Option<String>, String, i64, Option<String>, Option<String>, Option<String>, Option<String>)> =
+    let rows: Vec<(String, String, String, String, Option<String>, i64, Option<String>, Option<String>, Option<String>, String, i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> =
         sqlx::query_as(
             "SELECT id, kind, key, label, previous, has_secret, after_hash, prev_hash, links, state, side_only, side_prev, undo_state, \
-                    undo_prev_sql, undo_side_expected \
+                    undo_prev_sql, undo_side_expected, renamed_from \
              FROM device_sync_history_items WHERE history_id = ? ORDER BY seq DESC",
         )
         .bind(history_id)
@@ -2681,7 +2825,7 @@ pub(crate) async fn undo_sync(
     let mut ctx = WriteCtx::default();
     // Undo stamps versions with its own suffix.
     let mut clock = seeded_clock(db, "undo").await;
-    for (item_id, kind, key, label, previous, has_secret, after_full, prev_hash, links, state, side_only, side_prev, undo_state, undo_prev_sql, undo_side_expected) in rows {
+    for (item_id, kind, key, label, previous, has_secret, after_full, prev_hash, links, state, side_only, side_prev, undo_state, undo_prev_sql, undo_side_expected, renamed_from) in rows {
         let Some(info) = kind_info(&kind) else { continue };
         let kind = info.kind;
         // Already undone by an earlier, interrupted run: nothing to do again.
@@ -2708,6 +2852,7 @@ pub(crate) async fn undo_sync(
                 side_restored: undo_state.as_deref() == Some("side_restored"),
                 undo_prev_sql: undo_prev_sql.as_deref(),
                 undo_side_expected: undo_side_expected.as_deref(),
+                renamed_from: renamed_from.as_deref(),
             };
             let version = clock.next(now_ms());
             undo_item(env, db, &row, &source, &version, hmac, store, &mut ctx).await
@@ -2873,6 +3018,8 @@ struct UndoRow<'a> {
     side_restored: bool,
     undo_prev_sql: Option<&'a str>,
     undo_side_expected: Option<&'a str>,
+    /// The sync renamed the item from this key (to `key`): the undo renames it back.
+    renamed_from: Option<&'a str>,
 }
 
 /// What an undo puts back for one item, decided at its check (no side effect yet).
@@ -2920,6 +3067,12 @@ async fn undo_item(
         };
         if !fresh {
             return Ok(Err(Undone::Skipped("undo_edited_since", None)));
+        }
+        // Renaming back needs the old name free.
+        if let Some(old) = row.renamed_from {
+            if current_item(env, tx.db(), kind, old, hmac).await?.is_some() {
+                return Ok(Err(Undone::Skipped("undo_edited_since", None)));
+            }
         }
         let target = match row.previous.map(serde_json::from_str::<Value>) {
             None => {
@@ -3043,6 +3196,14 @@ async fn undo_item(
                 }
             }
             Some(entry) => {
+                // A rename: back under its old key first (same row), then its previous fields.
+                let key = match row.renamed_from {
+                    Some(old) => {
+                        rename_local(tx.db(), kind, key, old).await?;
+                        old
+                    }
+                    None => key,
+                };
                 // Secrets by compare-and-swap against the copy just checked; `Clear` (none before)
                 // removes the one the sync added where this machine can (not AWS keys in ~/.aws).
                 write_item(env, tx.db(), kind, key, entry, target.secret.as_ref(), cur.as_ref(), true, ctx).await?;

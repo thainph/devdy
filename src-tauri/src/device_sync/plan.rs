@@ -6,7 +6,7 @@
 //!   base agreed at the last sync from that source (`device_sync_base`). A category the source did not
 //!   send is skipped entirely (no deletion inferred, base untouched).
 //! - `apply_plan`: writes the decided items through the backup's per-item writers, conflicts as
-//!   the user chose (unchosen = keep local), skipping any item edited here since the analysis.
+//!   the user chose (unchosen = its suggested side), skipping any item edited here since the analysis.
 //!   Records the previous local copy of each written item (`device_sync_history_items`), then the new
 //!   base: A's hash + B's hash right after the sync.
 //! - `undo_sync`: puts those previous copies back (removing what the sync created), unless the
@@ -17,7 +17,8 @@ use crate::commands::settings_backup as backup;
 use crate::db::Db;
 use crate::device_sync::bundle::{collect_builtin_disabled, SyncCategories, SyncPayload};
 use crate::device_sync::items::{
-    changed_fields, extract_items, kind_info, kind_order, view_fields, Category, Item, KINDS,
+    changed_fields, extract_items, is_unset, kind_info, kind_order, source_id, unset_setting, view_fields,
+    Category, Item, KINDS, RENAME_KINDS,
 };
 use crate::device_sync::project_match::{self, LocalProjectView, ProjectMatchView, ProjectResolution};
 use crate::device_sync::versioning::{decide, ConflictReason, Decision, Hlc};
@@ -129,11 +130,14 @@ pub(crate) struct BaseRow {
     pub local_hash: Option<String>,
     /// The last sync kept the local copy over the source's: later source changes are asked.
     pub diverged: bool,
+    /// The source's row id at the last sync (a rename there is applied as a rename here).
+    pub source_id: Option<String>,
 }
 
 pub(crate) async fn load_base(db: &Db, source: &str) -> Result<HashMap<ItemKey, BaseRow>, String> {
-    let rows: Vec<(String, String, String, Option<String>, i64)> = sqlx::query_as(
-        "SELECT kind, key, hash, local_hash, diverged FROM device_sync_base WHERE source_device_id = ?",
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(String, String, String, Option<String>, i64, Option<String>)> = sqlx::query_as(
+        "SELECT kind, key, hash, local_hash, diverged, source_id FROM device_sync_base WHERE source_device_id = ?",
     )
     .bind(source)
     .fetch_all(db)
@@ -141,8 +145,8 @@ pub(crate) async fn load_base(db: &Db, source: &str) -> Result<HashMap<ItemKey, 
     .map_err(|e| e.to_string())?;
     Ok(rows
         .into_iter()
-        .map(|(kind, key, hash, local_hash, diverged)| {
-            ((kind, key), BaseRow { hash, local_hash, diverged: diverged != 0 })
+        .map(|(kind, key, hash, local_hash, diverged, source_id)| {
+            ((kind, key), BaseRow { hash, local_hash, diverged: diverged != 0, source_id })
         })
         .collect())
 }
@@ -187,6 +191,11 @@ pub(crate) struct PlannedItem {
     pub diverged: bool,
     /// What else deleting it here would change (group memberships, project links).
     pub impact: Vec<Impact>,
+    /// The source sent this kind empty although the last sync had some (likely a problem there):
+    /// its deletions are asked and suggest keeping the local copy.
+    pub sent_empty: bool,
+    /// [`Decision::Rename`]: the local key of the copy renamed to `key` (`b` is that copy).
+    pub rename_from: Option<String>,
 }
 
 /// Something a deletion would change besides the item itself.
@@ -232,13 +241,21 @@ pub(crate) fn build_plan(
         .into_iter()
         .filter(|c| c.on(ticked) && !c.on(&payload.categories))
         .collect();
-    let incoming = index(extract_items(
+    let mut incoming = index(extract_items(
         &payload.bundle,
         &payload.secrets,
         &payload.builtin_mcp_disabled,
         &cats,
         hmac,
     ));
+    // Portable settings the source knows but has no row for are at their default there: explicit
+    // "unset" items, so a reset there resets here too.
+    if cats.settings {
+        let local_keys: HashSet<String> = crate::device_sync::bundle::sync_setting_keys().into_iter().collect();
+        for key in payload.settings_keys.iter().flatten().filter(|k| local_keys.contains(*k)) {
+            incoming.entry(ikey("settings", key)).or_insert_with(|| unset_setting(key, hmac));
+        }
+    }
     let mut keys: BTreeSet<ItemKey> = BTreeSet::new();
     keys.extend(incoming.keys().cloned());
     keys.extend(local.keys().cloned());
@@ -265,15 +282,24 @@ pub(crate) fn build_plan(
         let a = incoming.remove(&(kind.clone(), key.clone()));
         let b = local.remove(&(kind.clone(), key.clone()));
         let row = base.get(&(kind.clone(), key.clone()));
+        // A setting without a row here is "unset" (its default) once a sync knew it, or when the
+        // source has it unset too: compared as such (a first sync of a new setting is a create).
+        let b_cmp = match &b {
+            None if info.kind == "settings" && (row.is_some() || a.as_ref().is_some_and(is_unset)) => {
+                Some(unset_setting(&key, hmac).hash)
+            }
+            other => other.as_ref().map(|i| i.hash.clone()),
+        };
         let mut decision = decide(
             row.map(|r| r.hash.as_str()),
             row.and_then(|r| r.local_hash.as_deref()),
             row.is_some_and(|r| r.diverged),
             a.as_ref().map(|i| i.hash.as_str()),
-            b.as_ref().map(|i| i.hash.as_str()),
+            b_cmp.as_deref(),
             info.deletes,
         );
-        if decision == Decision::Delete && sent_empty.contains(info.kind) {
+        let emptied = sent_empty.contains(info.kind);
+        if decision == Decision::Delete && emptied {
             decision = Decision::Conflict(ConflictReason::DeletedThere);
         }
         let label = a
@@ -291,8 +317,11 @@ pub(crate) fn build_plan(
             had_base: row.is_some(),
             diverged: row.is_some_and(|r| r.diverged),
             impact: Vec::new(),
+            sent_empty: emptied,
+            rename_from: None,
         });
     }
+    detect_renames(&mut items, base);
     items.sort_by(|x, y| kind_order(x.kind).cmp(&kind_order(y.kind)).then_with(|| x.key.cmp(&y.key)));
     Plan {
         id: uuid::Uuid::new_v4().to_string(),
@@ -305,6 +334,64 @@ pub(crate) fn build_plan(
         payload,
         ticked: ticked.clone(),
         projects: ProjectResolution::default(),
+    }
+}
+
+/// A source rename shows up as "old key deleted there" + "new key created there". When the old
+/// key's base remembers the source row id of the new one (or, for a kind whose hash ignores the
+/// label, the same content), and the local copy is unchanged since that sync, the pair becomes one
+/// [`Decision::Rename`]: the local row is renamed and keeps its id, secrets and links. A pair
+/// that is ambiguous, or whose local copy was edited, stays a delete + create.
+fn detect_renames(items: &mut Vec<PlannedItem>, base: &HashMap<ItemKey, BaseRow>) {
+    // (index of the old item, index of the new one)
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (oi, old) in items.iter().enumerate() {
+        if !RENAME_KINDS.contains(&old.kind) || old.a.is_some() || old.diverged || old.sent_empty {
+            continue;
+        }
+        let (Some(b), Some(row)) = (old.b.as_ref(), base.get(&ikey(old.kind, &old.key))) else { continue };
+        if !matches!(old.decision, Decision::Delete | Decision::Conflict(ConflictReason::DeletedThere)) {
+            continue;
+        }
+        // Unchanged here since the last sync.
+        if b.hash != row.local_hash.as_deref().unwrap_or(&row.hash) {
+            continue;
+        }
+        let matches: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.kind == old.kind && n.decision == Decision::Create && n.b.is_none() && !n.had_base)
+            .filter(|(_, n)| {
+                let a = n.a.as_ref().expect("a create has a source copy");
+                match (&row.source_id, source_id(a)) {
+                    (Some(was), Some(now)) => *was == now,
+                    // A base from before source ids were kept: the same content, when there is
+                    // content to compare (a label-only account matches any other).
+                    _ => a.hash == row.hash && a.proj.as_object().is_none_or(|m| !m.is_empty()),
+                }
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if let &[ni] = matches.as_slice() {
+            pairs.push((oi, ni));
+        }
+    }
+    // A new key claimed by two old ones is ambiguous: neither is a rename.
+    let claimed = |ni: usize| pairs.iter().filter(|(_, n)| *n == ni).count();
+    let renames: Vec<(usize, usize)> = pairs.iter().copied().filter(|(_, ni)| claimed(*ni) == 1).collect();
+    let mut drop: Vec<usize> = Vec::new();
+    for (oi, ni) in renames {
+        let b = items[oi].b.take();
+        let from = items[oi].key.clone();
+        let n = &mut items[ni];
+        n.decision = Decision::Rename;
+        n.b = b;
+        n.rename_from = Some(from);
+        drop.push(oi);
+    }
+    drop.sort_unstable();
+    for oi in drop.into_iter().rev() {
+        items.remove(oi);
     }
 }
 
@@ -419,19 +506,20 @@ pub(crate) fn conflict_id(kind: &str, key: &str) -> String {
     format!("{kind}/{key}")
 }
 
-/// Suggested side: the newer `updated_at` when both sides have one, else A for a first sync and
-/// the local copy otherwise (never a silent loss of a local edit).
-fn suggested(reason: ConflictReason, a: Option<&Item>, b: Option<&Item>) -> Side {
+/// Suggested side of a conflict (also what applying takes when no choice was sent):
+/// - this machine's copy when an earlier sync kept it on purpose (the user chose it, or undid the
+///   sync), or when the source sent the whole kind empty (more likely a problem there);
+/// - else the newer `updated_at` when both sides have one;
+/// - else the source's: a pull makes this machine like the source. The local copy replaced or
+///   deleted stays in the undo history.
+pub(crate) fn suggested_side(item: &PlannedItem) -> Side {
+    if item.diverged || item.sent_empty {
+        return Side::B;
+    }
+    let (a, b) = (item.a.as_ref(), item.b.as_ref());
     match (a.and_then(|i| i.updated_at.as_deref()), b.and_then(|i| i.updated_at.as_deref())) {
-        (Some(x), Some(y)) if x != y && a.is_some() && b.is_some() => {
-            if x > y {
-                Side::A
-            } else {
-                Side::B
-            }
-        }
-        _ if reason == ConflictReason::FirstSync => Side::A,
-        _ => Side::B,
+        (Some(x), Some(y)) if x < y => Side::B,
+        _ => Side::A,
     }
 }
 
@@ -448,10 +536,11 @@ impl Plan {
             });
             match item.decision {
                 Decision::Create => c.create += 1,
-                Decision::Take => c.take += 1,
+                Decision::Take | Decision::Rename => c.take += 1,
                 Decision::Delete => c.delete += 1,
                 Decision::RecordBase => c.unchanged += 1,
                 Decision::Keep => match (&item.a, &item.b) {
+                    (Some(a), None) if is_unset(a) => c.unchanged += 1,
                     (Some(_), None) => c.stay_deleted += 1,
                     (Some(a), Some(b)) if a.hash == b.hash => c.unchanged += 1,
                     (Some(_), Some(_)) => c.keep += 1,
@@ -484,12 +573,7 @@ impl Plan {
                         a,
                         b,
                         changed,
-                        // A copy kept on purpose, or a deletion that would ripple: keep local.
-                        suggested: if item.diverged || !item.impact.is_empty() {
-                            Side::B
-                        } else {
-                            suggested(reason, item.a.as_ref(), item.b.as_ref())
-                        },
+                        suggested: suggested_side(item),
                         secret,
                         secret_differs: secret && tag(&item.a) != tag(&item.b),
                         impact: item.impact.clone(),

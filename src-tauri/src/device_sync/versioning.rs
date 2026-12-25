@@ -121,6 +121,9 @@ pub enum ConflictReason {
     DeletedHere,
     /// No sync recorded yet and the two copies differ.
     FirstSync,
+    /// Deleted here, unchanged on the source since the last sync: re-created unless the user
+    /// keeps it deleted (then the base remembers that and it is not asked again).
+    MissingHere,
 }
 
 /// What to do with one item.
@@ -135,6 +138,9 @@ pub enum Decision {
     Create,
     /// Delete it here (the source deleted it, unchanged here).
     Delete,
+    /// Renamed on the source: rename the local copy (unchanged here since the last sync) and
+    /// take the source's fields, keeping its local id, secrets and links (see `plan::detect_renames`).
+    Rename,
     /// Equal on both sides: only the base is recorded.
     RecordBase,
     /// Gone on both sides: the base is dropped.
@@ -170,6 +176,8 @@ pub fn decide(
     };
     let b_base = local_base.unwrap_or(base);
     match (a, b) {
+        // Deleted here only: brought back (asked), unless a sync already kept it deleted.
+        (Some(a), None) if a == base && deletes && !diverged => Conflict(MissingHere),
         (Some(a), _) if a == base => Keep,
         (Some(_), None) => Conflict(DeletedHere),
         (Some(_), Some(b)) if b == b_base && !diverged => Take,
@@ -307,8 +315,12 @@ mod tests {
     }
 
     #[test]
-    fn a_same_b_deleted_stays_deleted() {
-        assert_eq!(decide(Some("h0"), None, false, Some("h0"), None, true), Keep);
+    fn a_same_b_deleted_is_asked_unless_kept_deleted_before() {
+        // Deleted here, unchanged there: re-created by default (the user can keep it deleted).
+        assert_eq!(decide(Some("h0"), None, false, Some("h0"), None, true), Conflict(MissingHere));
+        // Kept deleted at an earlier sync (diverged), or a kind a sync never deletes: left alone.
+        assert_eq!(decide(Some("h0"), None, true, Some("h0"), None, true), Keep);
+        assert_eq!(decide(Some("h0"), None, false, Some("h0"), None, false), Keep);
         // A changed meanwhile: the user decides (re-create or keep it deleted).
         assert_eq!(decide(Some("h0"), None, false, Some("ha"), None, true), Conflict(DeletedHere));
         assert_eq!(decide(Some("h0"), None, false, None, None, true), Forget);
@@ -341,6 +353,7 @@ mod tests {
         // Base after "keep local": hash = A1, local = B1, diverged.
         let d = |a, b| decide(Some("a1"), Some("b1"), true, a, b, true);
         assert_eq!(d(Some("a1"), Some("b1")), Keep);
+        assert_eq!(d(Some("a1"), None), Keep);
         assert_eq!(d(Some("a2"), Some("b1")), Conflict(BothChanged));
         assert_eq!(d(None, Some("b1")), Conflict(DeletedThere));
         assert_eq!(d(Some("a2"), None), Conflict(DeletedHere));

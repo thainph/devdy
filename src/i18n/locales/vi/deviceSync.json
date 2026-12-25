@@ -169,10 +169,11 @@
     "codex_login_needed": "Đã thêm tài khoản Codex '{account}', máy này chưa đăng nhập.",
     "aws_keys_added": "Đã thêm AWS profile '{profile}' (account '{account}') kèm access key vào ~/.aws. Dùng được ngay.",
     "other": "{message}",
+    "retry_next_sync": "{n} mục cần chú ý: chỉ ghi được một phần hoặc không ghi được (xem bên dưới). Lần đồng bộ sau sẽ tự thử lại.",
     "changed_meanwhile": "{section} '{name}': vừa được sửa ở đây trong lúc đồng bộ, giữ nguyên.",
     "undo_edited_since": "{section} '{name}': đã sửa sau lần đồng bộ, không hoàn tác.",
     "undo_later_sync": "{section} '{name}': đã bị một lần đồng bộ sau thay đổi tiếp, không hoàn tác.",
-    "item_partial": "{section} '{name}': đã ghi nhưng chưa giống hệt bản máy kia (thứ nó trỏ tới không có trên máy này, hoặc trường chỉ gộp được). Lần đồng bộ sau sẽ hỏi lại.",
+    "item_partial": "{section} '{name}': đã ghi nhưng chưa giống hệt bản máy kia (thứ nó trỏ tới không có trên máy này, hoặc trường chỉ gộp được). Lần đồng bộ sau sẽ tự thử lại.",
     "history_failed": "{section} '{name}': không lưu được bản để hoàn tác ({error}) nên chưa thay đổi.",
     "undo_partial": "{section} '{name}': đã trả lại nhưng chưa giống hệt như trước.",
     "undo_secret_missing": "{section} '{name}': bí mật cũ không còn được lưu, không hoàn tác.",
@@ -254,14 +255,14 @@
       "take": "Cập nhật",
       "delete": "Xoá",
       "keep": "Giữ bản máy này",
-      "stayDeleted": "Vẫn xoá",
+      "stayDeleted": "Giữ đã xoá",
       "conflicts": "Xung đột"
     },
     "nothing": "Đã đồng bộ — không có gì cần thay đổi.",
     "notSent": "{name} không gửi {list}: phần đó ở đây không đổi. Cập nhật Devdy trên {name} để đồng bộ được."
   },
   "conflicts": {
-    "title": "{n} mục bị sửa ở cả hai máy",
+    "title": "{n} mục cần bạn chọn",
     "help": "Chọn giữ bản nào cho từng mục. Chưa ghi gì cho tới khi bạn bấm áp dụng; huỷ thì không ghi gì.",
     "there": "Trên {name}",
     "here": "Máy này",
@@ -273,7 +274,8 @@
       "both_changed": "Đã sửa ở cả hai máy",
       "deleted_there": "Đã xoá trên {name}, ở đây có sửa",
       "deleted_here": "Đã xoá ở đây, trên {name} có sửa",
-      "first_sync": "Hai máy đang khác nhau"
+      "first_sync": "Hai máy đang khác nhau",
+      "missing_here": "Đã xoá ở đây, trên {name} không đổi: sẽ khôi phục trừ khi bạn giữ nó đã xoá"
     },
     "deleted": "Đã xoá",
     "notHere": "Không có trên máy này",

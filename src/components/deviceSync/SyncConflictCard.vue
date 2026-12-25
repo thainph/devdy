@@ -93,7 +93,7 @@ function sideClass(side: SyncSide) {
       <div class="rounded-md border px-2 py-1" :class="sideClass('b')">
         <span class="font-medium">{{ t('deviceSync.conflicts.here') }}</span>
         <Badge v-if="c.suggested === 'b'" size="xs" tone="info" class="ml-1">{{ t('deviceSync.conflicts.suggested') }}</Badge>
-        <span v-if="!c.b" class="block text-destructive">{{ c.reason === 'deleted_here' ? t('deviceSync.conflicts.deleted') : t('deviceSync.conflicts.notHere') }}</span>
+        <span v-if="!c.b" class="block text-destructive">{{ c.reason === 'deleted_here' || c.reason === 'missing_here' ? t('deviceSync.conflicts.deleted') : t('deviceSync.conflicts.notHere') }}</span>
         <span v-else-if="c.b.updatedAt" class="block text-subtle-foreground">{{ t('deviceSync.conflicts.edited', { time: fmtTime(c.b.updatedAt) }) }}</span>
       </div>
     </div>
