@@ -462,7 +462,12 @@ async fn add_key(app: &AppHandle, sock_path: &std::path::Path, server_id: &str, 
         }
     };
     let mut cmd = ssh_add_command(key_path, sock_path, &askpass, &passphrase, &node);
-    let ok = matches!(cmd.status().await, Ok(s) if s.success());
+    // Bounded: a wrong passphrase makes ssh-add re-prompt; the helper answers a
+    // re-prompt with an empty line, and the timeout (kill_on_drop) is the backstop.
+    let ok = matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(10), cmd.status()).await,
+        Ok(Ok(s)) if s.success()
+    );
     drop(node);
     // NEVER log the passphrase; callers report only the outcome.
     if ok {
