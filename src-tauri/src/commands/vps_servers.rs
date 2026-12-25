@@ -587,8 +587,14 @@ pub async fn test_vps_connection(
 /// Spawn the non-interactive SSH probe under a hard timeout. Returns a concise
 /// `TestConnectionResult`; deliberately does NOT include raw stdout/stderr in
 /// the message so no server-side output can leak here.
+///
+/// The probe builds an ssh config with [`build_ssh_config`] — the same function a
+/// real run uses — so "Test passes" ⇔ "a run can connect". The config is written to
+/// a temp dir (0700/0600) and passed with `-F`; the temp dir is removed when the
+/// probe finishes (success or failure).
 async fn run_ssh_probe(app: &AppHandle, server: &VpsServer) -> TestConnectionResult {
-    use crate::runs::ssh_access::{probe_agent_with_key, KeyLoad};
+    use crate::runs::ssh_access::{build_ssh_config, probe_agent_with_key, slugify_alias, KeyLoad, MappedServer};
+    use std::collections::HashSet;
     use tokio::process::Command;
 
     let fail = |code: &'static str| TestConnectionResult {
@@ -597,9 +603,9 @@ async fn run_ssh_probe(app: &AppHandle, server: &VpsServer) -> TestConnectionRes
         code: Some(code),
     };
 
-    let key_path = if server.auth_method == "key" {
+    let key_path: Option<String> = if server.auth_method == "key" {
         match server.private_key_path.as_deref().filter(|p| !p.is_empty()) {
-            Some(p) if Path::new(p).is_file() => Some(p),
+            Some(p) if Path::new(p).is_file() => Some(p.to_string()),
             // A key path from another machine (or a key that was not synced).
             _ => return fail("key_missing"),
         }
@@ -609,33 +615,63 @@ async fn run_ssh_probe(app: &AppHandle, server: &VpsServer) -> TestConnectionRes
 
     // Unlock a passphrase-protected key the way a run does. Kept alive until ssh exits.
     let mut agent = None;
-    let mut key_load = None;
-    if let (Some(path), true) = (key_path, server.has_passphrase) {
+    let mut key_load: Option<KeyLoad> = None;
+    if let (Some(path), true) = (key_path.as_deref(), server.has_passphrase) {
         match probe_agent_with_key(app, &server.id, path).await {
             Ok(a) => agent = Some(a),
             Err(e) => key_load = Some(e),
         }
     }
 
+    // Capture the user's own agent socket before we set up per-host routing (SRS §3.3).
+    let user_sock = std::env::var("SSH_AUTH_SOCK").ok().filter(|s| !s.is_empty());
+    let per_run_sock = agent.as_ref().map(|a| a.sock.to_string_lossy().into_owned());
+
+    // Build the same kind of ssh config a run uses: IdentitiesOnly, StrictHostKeyChecking,
+    // BatchMode, per-host IdentityAgent routing — so the probe faithfully mirrors a run.
+    let mut aliases = HashSet::new();
+    let mapped = MappedServer {
+        alias: slugify_alias(&server.label, &mut aliases),
+        host: server.host.clone(),
+        port: server.port,
+        username: server.username.clone(),
+        auth_method: server.auth_method.clone(),
+        private_key_path: key_path.clone(),
+        has_passphrase: server.has_passphrase,
+    };
+    let config_body = build_ssh_config(&[mapped.clone()], user_sock.as_deref(), per_run_sock.as_deref());
+
+    // Write the config to a temp dir isolated from the user's ~/.ssh/config.
+    let probe_dir = match probe_config_dir(app) {
+        Some(d) => d,
+        None => return fail("ssh_unavailable"),
+    };
+    let config_path = probe_dir.join("config");
+    if std::fs::write(&config_path, &config_body).is_err() {
+        let _ = std::fs::remove_dir_all(&probe_dir);
+        return fail("ssh_unavailable");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600));
+    }
+
     let mut cmd = Command::new("ssh");
-    if let Some(a) = &agent {
-        cmd.env("SSH_AUTH_SOCK", &a.sock);
+    // ConnectTimeout is not part of the config template; pass it on the command line.
+    cmd.arg("-F").arg(&config_path)
+       .arg("-o").arg("ConnectTimeout=10")
+       .arg(&mapped.alias)
+       .arg("echo").arg("devdy-ok");
+
+    // For passphrase-protected keys, point SSH_AUTH_SOCK at the probe agent.
+    // For agent-auth servers, the config's per-host IdentityAgent directive routes to
+    // the user's own agent (captured above in user_sock), so we leave SSH_AUTH_SOCK
+    // alone for those hosts.
+    if let Some(ref sock) = per_run_sock {
+        cmd.env("SSH_AUTH_SOCK", sock);
     }
-    cmd.arg("-o")
-        .arg("BatchMode=yes")
-        .arg("-o")
-        .arg("ConnectTimeout=10")
-        .arg("-o")
-        .arg("StrictHostKeyChecking=accept-new")
-        .arg("-p")
-        .arg(server.port.to_string());
-    // Only pass an identity file for key auth (agent auth relies on ssh-agent).
-    if let Some(path) = key_path {
-        cmd.arg("-i").arg(path);
-    }
-    cmd.arg(format!("{}@{}", server.username, server.host))
-        .arg("echo")
-        .arg("devdy-ok");
+
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -643,10 +679,17 @@ async fn run_ssh_probe(app: &AppHandle, server: &VpsServer) -> TestConnectionRes
 
     let output = match tokio::time::timeout(SSH_TIMEOUT, cmd.output()).await {
         Ok(Ok(o)) => o,
-        Ok(Err(_)) => return fail("ssh_unavailable"),
-        Err(_) => return fail("timeout"),
+        Ok(Err(_)) => {
+            let _ = std::fs::remove_dir_all(&probe_dir);
+            return fail("ssh_unavailable");
+        }
+        Err(_) => {
+            let _ = std::fs::remove_dir_all(&probe_dir);
+            return fail("timeout");
+        }
     };
     drop(agent);
+    let _ = std::fs::remove_dir_all(&probe_dir);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     if output.status.success() && stdout.contains("devdy-ok") {
@@ -660,7 +703,7 @@ async fn run_ssh_probe(app: &AppHandle, server: &VpsServer) -> TestConnectionRes
     // stderr is only classified here, never returned or logged.
     let mut code = probe_failure(&String::from_utf8_lossy(&output.stderr));
     if code == "auth_failed" {
-        code = match (key_path, key_load) {
+        code = match (key_path.as_deref(), key_load) {
             (None, _) => "agent_no_key",
             (Some(_), Some(KeyLoad::Rejected)) => "passphrase_rejected",
             (Some(_), Some(KeyLoad::Unavailable)) => "askpass_unavailable",
@@ -670,6 +713,21 @@ async fn run_ssh_probe(app: &AppHandle, server: &VpsServer) -> TestConnectionRes
         };
     }
     fail(code)
+}
+
+/// Create a fresh temp dir for a probe ssh config (0700). Returns `None` on failure.
+fn probe_config_dir(app: &AppHandle) -> Option<PathBuf> {
+    let base = app.path().app_data_dir().ok()?;
+    let dir = base
+        .join("ssh-runs")
+        .join(format!("probe-cfg-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Some(dir)
 }
 
 /// Whether the private key at `path` cannot be opened without a passphrase.

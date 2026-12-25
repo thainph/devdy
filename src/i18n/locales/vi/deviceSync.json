@@ -167,6 +167,8 @@
     "cloudflare_login_needed": "Đã thêm Cloudflare account '{account}', máy này chưa đăng nhập.",
     "claude_login_needed": "Đã thêm Claude account '{account}', máy này chưa đăng nhập.",
     "codex_login_needed": "Đã thêm tài khoản Codex '{account}', máy này chưa đăng nhập.",
+    "vps_agent_auth": "VPS server '{label}' dùng xác thực qua agent — hãy tải SSH key vào ssh-agent của máy này (chạy ssh-add) trước khi kết nối.",
+    "vps_key_missing": "VPS server '{label}': không tìm thấy file private key trên máy này. Mở cài đặt server và chọn lại file key.",
     "aws_keys_added": "Đã thêm AWS profile '{profile}' (account '{account}') kèm access key vào ~/.aws. Dùng được ngay.",
     "other": "{message}",
     "changed_meanwhile": "{section} '{name}': vừa được sửa ở đây trong lúc đồng bộ, giữ nguyên.",

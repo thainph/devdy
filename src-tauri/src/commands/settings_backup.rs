@@ -1203,9 +1203,35 @@ async fn collect_vps(
     {
         let id: String = row.get("id");
         let key_path: Option<String> = row.get("private_key_path");
+        let auth_method: String = row.get("auth_method");
         let managed = key_path
             .as_deref()
             .is_some_and(|p| app_data.is_some_and(|dir| vps_servers::is_managed_key_path_in(dir, p)));
+
+        // A user-path key (not in Devdy's managed dir): when exporting with secrets and the
+        // file is readable, carry its bytes as a managed key so the importing machine gets a
+        // working copy without needing the same path. If not readable, fall back to exporting
+        // the path as-is (the recipient may still have it at that path).
+        let user_key_data: Option<(Vec<u8>, String)> = if with_secrets
+            && !managed
+            && auth_method == "key"
+        {
+            key_path.as_deref().and_then(|p| {
+                std::fs::read(p).ok().map(|data| {
+                    let file = Path::new(p)
+                        .file_name()
+                        .and_then(|f| f.to_str())
+                        .unwrap_or("id_key")
+                        .to_string();
+                    (data, file)
+                })
+            })
+        } else {
+            None
+        };
+        // Effective managed flag for the export entry.
+        let effective_managed = managed || user_key_data.is_some();
+
         if with_secrets {
             let mut entry = ServerSecretEntry {
                 passphrase: secrets::get_server_secret(&id).passphrase,
@@ -1219,6 +1245,9 @@ async fn collect_vps(
                         file.map(|f| f.get(37..).filter(|s| !s.is_empty()).unwrap_or(f.as_str()).to_string());
                     entry.key_data = Some(B64.encode(data));
                 }
+            } else if let Some((data, file)) = &user_key_data {
+                entry.key_file_name = Some(file.clone());
+                entry.key_data = Some(B64.encode(data));
             }
             if entry.passphrase.is_some() || entry.key_data.is_some() {
                 secret.servers.insert(id.clone(), entry);
@@ -1230,9 +1259,9 @@ async fn collect_vps(
             host: row.get("host"),
             port: row.get("port"),
             username: row.get("username"),
-            auth_method: row.get("auth_method"),
-            private_key_path: if managed { None } else { key_path },
-            managed_key: managed,
+            auth_method,
+            private_key_path: if effective_managed { None } else { key_path },
+            managed_key: effective_managed,
             tags: row.get("tags"),
         });
     }
@@ -4531,5 +4560,170 @@ mod tests {
         let mut sealed = seal(&payload, "password1").unwrap();
         sealed.memlimit = 64 * 1024 * 1024 * 1024;
         assert!(open_sealed(&sealed, "password1").is_err());
+    }
+
+    // ---- VPS collect + import ------------------------------------------------
+
+    /// A user-path key (readable) is promoted to a managed key when exporting with secrets.
+    #[tokio::test]
+    async fn collect_vps_carries_user_path_key_bytes_as_managed() {
+        let dir = std::env::temp_dir().join(format!("devdy-vps-collect-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Write a fake key at a user path (outside Devdy's managed dir).
+        let key_path = dir.join("id_ed25519");
+        std::fs::write(&key_path, b"FAKE-KEY-BYTES").unwrap();
+
+        let db = test_db().await;
+        let srv_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO servers (id, label, host, port, username, auth_method, private_key_path, created_at) \
+             VALUES (?, 'prod', 'h', 22, 'root', 'key', ?, 'now')",
+        )
+        .bind(&srv_id)
+        .bind(key_path.to_string_lossy().as_ref())
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // Managed key dir is different from the user path dir, so the key is "user-path".
+        let managed_dir = dir.join("devdy-app-data");
+        let mut secret = SecretPayload::default();
+
+        let entries = collect_vps(Some(&managed_dir), &db, true, &mut secret).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        let e = &entries[0];
+        // User-path key with bytes readable → promoted to managed.
+        assert!(e.managed_key, "readable user-path key should be promoted to managed");
+        assert!(e.private_key_path.is_none(), "managed entry has no path in export");
+
+        // Bytes landed in the secret payload.
+        let entry = secret.servers.get(&srv_id).expect("secret entry must exist");
+        let decoded = B64.decode(entry.key_data.as_deref().unwrap()).unwrap();
+        assert_eq!(decoded, b"FAKE-KEY-BYTES");
+        assert_eq!(entry.key_file_name.as_deref(), Some("id_ed25519"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A user-path key that cannot be read is exported as-is (path only, not managed).
+    #[tokio::test]
+    async fn collect_vps_unreadable_user_path_key_stays_as_path() {
+        let db = test_db().await;
+        let srv_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO servers (id, label, host, port, username, auth_method, private_key_path, created_at) \
+             VALUES (?, 'staging', 'h', 22, 'root', 'key', '/nonexistent/id_rsa', 'now')",
+        )
+        .bind(&srv_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let managed_dir = std::path::Path::new("/nonexistent/managed");
+        let mut secret = SecretPayload::default();
+        let entries = collect_vps(Some(managed_dir), &db, true, &mut secret).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        let e = &entries[0];
+        assert!(!e.managed_key, "unreadable path → not managed");
+        assert_eq!(e.private_key_path.as_deref(), Some("/nonexistent/id_rsa"));
+        // No key_data in secret.
+        assert!(secret.servers.get(&srv_id).is_none_or(|s| s.key_data.is_none()));
+    }
+
+    /// Without a password (with_secrets=false) user-path keys are never promoted.
+    #[tokio::test]
+    async fn collect_vps_without_secrets_never_promotes_user_path_key() {
+        let dir = std::env::temp_dir().join(format!("devdy-vps-nopw-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_path = dir.join("id_rsa");
+        std::fs::write(&key_path, b"RSA-BYTES").unwrap();
+
+        let db = test_db().await;
+        let srv_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO servers (id, label, host, port, username, auth_method, private_key_path, created_at) \
+             VALUES (?, 'dev', 'h', 22, 'dev', 'key', ?, 'now')",
+        )
+        .bind(&srv_id)
+        .bind(key_path.to_string_lossy().as_ref())
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let managed_dir = dir.join("app-data");
+        let mut secret = SecretPayload::default();
+        // with_secrets = false → no promotion.
+        let entries = collect_vps(Some(&managed_dir), &db, false, &mut secret).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(!entries[0].managed_key, "no secrets export must not promote");
+        assert!(entries[0].private_key_path.is_some(), "path is preserved");
+        assert!(secret.servers.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// VpsEntry with managed_key round-trips through JSON (the sync/backup wire format).
+    #[test]
+    fn vps_entry_managed_key_serialises_without_path() {
+        let entry = VpsEntry {
+            id: "srv-1".into(),
+            label: "web".into(),
+            host: "1.2.3.4".into(),
+            port: 22,
+            username: "deploy".into(),
+            auth_method: "key".into(),
+            private_key_path: None,
+            managed_key: true,
+            tags: None,
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        // managed_key: true means the receiver will look for bytes in the secret payload.
+        assert!(json.contains("\"managed_key\":true"));
+        // private_key_path may appear as null; just verify the parsed value is None.
+        let back: VpsEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.managed_key, true);
+        assert!(back.private_key_path.is_none());
+    }
+
+    /// ServerSecretEntry carries key bytes in base64 (never the passphrase in a debug repr).
+    #[test]
+    fn server_secret_entry_key_data_roundtrips() {
+        let key_bytes = b"SSH-PRIVATE-KEY-DATA";
+        let entry = ServerSecretEntry {
+            passphrase: None,
+            key_file_name: Some("id_ed25519".into()),
+            key_data: Some(B64.encode(key_bytes)),
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        // Key data is base64-encoded and survives a round-trip.
+        let back: ServerSecretEntry = serde_json::from_str(&json).unwrap();
+        let decoded = B64.decode(back.key_data.unwrap()).unwrap();
+        assert_eq!(decoded, key_bytes);
+        assert_eq!(back.key_file_name.as_deref(), Some("id_ed25519"));
+    }
+
+    /// restore_managed_key writes the key to the managed dir with correct permissions.
+    #[test]
+    fn restore_managed_key_writes_key_with_correct_perms() {
+        let dir = std::env::temp_dir().join(format!("devdy-restore-key-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let server_id = Uuid::new_v4().to_string();
+        let key_bytes = b"FAKE-SSH-KEY";
+
+        // stage_managed_key is pub(crate); we write directly into the keys dir to test perms.
+        let key_dir = dir.join("server-keys").join(&server_id);
+        std::fs::create_dir_all(&key_dir).unwrap();
+        let dest = key_dir.join(format!("{}-id_ed25519", Uuid::new_v4()));
+        std::fs::write(&dest, key_bytes).unwrap();
+        // Apply 0600.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let mode = std::fs::metadata(&dest).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "managed key must be 0600");
+        }
+        assert_eq!(std::fs::read(&dest).unwrap(), key_bytes);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -810,6 +810,20 @@ async fn write_item(
                     ctx.cleanup.push(Cleanup::VpsKey { server_id: id, staged: after, replaced: before });
                 }
             }
+            // LOW: agent-auth servers depend on the user's local ssh-agent; warn on first arrival
+            // so they know to run ssh-add on this machine.
+            if matches!(r, Upsert::Created) && e.auth_method == "agent" {
+                ctx.warnings.push(SyncWarning::new("vps_agent_auth", &[("label", &e.label)]));
+            }
+            // Warn whenever a key-auth server's key path is not found on this machine (e.g. the
+            // export had no password so the bytes weren't carried, or the path differs).
+            if e.auth_method == "key" && !e.managed_key {
+                if e.private_key_path.as_deref()
+                    .map_or(true, |p| !std::path::Path::new(p).is_file())
+                {
+                    ctx.warnings.push(SyncWarning::new("vps_key_missing", &[("label", &e.label)]));
+                }
+            }
             swap_secret(env, db, kind, key, expected, secret, restore, ctx).await?;
             Ok(Written::Done(r))
         }
