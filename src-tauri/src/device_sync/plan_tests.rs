@@ -2397,3 +2397,205 @@ async fn slack_customers_sync_creates_and_deletes() {
     assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_customers").await, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---- Accounts: "two machines as one" ----
+
+fn sso_account(label: &str, profile: &str, role: &str, region: &str) -> Value {
+    json!({
+        "id": "a1", "label": label, "auth_method": "profile", "region": region, "profile_name": profile,
+        "profile_config": {
+            "profile": { "sso_session": "corp", "sso_account_id": "111122223333", "sso_role_name": role },
+            "ssoSession": { "sso_start_url": "https://corp.awsapps.com/start", "sso_region": "eu-west-1" },
+        },
+    })
+}
+
+/// A profile change on the other machine reaches the profile this machine's account already
+/// uses (rewritten in place, backed up), and the linked project's sandbox follows the new region.
+#[tokio::test]
+async fn aws_profile_change_on_a_reaches_b() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let aws = dir.join("aws");
+    std::fs::create_dir_all(&aws).unwrap();
+    crate::commands::aws_sso::set_test_aws_dir(Some(aws.clone()));
+    let mine = "[profile unrelated]\nregion = us-east-1\n\
+                [profile prod-admin]\nsso_session = corp\nsso_account_id = 111122223333\nsso_role_name = OldRole\n\
+                [sso-session corp]\nsso_start_url = https://corp.awsapps.com/start\nsso_region = eu-west-1\n";
+    std::fs::write(aws.join("config"), mine).unwrap();
+    exec(&db, &[
+        "INSERT INTO aws_accounts (id, label, auth_method, region, profile_name, created_at) \
+         VALUES ('b1', 'prod', 'profile', 'us-east-1', 'prod-admin', 'c')",
+        "INSERT INTO projects (id, name, path, created_at, aws_account_id) VALUES ('p1', 'shop', '/nowhere/shop', 'c', 'b1')",
+    ]).await;
+    crate::aws_sandbox::write_project_aws_config(&db, &dir, "p1").await;
+    let sandbox = crate::aws_sandbox::project_aws_dir(&dir, "p1").join("config");
+    assert!(std::fs::read_to_string(&sandbox).unwrap().contains("us-east-1"));
+
+    let cats = cats_of(&["accounts"]);
+    let p = payload(cats.clone(), json!({ "aws_accounts": [sso_account("prod", "prod-admin", "Admin", "eu-west-1")] }));
+    let plan = analyze(&db, &dir, p, &cats).await;
+    assert_eq!(decision_of(&plan, "awsAccounts/prod"), Decision::Conflict(FirstSync));
+    let report = apply(&db, &dir, plan, HashMap::from([("awsAccounts/prod".to_string(), Side::A)])).await;
+    assert!(
+        report.warnings.contains(&SyncWarning::new("aws_profile_updated", &[("profile", "prod-admin"), ("account", "prod")])),
+        "{:?}",
+        report.warnings
+    );
+    let config = std::fs::read_to_string(aws.join("config")).unwrap();
+    assert!(config.starts_with("[profile unrelated]\nregion = us-east-1\n[profile prod-admin]\n"), "{config}");
+    assert!(config.contains("sso_role_name = Admin") && !config.contains("OldRole"), "{config}");
+    assert_eq!(std::fs::read_to_string(aws.join("config.devdy.bak")).unwrap(), mine);
+    // Read back like the other machine's copy: not partial, nothing asked next time.
+    assert!(!report.warnings.iter().any(|w| w.code == "item_partial"), "{:?}", report.warnings);
+    let again = analyze(&db, &dir, payload(cats.clone(), json!({ "aws_accounts": [sso_account("prod", "prod-admin", "Admin", "eu-west-1")] })), &cats).await;
+    assert_eq!(decision_of(&again, "awsAccounts/prod"), Decision::Keep);
+    // #7: the sandbox of the linked project follows the new region.
+    assert!(std::fs::read_to_string(&sandbox).unwrap().contains("region = eu-west-1"));
+    crate::commands::aws_sso::set_test_aws_dir(None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An account whose profile could not be carried (a kind that is not synced, keys not sent)
+/// and that this machine lacks is reported, never skipped silently.
+#[tokio::test]
+async fn aws_profile_not_carried_is_reported() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let aws = dir.join("aws");
+    std::fs::create_dir_all(&aws).unwrap();
+    crate::commands::aws_sso::set_test_aws_dir(Some(aws.clone()));
+    let cats = cats_of(&["accounts"]);
+    let account = json!({ "id": "a1", "label": "ops", "auth_method": "profile", "region": "eu-west-1", "profile_name": "ops-role" });
+    let report = sync(&db, &dir, payload(cats.clone(), json!({ "aws_accounts": [account] })), &cats, Side::A).await;
+    crate::commands::aws_sso::set_test_aws_dir(None);
+    assert!(
+        report.warnings.contains(&SyncWarning::new("aws_profile_not_carried", &[("profile", "ops-role"), ("account", "ops")])),
+        "{:?}",
+        report.warnings
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Another machine's `default` profile lands under a Devdy name and the account follows it.
+#[tokio::test]
+async fn aws_default_profile_is_renamed_here() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let aws = dir.join("aws");
+    std::fs::create_dir_all(&aws).unwrap();
+    std::fs::write(aws.join("config"), "[default]\nregion = us-east-1\n").unwrap();
+    crate::commands::aws_sso::set_test_aws_dir(Some(aws.clone()));
+    let cats = cats_of(&["accounts"]);
+    let p = payload(cats.clone(), json!({ "aws_accounts": [sso_account("Main", "default", "Admin", "eu-west-1")] }));
+    let report = sync(&db, &dir, p, &cats, Side::A).await;
+    assert!(!report.warnings.iter().any(|w| w.code == "item_partial"), "{:?}", report.warnings);
+    // The alias is a local detail: it reads back as the other machine's copy, nothing to ask again.
+    let again = analyze(&db, &dir, payload(cats.clone(), json!({ "aws_accounts": [sso_account("Main", "default", "Admin", "eu-west-1")] })), &cats).await;
+    assert_eq!(decision_of(&again, "awsAccounts/Main"), Decision::Keep);
+    crate::commands::aws_sso::set_test_aws_dir(None);
+    assert_eq!(text(&db, "SELECT profile_name FROM aws_accounts WHERE label = 'Main'").await.as_deref(), Some("devdy-main"));
+    assert!(
+        report.warnings.contains(&SyncWarning::new(
+            "aws_profile_renamed",
+            &[("profile", "devdy-main"), ("from", "default"), ("account", "Main")]
+        )),
+        "{:?}",
+        report.warnings
+    );
+    let config = std::fs::read_to_string(aws.join("config")).unwrap();
+    assert!(config.starts_with("[default]\nregion = us-east-1\n") && config.contains("[profile devdy-main]"), "{config}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The default Claude / Codex account follows the other machine's when its copy is taken.
+#[tokio::test]
+async fn default_claude_and_codex_accounts_follow_the_source() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let (work, home) = ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222");
+    exec(&db, &[
+        "INSERT INTO claude_accounts (id, label, config_dir, is_default, created_at) VALUES ('11111111-1111-4111-8111-111111111111', 'work', '/x/work', 0, 'c')",
+        "INSERT INTO claude_accounts (id, label, config_dir, is_default, created_at) VALUES ('22222222-2222-4222-8222-222222222222', 'home', '/x/home', 1, 'c')",
+    ]).await;
+    let cats = cats_of(&["accounts"]);
+    let p = payload(cats.clone(), json!({
+        "claude_accounts": [
+            { "id": work, "label": "work", "is_default": true, "api_provider": "firstParty" },
+            { "id": home, "label": "home" },
+        ],
+        "codex_accounts": [{ "id": "33333333-3333-4333-8333-333333333333", "label": "cx", "is_default": true }],
+    }));
+    let plan = analyze(&db, &dir, p, &cats).await;
+    // Only the accounts whose default differs need a choice; take the other machine's.
+    assert_eq!(decision_of(&plan, "claudeAccounts/work"), Decision::Conflict(FirstSync));
+    let report = apply(&db, &dir, plan, all_a()).await;
+    let _ = report;
+    assert_eq!(text(&db, "SELECT label FROM claude_accounts WHERE is_default = 1").await.as_deref(), Some("work"));
+    assert_eq!(text(&db, "SELECT api_provider FROM claude_accounts WHERE label = 'work'").await.as_deref(), Some("firstParty"));
+    // A new Codex account that was the default there becomes it here (none yet).
+    assert_eq!(text(&db, "SELECT label FROM codex_accounts WHERE is_default = 1").await.as_deref(), Some("cx"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn all_a() -> HashMap<String, Side> {
+    ["claudeAccounts/work", "claudeAccounts/home", "codexAccounts/cx"]
+        .into_iter()
+        .map(|k| (k.to_string(), Side::A))
+        .collect()
+}
+
+/// Replacing the Google OAuth client would sign out the Google accounts only this machine has:
+/// asked (keep local suggested, those accounts listed), never taken silently.
+#[test]
+fn replacing_the_google_client_is_asked_when_local_only_accounts_use_it() {
+    let cats = cats_of(&["accounts"]);
+    let client = |id: &str| -> crate::secrets::GoogleClientCreds {
+        serde_json::from_value(json!({ "client_id": id, "client_secret": "s" })).unwrap()
+    };
+    let local_bundle = |accounts: Value| -> backup::Bundle {
+        serde_json::from_value(json!({ "format": "devdy-settings-backup", "version": 1, "exported_at": "", "google_accounts": accounts })).unwrap()
+    };
+    let local_secret = backup::SecretPayload { google_client: Some(client("mine")), ..Default::default() };
+    let source = || {
+        let mut p = payload(cats.clone(), json!({ "google_accounts": [{ "id": "g1", "label": "shared", "email": "s@example.com" }] }));
+        p.secrets.google_client = Some(client("theirs"));
+        p
+    };
+    let plan_with = |local_accounts: Value| {
+        let local = extract_items(&local_bundle(local_accounts), &local_secret, &BTreeMap::new(), &cats, &K);
+        let b_client = local.iter().find(|i| i.kind == "googleClient").unwrap().hash.clone();
+        let base = HashMap::from([(
+            ikey("googleClient", "client"),
+            BaseRow { hash: "old-source".into(), local_hash: Some(b_client), diverged: false },
+        )]);
+        build_plan(source(), &cats, SRC, "mac-a", index(local), &base, &K)
+    };
+    // No account only here: the new client is simply taken.
+    let plan = plan_with(json!([{ "id": "g1", "label": "shared", "email": "s@example.com" }]));
+    assert_eq!(decision_of(&plan, "googleClient/client"), Decision::Take);
+    // An account only here would break: asked, keep local suggested, the account listed.
+    let plan = plan_with(json!([
+        { "id": "g1", "label": "shared", "email": "s@example.com" },
+        { "id": "g9", "label": "personal", "email": "me@example.com" },
+    ]));
+    assert_eq!(decision_of(&plan, "googleClient/client"), Decision::Conflict(BreaksLocal));
+    let view = plan.summary().conflicts.into_iter().find(|c| c.kind == "googleClient").unwrap();
+    assert_eq!(view.suggested, Side::B);
+    assert_eq!(view.impact, vec![Impact { kind: "googleAccount".into(), name: "personal".into() }]);
+}
+
+/// A Google account's default flag is a synced field.
+#[test]
+fn google_default_is_part_of_the_fingerprint() {
+    let cats = cats_of(&["accounts"]);
+    let items = |is_default: bool| {
+        let b: backup::Bundle = serde_json::from_value(json!({
+            "format": "devdy-settings-backup", "version": 1, "exported_at": "",
+            "google_accounts": [{ "id": "g1", "label": "me", "email": "me@example.com", "is_default": is_default }],
+        }))
+        .unwrap();
+        extract_items(&b, &backup::SecretPayload::default(), &BTreeMap::new(), &cats, &K)
+    };
+    assert_ne!(items(true)[0].hash, items(false)[0].hash);
+}

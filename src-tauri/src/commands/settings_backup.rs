@@ -395,12 +395,25 @@ pub(crate) struct GoogleEntry {
 pub(crate) struct ClaudeEntry {
     pub(crate) id: String,
     pub(crate) label: String,
+    /// The exporting machine's default account: becomes the default here when this
+    /// machine has none yet (new account) or when its copy is taken (existing one).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) is_default: bool,
+    /// What `claude auth status` reported there; only fills a value this machine has
+    /// not detected yet (its own check overwrites it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) api_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) auth_method: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct CodexEntry {
     pub(crate) id: String,
     pub(crate) label: String,
+    /// See [`ClaudeEntry::is_default`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) is_default: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -663,6 +676,10 @@ pub(crate) struct SecretPayload {
     /// Access keys of access-key AWS profiles (from `~/.aws/credentials`), by AWS account id.
     #[serde(default)]
     pub(crate) aws_keys: BTreeMap<String, AwsStaticKeys>,
+    /// Access keys of the access-key profiles a role profile sources from
+    /// (`source_profile` chain), by AWS account id, then profile name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) aws_source_keys: BTreeMap<String, BTreeMap<String, AwsStaticKeys>>,
     /// The secret notes vault as the Keychain holds it: already sealed under the vault
     /// password, so it needs that password too once imported.
     #[serde(default)]
@@ -1392,9 +1409,34 @@ pub(crate) async fn collect_accounts(
             return entry;
         };
         entry.profile_config = crate::commands::aws_sso::read_profile_def(&name);
+        // Another machine's `default` profile kept here under a Devdy name travels as
+        // `default` again (the name here is a local detail; see `ProfileJob::default_alias`).
+        let alias = crate::commands::aws_sso::default_alias_for(&entry.label);
+        if name == alias {
+            entry.profile_name = Some("default".to_string());
+        }
+        // A role profile sourcing from access-key profiles needs their keys too:
+        // only in the sealed payload, so without secrets it is not carried (the
+        // importing machine says so).
+        if let Some(mut def) = entry.profile_config.take() {
+            if def.sources.values().any(crate::commands::aws_sso::is_static) {
+                match crate::commands::aws_sso::read_source_keys(&def).filter(|_| with_secrets) {
+                    Some(mut keys) => {
+                        if let Some(k) = keys.remove(&alias) {
+                            keys.insert("default".to_string(), k);
+                        }
+                        secret.aws_source_keys.insert(entry.id.clone(), keys);
+                    }
+                    None => return entry,
+                }
+            }
+            crate::commands::aws_sso::unalias_def(&mut def, &alias);
+            entry.profile_config = Some(def);
+            return entry;
+        }
         // Access-key profile: its keys go only into the sealed payload, so only
         // when secrets are exported at all.
-        if entry.profile_config.is_none() && with_secrets {
+        if with_secrets {
             if let Some((def, keys)) = crate::commands::aws_sso::read_static_profile(&name) {
                 entry.profile_config = Some(def);
                 secret.aws_keys.insert(entry.id.clone(), keys);
@@ -1465,17 +1507,22 @@ pub(crate) async fn collect_accounts(
         secret.google_client = secrets::get_google_client();
     }
 
-    let claude_accounts = sqlx::query("SELECT id, label FROM claude_accounts ORDER BY label")
-        .fetch_all(db)
-        .await
-        .map_err(err)?
-        .iter()
-        .map(|row| ClaudeEntry {
-            id: row.get("id"),
-            label: row.get("label"),
-        })
-        .collect();
-    let codex_accounts = sqlx::query("SELECT id, label FROM codex_accounts ORDER BY label")
+    let claude_accounts = sqlx::query(
+        "SELECT id, label, is_default, api_provider, auth_method FROM claude_accounts ORDER BY label",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(err)?
+    .iter()
+    .map(|row| ClaudeEntry {
+        id: row.get("id"),
+        label: row.get("label"),
+        is_default: row.get::<i64, _>("is_default") != 0,
+        api_provider: row.get("api_provider"),
+        auth_method: row.get("auth_method"),
+    })
+    .collect();
+    let codex_accounts = sqlx::query("SELECT id, label, is_default FROM codex_accounts ORDER BY label")
         .fetch_all(db)
         .await
         .map_err(err)?
@@ -1483,6 +1530,7 @@ pub(crate) async fn collect_accounts(
         .map(|row| CodexEntry {
             id: row.get("id"),
             label: row.get("label"),
+            is_default: row.get::<i64, _>("is_default") != 0,
         })
         .collect();
     Ok(AccountsPart {
@@ -2280,14 +2328,38 @@ async fn apply_bundle(
         }
         report.record("awsAccounts", &entry.label, result);
     }
-    for o in ensure_aws_profiles(&imported_aws, &secret.aws_keys) {
+    let inputs: Vec<AwsProfileInput> = imported_aws
+        .iter()
+        .map(|e| AwsProfileInput::from_payload(e, &secret))
+        .collect();
+    let aws_outcomes = ensure_aws_profiles(&inputs);
+    if let Err(e) = apply_aws_profile_renames(db, &aws_outcomes).await {
+        report.warnings.push(format!("AWS accounts: {e}"));
+    }
+    for o in aws_outcomes {
         let profile = &o.profile;
+        if o.not_carried {
+            report.warnings.push(format!(
+                "AWS profile '{profile}' (account '{}') was not in the backup and is not in ~/.aws/config: set it up on this machine",
+                o.account
+            ));
+            continue;
+        }
+        if let Some(from) = &o.renamed_from {
+            report.warnings.push(format!(
+                "AWS profile '{from}' of account '{}' was added as '{profile}' (this machine keeps its own default profile)",
+                o.account
+            ));
+        }
         match o.result {
-            Ok(ProfileMerge::Added) if o.needs_login => report.warnings.push(format!(
+            Ok(ProfileMerge::Added | ProfileMerge::Replaced) if o.needs_login => report.warnings.push(format!(
                 "AWS profile '{profile}' added to ~/.aws/config: log in to use it"
             )),
-            Ok(ProfileMerge::Added) => report.warnings.push(format!(
+            Ok(ProfileMerge::Added | ProfileMerge::Replaced) if o.has_keys => report.warnings.push(format!(
                 "AWS profile '{profile}' and its access keys added to ~/.aws"
+            )),
+            Ok(ProfileMerge::Added | ProfileMerge::Replaced) => report.warnings.push(format!(
+                "AWS profile '{profile}' added to ~/.aws/config"
             )),
             Ok(ProfileMerge::Conflict(section)) => report.warnings.push(format!(
                 "AWS profile '{profile}': [{section}] in ~/.aws differs, left unchanged"
@@ -2901,75 +2973,154 @@ pub(crate) async fn import_gitlab(
     )
 }
 
-/// What happened to one imported account's SSO profile in `~/.aws/config`.
+/// What happened to one imported account's profile in `~/.aws`.
 pub(crate) struct AwsProfileOutcome {
     pub(crate) account: String,
+    /// The profile name used on this machine.
     pub(crate) profile: String,
-    /// SSO portal the profile logs in to, shown next to the login button.
+    /// The bundle's name when the profile was written under another one (another
+    /// machine's `default`, which is never written here): the account must point
+    /// at [`Self::profile`] instead.
+    pub(crate) renamed_from: Option<String>,
+    /// SSO portal the profile (or its chain) logs in to, shown next to the login button.
     pub(crate) start_url: String,
-    /// SSO profile (needs `aws sso login`); else an access-key profile, usable as is.
+    /// The profile to run `aws sso login` for (itself, or the SSO profile it sources from).
+    pub(crate) login_profile: String,
+    /// Something in it is SSO (needs `aws sso login`).
     pub(crate) needs_login: bool,
+    /// An access-key profile (its keys were carried).
+    pub(crate) has_keys: bool,
+    /// The bundle carried no definition (a profile kind that is not synced, or its
+    /// keys were not sent) and this machine has no such profile.
+    pub(crate) not_carried: bool,
     pub(crate) result: Result<ProfileMerge, String>,
 }
 
-/// Recreate imported accounts' profiles in `~/.aws/config` (+ an access-key
-/// profile's keys from the sealed payload in `~/.aws/credentials`), append-only,
-/// one write per file. Entries without a carried profile definition are skipped.
-pub(crate) fn ensure_aws_profiles(
-    entries: &[&AwsEntry],
-    keys: &BTreeMap<String, AwsStaticKeys>,
-) -> Vec<AwsProfileOutcome> {
+/// One account whose profile to recreate, with what travels for it in the sealed payload.
+pub(crate) struct AwsProfileInput<'a> {
+    pub(crate) entry: &'a AwsEntry,
+    pub(crate) keys: Option<AwsStaticKeys>,
+    pub(crate) source_keys: BTreeMap<String, AwsStaticKeys>,
+    /// This machine's Devdy already manages the profile (see [`aws_sso::ProfileJob::replace`]).
+    pub(crate) replace: bool,
+}
+
+impl<'a> AwsProfileInput<'a> {
+    /// Append-only input from an import's sealed payload.
+    pub(crate) fn from_payload(entry: &'a AwsEntry, secret: &SecretPayload) -> Self {
+        Self {
+            entry,
+            keys: secret.aws_keys.get(&entry.id).cloned(),
+            source_keys: secret.aws_source_keys.get(&entry.id).cloned().unwrap_or_default(),
+            replace: false,
+        }
+    }
+}
+
+/// Recreate imported accounts' profiles in `~/.aws/config` (+ access-key profiles'
+/// keys from the sealed payload in `~/.aws/credentials`), one write per file.
+/// Entries without a carried definition are reported when this machine lacks the profile.
+pub(crate) fn ensure_aws_profiles(inputs: &[AwsProfileInput]) -> Vec<AwsProfileOutcome> {
     // Tests must never write the developer's real ~/.aws: only a per-thread test folder.
     #[cfg(test)]
     if crate::commands::aws_sso::test_aws_dir().is_none() {
         return Vec::new();
     }
     match crate::commands::aws_sso::aws_config_path() {
-        Some(path) => ensure_aws_profiles_at(&path, entries, keys),
+        Some(path) => ensure_aws_profiles_at(&path, inputs),
         None => Vec::new(),
     }
 }
 
-pub(crate) fn ensure_aws_profiles_at(
-    path: &Path,
-    entries: &[&AwsEntry],
-    keys: &BTreeMap<String, AwsStaticKeys>,
-) -> Vec<AwsProfileOutcome> {
-    let items: Vec<(&AwsEntry, String, crate::commands::aws_sso::AwsProfileDef)> = entries
-        .iter()
-        .filter(|e| e.auth_method == "profile")
-        .filter_map(|e| {
-            let name = e.profile_name.as_deref()?.trim();
-            let def = e.profile_config.clone()?;
-            (!name.is_empty()).then(|| (*e, name.to_string(), def))
-        })
-        .collect();
-    if items.is_empty() {
-        return Vec::new();
+pub(crate) fn ensure_aws_profiles_at(path: &Path, inputs: &[AwsProfileInput]) -> Vec<AwsProfileOutcome> {
+    use crate::commands::aws_sso;
+    let mut outcomes = Vec::new();
+    let mut jobs: Vec<(&AwsEntry, aws_sso::ProfileJob)> = Vec::new();
+    for input in inputs {
+        let e = input.entry;
+        let Some(name) = e.profile_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        if e.auth_method != "profile" {
+            continue;
+        }
+        let Some(def) = e.profile_config.clone() else {
+            if !aws_sso::profile_present_at(path, name) {
+                outcomes.push(AwsProfileOutcome {
+                    account: e.label.clone(),
+                    profile: name.to_string(),
+                    renamed_from: None,
+                    start_url: String::new(),
+                    login_profile: name.to_string(),
+                    needs_login: false,
+                    has_keys: false,
+                    not_carried: true,
+                    result: Ok(ProfileMerge::Unchanged),
+                });
+            }
+            continue;
+        };
+        jobs.push((
+            e,
+            aws_sso::ProfileJob {
+                name: name.to_string(),
+                def,
+                keys: input.keys.clone(),
+                source_keys: input.source_keys.clone(),
+                replace: input.replace,
+                default_alias: Some(aws_sso::default_alias_for(&e.label)),
+            },
+        ));
     }
-    let pairs: Vec<crate::commands::aws_sso::ProfileItem> = items
-        .iter()
-        .map(|(entry, name, def)| (name.clone(), def.clone(), keys.get(&entry.id).cloned()))
-        .collect();
-    let results = crate::commands::aws_sso::ensure_profile_defs_at(path, &pairs)
-        .unwrap_or_else(|e| pairs.iter().map(|_| Err(e.clone())).collect());
-    items
-        .into_iter()
-        .zip(results)
-        .map(|((entry, profile, def), result)| AwsProfileOutcome {
+    if jobs.is_empty() {
+        return outcomes;
+    }
+    let plain: Vec<aws_sso::ProfileJob> = jobs.iter().map(|(_, j)| j.clone()).collect();
+    let results = aws_sso::ensure_profiles_at(path, &plain).unwrap_or_else(|e| {
+        plain
+            .iter()
+            .map(|j| aws_sso::JobOutcome { profile: j.name.clone(), result: Err(e.clone()) })
+            .collect()
+    });
+    for ((entry, job), r) in jobs.into_iter().zip(results) {
+        let login = aws_sso::sso_login_profile(&job.name, &job.def);
+        // The login profile was renamed with the root when it is the root.
+        let login_profile = match login {
+            Some((n, _)) if n == job.name => r.profile.clone(),
+            Some((n, _)) => n.to_string(),
+            None => r.profile.clone(),
+        };
+        outcomes.push(AwsProfileOutcome {
             account: entry.label.clone(),
-            needs_login: crate::commands::aws_sso::is_sso(&def),
-            start_url: def
-                .sso_session
-                .as_ref()
-                .and_then(|s| s.get("sso_start_url"))
-                .or_else(|| def.profile.get("sso_start_url"))
-                .cloned()
-                .unwrap_or_default(),
-            profile,
-            result,
-        })
-        .collect()
+            renamed_from: (r.profile != job.name).then(|| job.name.clone()),
+            start_url: login.and_then(|(_, d)| aws_sso::start_url(d)).cloned().unwrap_or_default(),
+            needs_login: login.is_some(),
+            has_keys: aws_sso::is_static(&job.def),
+            not_carried: false,
+            login_profile,
+            profile: r.profile,
+            result: r.result,
+        });
+    }
+    outcomes
+}
+
+/// Point imported accounts at the profile name used here when a profile was
+/// written under another one (see [`AwsProfileOutcome::renamed_from`]).
+pub(crate) async fn apply_aws_profile_renames(db: &Db, outcomes: &[AwsProfileOutcome]) -> Result<(), String> {
+    for o in outcomes {
+        let ok = matches!(o.result, Ok(ProfileMerge::Added | ProfileMerge::Replaced | ProfileMerge::Unchanged));
+        if let (Some(from), true) = (&o.renamed_from, ok) {
+            sqlx::query("UPDATE aws_accounts SET profile_name = ? WHERE label = ? AND profile_name = ?")
+                .bind(&o.profile)
+                .bind(&o.account)
+                .bind(from)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn import_aws(db: &Db, entry: &AwsEntry) -> Result<Upsert, String> {
@@ -3144,7 +3295,7 @@ pub(crate) async fn import_google(
 ) -> Result<Upsert, String> {
     let (id, outcome) = match id_by(db, "google_accounts", "label", &entry.label).await? {
         Some(id) => {
-            let changed = sqlx::query(
+            let mut changed = sqlx::query(
                 "UPDATE google_accounts SET email = ?, scope = ? WHERE id = ? AND (email IS NOT ? OR scope IS NOT ?)",
             )
             .bind(&entry.email)
@@ -3157,6 +3308,11 @@ pub(crate) async fn import_google(
             .map_err(|e| e.to_string())?
             .rows_affected()
                 > 0;
+            // The other machine's default is taken with its copy (never cleared: another
+            // account taking it over does that).
+            if entry.is_default {
+                changed |= make_default(db, AccountTable::Google, &id).await?;
+            }
             (
                 id,
                 if changed {
@@ -3202,11 +3358,28 @@ pub(crate) async fn import_claude(
     db: &Db,
     entry: &ClaudeEntry,
 ) -> Result<Upsert, String> {
-    if id_by(db, "claude_accounts", "label", &entry.label)
-        .await?
-        .is_some()
-    {
-        return Ok(Upsert::Unchanged);
+    if let Some(id) = id_by(db, "claude_accounts", "label", &entry.label).await? {
+        // The login (and so the detected provider / method) stays this machine's: only a
+        // value it has not detected yet is filled.
+        let mut changed = sqlx::query(
+            "UPDATE claude_accounts SET api_provider = COALESCE(api_provider, ?), \
+             auth_method = COALESCE(auth_method, ?) WHERE id = ? \
+             AND ((api_provider IS NULL AND ? IS NOT NULL) OR (auth_method IS NULL AND ? IS NOT NULL))",
+        )
+        .bind(&entry.api_provider)
+        .bind(&entry.auth_method)
+        .bind(&id)
+        .bind(&entry.api_provider)
+        .bind(&entry.auth_method)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected()
+            > 0;
+        if entry.is_default {
+            changed |= make_default(db, AccountTable::Claude, &id).await?;
+        }
+        return Ok(if changed { Upsert::Updated } else { Upsert::Unchanged });
     }
     // The id names the account's directory: anything but a UUID is refused.
     if !account_id_ok(&entry.id) {
@@ -3214,7 +3387,8 @@ pub(crate) async fn import_claude(
         return Ok(Upsert::Unchanged);
     }
     // Claude Code keeps the OAuth login in its own store for the config dir, so the account
-    // arrives logged out (status unknown) and never as the default until it is logged in.
+    // arrives logged out (status unknown). It becomes the default only when it was the
+    // default there and this machine has none yet (its runs then ask for the login).
     let id = free_id(db, "claude_accounts", &entry.id).await;
     let dir = app_data
         .ok_or_else(|| "app data folder unavailable".to_string())?
@@ -3222,12 +3396,15 @@ pub(crate) async fn import_claude(
         .join(&id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     sqlx::query(
-        "INSERT INTO claude_accounts (id, label, config_dir, status, is_default, created_at) \
-         VALUES (?, ?, ?, 'unknown', 0, ?)",
+        "INSERT INTO claude_accounts (id, label, config_dir, status, is_default, api_provider, auth_method, created_at) \
+         VALUES (?, ?, ?, 'unknown', ? AND NOT EXISTS (SELECT 1 FROM claude_accounts WHERE is_default = 1), ?, ?, ?)",
     )
     .bind(&id)
     .bind(&entry.label)
     .bind(dir.to_string_lossy().as_ref())
+    .bind(entry.is_default)
+    .bind(&entry.api_provider)
+    .bind(&entry.auth_method)
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(db)
     .await
@@ -3240,11 +3417,9 @@ pub(crate) async fn import_codex(
     db: &Db,
     entry: &CodexEntry,
 ) -> Result<Upsert, String> {
-    if id_by(db, "codex_accounts", "label", &entry.label)
-        .await?
-        .is_some()
-    {
-        return Ok(Upsert::Unchanged);
+    if let Some(id) = id_by(db, "codex_accounts", "label", &entry.label).await? {
+        let changed = entry.is_default && make_default(db, AccountTable::Codex, &id).await?;
+        return Ok(if changed { Upsert::Updated } else { Upsert::Unchanged });
     }
     // The id names the account's home: anything but a UUID is refused.
     if !account_id_ok(&entry.id) {
@@ -3262,17 +3437,70 @@ pub(crate) async fn import_codex(
     crate::commands::codex_accounts::prepare_home(&dir)?;
     sqlx::query(
         "INSERT INTO codex_accounts (id, label, codex_home, status, is_default, created_at) \
-         VALUES (?, ?, ?, 'unknown', 0, ?)",
+         VALUES (?, ?, ?, 'unknown', ? AND NOT EXISTS (SELECT 1 FROM codex_accounts WHERE is_default = 1), ?)",
     )
     .bind(&id)
     .bind(&entry.label)
     .bind(dir.to_string_lossy().as_ref())
+    .bind(entry.is_default)
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
     crate::runs::session_watcher::refresh_codex_watch(db.clone());
     Ok(Upsert::Created)
+}
+
+/// Account tables with a single default account.
+#[derive(Clone, Copy)]
+pub(crate) enum AccountTable {
+    Claude,
+    Codex,
+    Google,
+}
+
+/// Make `id` the default of `table` (clear first: Codex backs "one default" with a
+/// partial unique index). `Ok(false)` when it already was. A new Claude / Codex
+/// default releases warm sidecars, which run on the account they started with.
+pub(crate) async fn make_default(db: &Db, table: AccountTable, id: &str) -> Result<bool, String> {
+    let (is_default, clear, set) = match table {
+        AccountTable::Claude => (
+            "SELECT is_default FROM claude_accounts WHERE id = ?",
+            "UPDATE claude_accounts SET is_default = 0 WHERE is_default = 1 AND id <> ?",
+            "UPDATE claude_accounts SET is_default = 1 WHERE id = ?",
+        ),
+        AccountTable::Codex => (
+            "SELECT is_default FROM codex_accounts WHERE id = ?",
+            "UPDATE codex_accounts SET is_default = 0 WHERE is_default = 1 AND id <> ?",
+            "UPDATE codex_accounts SET is_default = 1 WHERE id = ?",
+        ),
+        AccountTable::Google => (
+            "SELECT is_default FROM google_accounts WHERE id = ?",
+            "UPDATE google_accounts SET is_default = 0 WHERE is_default = 1 AND id <> ?",
+            "UPDATE google_accounts SET is_default = 1 WHERE id = ?",
+        ),
+    };
+    let current: Option<i64> = sqlx::query_scalar(is_default)
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if current.is_none_or(|d| d != 0) {
+        return Ok(false);
+    }
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    for sql in [clear, set] {
+        sqlx::query(sql)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    if !matches!(table, AccountTable::Google) {
+        crate::runs::warm::release_all();
+    }
+    Ok(true)
 }
 
 /// An imported Claude / Codex account id: empty (a new one is minted) or a
@@ -4158,6 +4386,102 @@ pub(crate) async fn apply_project_links(
 mod tests {
     use super::*;
 
+    fn inputs<'a>(entries: &[&'a AwsEntry], payload: &SecretPayload) -> Vec<AwsProfileInput<'a>> {
+        entries.iter().map(|e| AwsProfileInput::from_payload(e, payload)).collect()
+    }
+
+    fn scratch_aws(tag: &str) -> PathBuf {
+        std::env::temp_dir()
+            .join(format!(
+                "devdy-aws-{tag}-{}-{}",
+                std::process::id(),
+                chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            ))
+            .join(".aws")
+            .join("config")
+    }
+
+    fn aws_entry(v: serde_json::Value) -> AwsEntry {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// A role profile sourcing from an access-key profile travels with the source's keys
+    /// (sealed payload, `aws_source_keys`) and is recreated whole.
+    #[test]
+    fn role_chain_profiles_are_recreated_with_their_source_keys() {
+        let path = scratch_aws("role-chain");
+        let entry = aws_entry(serde_json::json!({
+            "id": "r1", "label": "prod", "auth_method": "profile", "region": "eu-west-1",
+            "profile_name": "prod-admin",
+            "profile_config": {
+                "profile": { "role_arn": "arn:aws:iam::111122223333:role/Admin", "source_profile": "base", "region": "eu-west-1" },
+                "sources": { "base": { "profile": { "region": "eu-west-1" } } }
+            }
+        }));
+        let payload: SecretPayload = serde_json::from_value(serde_json::json!({
+            "aws_source_keys": { "r1": { "base": { "accessKeyId": "AKIAEXAMPLEBASE00001", "secretAccessKey": "base/Secret" } } }
+        }))
+        .unwrap();
+        // Without the source's keys nothing is written.
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry], &SecretPayload::default()));
+        assert!(out[0].result.is_err(), "{:?}", out[0].result);
+        assert!(!path.exists());
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry], &payload));
+        assert_eq!(out[0].result, Ok(ProfileMerge::Added));
+        assert!(!out[0].needs_login && !out[0].has_keys && !out[0].not_carried);
+        let config = std::fs::read_to_string(&path).unwrap();
+        let back = crate::commands::aws_sso::profile_def_from_text(&config, "prod-admin").unwrap();
+        assert_eq!(Some(back), entry.profile_config);
+        let creds = std::fs::read_to_string(path.with_file_name("credentials")).unwrap();
+        assert!(creds.contains("[base]\naws_access_key_id = AKIAEXAMPLEBASE00001\n"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    /// Another machine's `default` profile is written under a Devdy name (this machine keeps
+    /// its own default) and the account is pointed at it.
+    #[tokio::test]
+    async fn a_default_profile_is_written_under_a_devdy_name() {
+        let path = scratch_aws("default");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mine = "[default]\nregion = us-east-1\n";
+        std::fs::write(&path, mine).unwrap();
+        let entry = aws_entry(serde_json::json!({
+            "id": "d1", "label": "Team Prod", "auth_method": "profile", "region": "eu-west-1",
+            "profile_name": "default",
+            "profile_config": { "profile": {
+                "sso_start_url": "https://corp.awsapps.com/start", "sso_region": "eu-west-1",
+                "sso_account_id": "111122223333", "sso_role_name": "Admin"
+            } }
+        }));
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry], &SecretPayload::default()));
+        assert_eq!(out[0].result, Ok(ProfileMerge::Added));
+        assert_eq!(out[0].profile, "devdy-team-prod");
+        assert_eq!(out[0].renamed_from.as_deref(), Some("default"));
+        assert_eq!(out[0].login_profile, "devdy-team-prod");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(mine) && text.contains("[profile devdy-team-prod]"), "{text}");
+
+        let db = test_db().await;
+        sqlx::query("INSERT INTO aws_accounts (id, label, auth_method, region, profile_name, created_at) VALUES ('x', 'Team Prod', 'profile', 'eu-west-1', 'default', 'c')")
+            .execute(&db)
+            .await
+            .unwrap();
+        apply_aws_profile_renames(&db, &out).await.unwrap();
+        let name: String = sqlx::query_scalar("SELECT profile_name FROM aws_accounts WHERE id = 'x'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(name, "devdy-team-prod");
+
+        // This machine's default already is that profile: kept, nothing renamed.
+        let same = "[default]\nsso_start_url = https://corp.awsapps.com/start\nsso_region = eu-west-1\nsso_account_id = 111122223333\nsso_role_name = Admin\n";
+        std::fs::write(&path, same).unwrap();
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry], &SecretPayload::default()));
+        assert_eq!((out[0].profile.as_str(), &out[0].result), ("default", &Ok(ProfileMerge::Unchanged)));
+        assert!(out[0].renamed_from.is_none());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
     /// Import path for an access-key profile: keys come from the sealed payload
     /// (`aws_keys`, keyed by the exported account id) and land in `credentials`.
     #[test]
@@ -4186,11 +4510,11 @@ mod tests {
         .unwrap();
 
         // Without the keys nothing is written for it.
-        let out = ensure_aws_profiles_at(&path, &[&entry], &old.aws_keys);
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry], &old));
         assert!(out[0].result.is_err());
         assert!(!path.exists());
 
-        let out = ensure_aws_profiles_at(&path, &[&entry], &payload.aws_keys);
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry], &payload));
         assert_eq!(out[0].result, Ok(ProfileMerge::Added));
         assert!(!out[0].needs_login);
         let creds = std::fs::read_to_string(path.with_file_name("credentials")).unwrap();
@@ -4235,8 +4559,11 @@ mod tests {
         .unwrap();
         assert!(legacy.profile_config.is_none());
 
-        let out = ensure_aws_profiles_at(&path, &[&entry, &legacy], &BTreeMap::new());
-        assert_eq!(out.len(), 1);
+        let none = SecretPayload::default();
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry, &legacy], &none));
+        // The legacy entry carried no definition and this machine lacks the profile: said so.
+        assert_eq!(out.len(), 2);
+        assert!(out[1].not_carried && out[1].profile == "malme" && out[1].account == "malme");
         assert_eq!(out[0].account, "yahagi-admin");
         assert_eq!(out[0].profile, "malme-sso-ps-admin-229015218011");
         assert_eq!(out[0].start_url, "https://d-956795daf5.awsapps.com/start/");
@@ -4246,7 +4573,7 @@ mod tests {
         assert!(text.contains("[profile malme-sso-ps-admin-229015218011]"));
         assert!(text.contains("[sso-session yahagi-admin]"));
         // Importing again changes nothing.
-        let again = ensure_aws_profiles_at(&path, &[&entry], &BTreeMap::new());
+        let again = ensure_aws_profiles_at(&path, &inputs(&[&entry], &none));
         assert_eq!(again[0].result, Ok(ProfileMerge::Unchanged));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         let _ = std::fs::remove_dir_all(&dir);
@@ -4286,13 +4613,98 @@ mod tests {
         pool
     }
 
+    /// The default Claude / Codex / Google account follows the bundle: a new one only when this
+    /// machine has none, an existing one when its copy is taken. Claude's provider / auth method
+    /// only fill what this machine has not detected.
+    #[tokio::test]
+    async fn default_accounts_follow_the_bundle() {
+        let db = test_db().await;
+        let app_data = std::env::temp_dir().join(format!("devdy-acct-default-{}", Uuid::new_v4()));
+        let default_of = |table: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(&format!("SELECT label FROM {table} WHERE is_default = 1"))
+                    .fetch_all(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        sqlx::query(
+            "INSERT INTO claude_accounts (id, label, config_dir, status, is_default, auth_method, created_at) \
+             VALUES ('11111111-1111-4111-8111-111111111111', 'home', '/x/home', 'ok', 1, 'oauth_token', 'c')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let work = |is_default| ClaudeEntry {
+            id: "22222222-2222-4222-8222-222222222222".into(),
+            label: "work".into(),
+            is_default,
+            api_provider: Some("firstParty".into()),
+            auth_method: Some("claude.ai".into()),
+        };
+        // New, default there, but this machine has a default: it stays.
+        assert!(matches!(import_claude(Some(&app_data), &db, &work(true)).await, Ok(Upsert::Created)));
+        assert_eq!(default_of("claude_accounts").await, ["home"]);
+        let provider: Option<String> = sqlx::query_scalar("SELECT api_provider FROM claude_accounts WHERE label = 'work'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(provider.as_deref(), Some("firstParty"));
+        // Taken again (existing): the default moves.
+        assert!(matches!(import_claude(Some(&app_data), &db, &work(true)).await, Ok(Upsert::Updated)));
+        assert_eq!(default_of("claude_accounts").await, ["work"]);
+        assert!(matches!(import_claude(Some(&app_data), &db, &work(true)).await, Ok(Upsert::Unchanged)));
+        // Not the default there: never clears it here.
+        assert!(matches!(import_claude(Some(&app_data), &db, &work(false)).await, Ok(Upsert::Unchanged)));
+        assert_eq!(default_of("claude_accounts").await, ["work"]);
+        // A detected value is never overwritten; a missing one is filled.
+        let home = ClaudeEntry {
+            id: "11111111-1111-4111-8111-111111111111".into(),
+            label: "home".into(),
+            is_default: false,
+            api_provider: Some("bedrock".into()),
+            auth_method: Some("api_key".into()),
+        };
+        assert!(matches!(import_claude(Some(&app_data), &db, &home).await, Ok(Upsert::Updated)));
+        let (provider, method): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT api_provider, auth_method FROM claude_accounts WHERE label = 'home'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!((provider.as_deref(), method.as_deref()), (Some("bedrock"), Some("oauth_token")));
+
+        // Codex: no default here yet → the new default one takes it; a second one doesn't.
+        let codex = |id: &str, label: &str, is_default| CodexEntry { id: id.into(), label: label.into(), is_default };
+        let a = codex("33333333-3333-4333-8333-333333333333", "a", true);
+        let b = codex("44444444-4444-4444-8444-444444444444", "b", true);
+        assert!(matches!(import_codex(Some(&app_data), &db, &a).await, Ok(Upsert::Created)));
+        assert!(matches!(import_codex(Some(&app_data), &db, &b).await, Ok(Upsert::Created)));
+        assert_eq!(default_of("codex_accounts").await, ["a"]);
+        assert!(matches!(import_codex(Some(&app_data), &db, &b).await, Ok(Upsert::Updated)));
+        assert_eq!(default_of("codex_accounts").await, ["b"]);
+
+        // Google: an existing account taken as the default there becomes it here.
+        sqlx::query(
+            "INSERT INTO google_accounts (id, label, email, is_default, created_at) VALUES \
+             ('g1', 'one', 'one@example.com', 1, 'c'), ('g2', 'two', 'two@example.com', 0, 'c')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let two = GoogleEntry { id: "g2".into(), label: "two".into(), email: Some("two@example.com".into()), scope: None, is_default: true };
+        assert!(matches!(import_google(&db, &two, None).await, Ok(Upsert::Updated)));
+        assert_eq!(default_of("google_accounts").await, ["two"]);
+        let _ = std::fs::remove_dir_all(&app_data);
+    }
+
     #[tokio::test]
     async fn account_imports_only_take_uuid_ids() {
         let db = test_db().await;
         let app_data = std::env::temp_dir().join(format!("devdy-acct-import-{}", Uuid::new_v4()));
         for bad in ["../../etc", "c1", "a/b", "00000000000040008000000000000001"] {
-            let claude = ClaudeEntry { id: bad.into(), label: format!("cl {bad}") };
-            let codex = CodexEntry { id: bad.into(), label: format!("cx {bad}") };
+            let claude = ClaudeEntry { id: bad.into(), label: format!("cl {bad}"), is_default: false, api_provider: None, auth_method: None };
+            let codex = CodexEntry { id: bad.into(), label: format!("cx {bad}"), is_default: false };
             assert!(matches!(import_claude(Some(&app_data), &db, &claude).await, Ok(Upsert::Unchanged)));
             assert!(matches!(import_codex(Some(&app_data), &db, &codex).await, Ok(Upsert::Unchanged)));
         }
@@ -4304,10 +4716,10 @@ mod tests {
         assert!(!app_data.join("etc").exists());
 
         let id = Uuid::new_v4().to_string();
-        let ok = CodexEntry { id: id.clone(), label: "Work".into() };
+        let ok = CodexEntry { id: id.clone(), label: "Work".into(), is_default: false };
         assert!(matches!(import_codex(Some(&app_data), &db, &ok).await, Ok(Upsert::Created)));
         assert!(app_data.join("codex-accounts").join(&id).join("config.toml").exists());
-        let claude = ClaudeEntry { id: String::new(), label: "Fresh".into() };
+        let claude = ClaudeEntry { id: String::new(), label: "Fresh".into(), is_default: false, api_provider: None, auth_method: None };
         assert!(matches!(import_claude(Some(&app_data), &db, &claude).await, Ok(Upsert::Created)));
         let _ = std::fs::remove_dir_all(&app_data);
     }

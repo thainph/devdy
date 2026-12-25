@@ -121,6 +121,9 @@ pub enum ConflictReason {
     DeletedHere,
     /// No sync recorded yet and the two copies differ.
     FirstSync,
+    /// Taking the source's copy would break something only this machine has (the Google
+    /// OAuth client, which this machine's own Google accounts are signed in with).
+    BreaksLocal,
 }
 
 /// What to do with one item.

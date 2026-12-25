@@ -621,6 +621,9 @@ pub(crate) enum Cleanup {
     AzureDir(String),
     /// Remove the Cloudflare account's dir (wrangler session, refresh token) if its row is gone.
     CloudflareDir(String),
+    /// Rewrite the per-project AWS sandbox of every project linked to this AWS account
+    /// (its region may have changed), from what the database says once committed.
+    AwsSandbox(String),
     /// A deleted skill's / rule's files (library folder → legacy backups, project artifacts):
     /// moved only once its row is really gone, so a rolled-back item keeps working files.
     SkillFiles(String, skills::SkillFiles),
@@ -694,6 +697,20 @@ pub(crate) async fn run_cleanup(env: &ApplyEnv<'_>, db: &Db, ctx: &mut WriteCtx)
                     if let Some(dir) = crate::azure_sandbox::account_dir(root, &id) {
                         crate::azure_sandbox::remove_account_dir(&dir);
                     }
+                }
+            }
+            Cleanup::AwsSandbox(id) => {
+                let Some(root) = env.app_data.as_deref() else { continue };
+                let projects: Vec<String> = sqlx::query_scalar(
+                    "SELECT id FROM projects WHERE aws_account_id = ?1 \
+                     UNION SELECT project_id FROM project_aws_accounts WHERE account_id = ?1",
+                )
+                .bind(&id)
+                .fetch_all(db)
+                .await
+                .unwrap_or_default();
+                for project in projects {
+                    crate::aws_sandbox::write_project_aws_config(db, root, &project).await;
                 }
             }
             Cleanup::CloudflareDir(id) => {
@@ -928,16 +945,36 @@ async fn write_item(
         }
         "awsAccounts" => {
             let e: AwsEntry = de(entry)?;
+            // The profile this machine's account pointed at before: Devdy manages it here, so
+            // taking the other machine's copy may rewrite it (key rotation, a changed role).
+            let before: Option<String> =
+                sqlx::query_scalar::<_, Option<String>>("SELECT profile_name FROM aws_accounts WHERE label = ?")
+                    .bind(&e.label)
+                    .fetch_optional(db)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .flatten();
             let r = backup::import_aws(db, &e).await;
             if r.is_ok() && !restore {
+                let wanted = e.profile_name.as_deref().map(str::trim);
+                let alias = crate::commands::aws_sso::default_alias_for(&e.label);
+                let replace = match (before.as_deref().map(str::trim), wanted) {
+                    (Some(b), Some(w)) => b == w || (w == "default" && b == alias),
+                    _ => false,
+                };
                 // The profile in ~/.aws is written now, before the caller reads the item back,
                 // so the fingerprint the history keeps includes it.
-                let keys: BTreeMap<String, crate::commands::aws_sso::AwsStaticKeys> = de_secret(secret)
-                    .filter(|_| env.secrets)
-                    .map(|k| (e.id.clone(), k))
-                    .into_iter()
-                    .collect();
-                ctx.warnings.extend(aws_profile_warnings(backup::ensure_aws_profiles(&[&e], &keys)));
+                let (keys, source_keys) = aws_secret_parts(secret, env.secrets);
+                let input = backup::AwsProfileInput { entry: &e, keys, source_keys, replace };
+                let outcomes = backup::ensure_aws_profiles(&[input]);
+                backup::apply_aws_profile_renames(db, &outcomes).await?;
+                ctx.warnings.extend(aws_profile_warnings(outcomes));
+            }
+            if r.is_ok() {
+                if let Some(id) = local_id(db, kind, key).await? {
+                    // A region change must reach the per-project sandboxes of linked projects.
+                    ctx.cleanup.push(Cleanup::AwsSandbox(id));
+                }
             }
             done(r)
         }
@@ -1810,17 +1847,46 @@ fn warn(code: &str, section: &str, name: &str, error: Option<&str>) -> SyncWarni
     }
 }
 
+/// An AWS item's secret: the profile's own access keys (`accessKeyId` / `secretAccessKey`,
+/// as older versions sent them) and, under `sources`, those of its `source_profile` chain.
+fn aws_secret_parts(
+    secret: Option<&Value>,
+    secrets_on: bool,
+) -> (Option<crate::commands::aws_sso::AwsStaticKeys>, BTreeMap<String, crate::commands::aws_sso::AwsStaticKeys>) {
+    let secret = secret.filter(|_| secrets_on);
+    let keys = de_secret(secret);
+    let sources = de_secret(secret.and_then(|s| s.get("sources"))).unwrap_or_default();
+    (keys, sources)
+}
+
 fn aws_profile_warnings(outcomes: Vec<backup::AwsProfileOutcome>) -> Vec<SyncWarning> {
     let mut out = Vec::new();
     for o in outcomes {
+        let account = o.account.as_str();
+        if o.not_carried {
+            out.push(SyncWarning::new("aws_profile_not_carried", &[("profile", &o.profile), ("account", account)]));
+            continue;
+        }
+        if let (Some(from), true) = (&o.renamed_from, o.result.is_ok()) {
+            out.push(SyncWarning::new(
+                "aws_profile_renamed",
+                &[("profile", &o.profile), ("from", from), ("account", account)],
+            ));
+        }
         out.push(match o.result {
-            Ok(ProfileMerge::Added) if !o.needs_login => {
-                SyncWarning::new("aws_keys_added", &[("profile", &o.profile), ("account", &o.account)])
+            Ok(ProfileMerge::Replaced) => {
+                SyncWarning::new("aws_profile_updated", &[("profile", &o.profile), ("account", account)])
             }
-            Ok(ProfileMerge::Added) => SyncWarning::new(
+            Ok(ProfileMerge::Added) if o.needs_login => SyncWarning::new(
                 "aws_profile_added",
-                &[("profile", &o.profile), ("account", &o.account), ("url", &o.start_url)],
+                &[("profile", &o.login_profile), ("account", account), ("url", &o.start_url)],
             ),
+            Ok(ProfileMerge::Added) if o.has_keys => {
+                SyncWarning::new("aws_keys_added", &[("profile", &o.profile), ("account", account)])
+            }
+            Ok(ProfileMerge::Added) => {
+                SyncWarning::new("aws_profile_ready", &[("profile", &o.profile), ("account", account)])
+            }
             Ok(ProfileMerge::Conflict(section)) => {
                 SyncWarning::new("aws_profile_conflict", &[("profile", &o.profile), ("section", &section)])
             }

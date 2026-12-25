@@ -100,7 +100,7 @@ function sideClass(side: SyncSide) {
 
     <!-- What else a deletion would change -->
     <div v-if="impact.length" class="rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-meta">
-      <p class="font-medium">{{ t('deviceSync.conflicts.impact') }}</p>
+      <p class="font-medium">{{ c.kind === 'googleClient' ? t('deviceSync.conflicts.impactReplace', { name }) : t('deviceSync.conflicts.impact') }}</p>
       <p v-for="g in impact" :key="g.kind">{{ impactKind(g.kind) }}: {{ g.names.join(', ') }}</p>
     </div>
 
