@@ -18,7 +18,8 @@ import {
   AlertCircle, AlertTriangle, CheckCircle2, Copy, Download, Loader2, Lock, MoreHorizontal, Plug, Plus, Trash2, X, XCircle,
 } from 'lucide-vue-next'
 import {
-  AppSelect, Badge, Banner, Button, DropdownItem, DropdownMenu, DropdownSeparator, Input, ToggleSwitch, Textarea,
+  AppSelect, Badge, Banner, Button, DropdownItem, DropdownMenu, DropdownSeparator, Input, SegmentedControl, ToggleSwitch, Textarea,
+  type SegmentedOption,
 } from '@/components/ui'
 import DetailHeader from '@/components/listDetail/DetailHeader.vue'
 import DetailSection from '@/components/listDetail/DetailSection.vue'
@@ -55,6 +56,9 @@ const props = withDefaults(
     /** Save an edited server; resolves with the saved server. */
     update: (payload: McpServerPayload & { id: string }) => Promise<McpServerFull>
     test: (payload: McpTestPayload) => Promise<McpTestResult>
+    /** Set a saved stdio server's lazy-start override (null = automatic);
+     * absent = the control isn't shown (Remote Control web). */
+    setLazy?: ((id: string, lazy: boolean | null) => Promise<McpServerFull>) | null
     /** How sessions launch this server w.r.t. Devdy Browser (`browser_mcp_status`); null = not known / not shown. */
     browser?: BrowserMcpServerStatus | null
     // ── Remote Control web only ──
@@ -74,6 +78,7 @@ const props = withDefaults(
   }>(),
   {
     seed: null,
+    setLazy: null,
     browser: null,
     targetLockedReason: null,
     draftTransports: () => ['stdio', 'http', 'sse'],
@@ -123,6 +128,45 @@ const browserBadgeLabel = computed(() => {
   return t('devdyBrowser.mcp.skipped', { reason })
 })
 const isSse = computed(() => form.value.transport === 'sse')
+
+// Lazy start (saved stdio servers): 'auto' follows the command (runtimes like
+// npx / uvx are started on first use, native binaries every run).
+type LazyMode = 'auto' | 'on' | 'off'
+const lazyMode = ref<LazyMode>('auto')
+watch(
+  () => props.server?.lazy,
+  (v) => (lazyMode.value = v == null ? 'auto' : v ? 'on' : 'off'),
+  { immediate: true },
+)
+const lazySaving = ref(false)
+const showLazy = computed(
+  () => !!props.setLazy && !!props.server && props.server.transport === 'stdio' && form.value.transport === 'stdio',
+)
+const lazyOptions = computed<SegmentedOption<LazyMode>[]>(() => [
+  {
+    value: 'auto',
+    label: t('mcp.detail.lazy.auto', {
+      mode: t(props.server?.lazy_auto ? 'mcp.detail.lazy.onShort' : 'mcp.detail.lazy.offShort'),
+    }),
+  },
+  { value: 'on', label: t('mcp.detail.lazy.on') },
+  { value: 'off', label: t('mcp.detail.lazy.off') },
+])
+async function onLazyChange(mode: LazyMode) {
+  const server = props.server
+  if (!server || !props.setLazy || mode === lazyMode.value) return
+  const prev = lazyMode.value
+  lazyMode.value = mode
+  lazySaving.value = true
+  try {
+    await props.setLazy(server.id, mode === 'auto' ? null : mode === 'on')
+  } catch (e) {
+    lazyMode.value = prev
+    toast.error(t('mcp.detail.lazy.failed', { error: errorMessage(e) }))
+  } finally {
+    lazySaving.value = false
+  }
+}
 /** The switch shows the saved state for a server, the draft's own otherwise. */
 const enabled = computed(() => props.server?.enabled ?? form.value.enabled)
 
@@ -432,6 +476,17 @@ defineExpose({ dirty })
                 :disabled="targetLocked"
               />
             </div>
+          </DetailSection>
+
+          <DetailSection v-if="showLazy" :title="t('mcp.detail.lazy.title')" :hint="t('mcp.detail.lazy.hint')">
+            <SegmentedControl
+              :model-value="lazyMode"
+              :options="lazyOptions"
+              :stretch="false"
+              :class="lazySaving ? 'pointer-events-none opacity-60' : undefined"
+              data-testid="mcp-lazy"
+              @update:model-value="onLazyChange"
+            />
           </DetailSection>
 
           <DetailSection :title="t('mcp.editor.environment')" :hint="t('mcp.detail.secretsHint')">

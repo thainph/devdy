@@ -124,7 +124,17 @@
     "enabledHintDraft": "Server có được bật sẵn sau khi lưu hay không.",
     "test": "Kiểm tra",
     "testHint": "Kiểm tra server với cấu hình hiện tại — không cần lưu trước.",
-    "saveHint": "Lưu (⌘/Ctrl+S)"
+    "saveHint": "Lưu (⌘/Ctrl+S)",
+    "lazy": {
+      "title": "Khởi động",
+      "hint": "Khi cần: phiên thấy công cụ ngay, nhưng tiến trình chỉ khởi động ở lần gọi đầu tiên (danh sách công cụ được lưu đệm từ lần chạy trước). Có hiệu lực từ lần chạy tiếp theo.",
+      "auto": "Tự động ({mode})",
+      "onShort": "khi cần",
+      "offShort": "mọi lần chạy",
+      "on": "Khi cần",
+      "off": "Mọi lần chạy",
+      "failed": "Không đổi được cách khởi động: {error}"
+    }
   },
   "connector": {
     "meta": "Connector claude.ai, chỉ dùng cho Claude",

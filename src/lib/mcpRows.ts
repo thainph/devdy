@@ -25,6 +25,10 @@ export interface McpServerFull extends McpServerLike {
   env_keys: string[]
   header_keys: string[]
   created_at: string
+  /** Lazy-start override (stdio): null/absent = automatic. */
+  lazy?: boolean | null
+  /** What "automatic" resolves to for this server's command. */
+  lazy_auto?: boolean
 }
 
 /** The create / update payload the detail pane saves (see {@link formPayload}). */

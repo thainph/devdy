@@ -38,6 +38,10 @@ function update(payload: McpServerPayload & { id: string }): Promise<McpServerFu
   return store.updateServer(payload)
 }
 
+function setLazy(id: string, lazy: boolean | null): Promise<McpServerFull> {
+  return store.setLazy(id, lazy)
+}
+
 function test(payload: McpTestPayload) {
   return store.testConnection({ ...payload, transport: payload.transport as McpTransport })
 }
@@ -79,6 +83,7 @@ defineExpose({
     :create="create"
     :update="update"
     :test="test"
+    :set-lazy="setLazy"
     :browser="browserStatus"
     @saved="(id) => emit('saved', id)"
     @toggle-enabled="emit('toggleEnabled')"

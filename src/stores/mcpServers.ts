@@ -17,6 +17,10 @@ export interface McpServer {
   header_keys: string[]
   enabled: boolean
   created_at: string
+  /** Lazy-start override (stdio): null = automatic (see `lazy_auto`). */
+  lazy: boolean | null
+  /** What "automatic" resolves to for this server's command. */
+  lazy_auto: boolean
 }
 
 /** Server + per-project enabled flag — mirrors the Rust `ProjectMcpServer`. */
@@ -103,6 +107,13 @@ export const useMcpServersStore = defineStore('mcpServers', () => {
     return server
   }
 
+  /** Lazy-start override: null = automatic, true = on demand, false = every run. */
+  async function setLazy(id: string, lazy: boolean | null): Promise<McpServer> {
+    const server = await invoke<McpServer>('set_mcp_server_lazy', { id, lazy })
+    await fetchServers()
+    return server
+  }
+
   async function deleteServer(id: string): Promise<void> {
     await invoke('delete_mcp_server', { id })
     await fetchServers()
@@ -152,6 +163,7 @@ export const useMcpServersStore = defineStore('mcpServers', () => {
     getServer,
     createServer,
     updateServer,
+    setLazy,
     deleteServer,
     listForProject,
     setForProject,
