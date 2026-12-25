@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // The other machine's projects in the review step of a device sync: the ones that need a pick
 // (several local candidates, a same-named project whose repos differ, two source projects on one
-// local project, no match) with a select of this machine's projects or "Skip", then the matched
-// ones folded. A pick re-analyses the sync and is remembered for that machine once applied.
+// local project, no match) or that this sync creates here, with a select of this machine's
+// projects, "Create on this machine" or "Skip", then the matched ones folded. A pick re-analyses the sync and is remembered for that machine once applied.
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronDown, ChevronRight, FolderGit2 } from 'lucide-vue-next'
@@ -26,10 +26,10 @@ const groups = computed(() => projectGroups(props.plan))
 const locals = computed<LocalProjectRef[]>(() => props.plan.localProjects ?? [])
 const showMatched = ref(false)
 
-const tone = (m: ProjectMatch) => (m.status === 'unmatched' || m.status === 'skipped' ? 'neutral' : m.status === 'mapped' || m.status === 'repo' || m.status === 'name' ? 'success' : 'warning')
+const tone = (m: ProjectMatch) => (m.status === 'unmatched' || m.status === 'skipped' ? 'neutral' : m.status === 'mapped' || m.status === 'repo' || m.status === 'name' || m.status === 'create' ? 'success' : 'warning')
 
 function options(m: ProjectMatch) {
-  return projectChoiceOptions(m, locals.value, t('deviceSync.projects.skip'))
+  return projectChoiceOptions(m, locals.value, t('deviceSync.projects.skip'), t('deviceSync.projects.create'))
 }
 </script>
 

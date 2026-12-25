@@ -444,15 +444,32 @@ pub(crate) fn extract_items(
             let mut disabled = builtin_disabled.get(source_name).cloned().unwrap_or_default();
             disabled.sort();
             entry["builtin_mcp_disabled"] = json!(disabled);
-            // Path, repos, id and order stay per machine (never applied); the match keys are
-            // the matcher's, not synced fields.
-            let proj = strip(
+            // The name the local project takes (a rename there is synced).
+            if let Some(name) = &e.sync_name {
+                entry["name"] = json!(name);
+            }
+            // Path, id and order stay per machine; the match keys are the matcher's, not synced
+            // fields. Repos compare by identity (repo key, else name), never by path; none at all
+            // stays out so the hash of a repo-less project is what older builds recorded.
+            let mut proj = strip(
                 &entry,
-                &["id", "path", "created_at", "position", "repos", "github_reviewer_account", "repo_keys", "local_id"],
+                &[
+                    "id", "path", "created_at", "position", "repos", "github_reviewer_account", "repo_keys",
+                    "local_id", "complete", "create",
+                ],
             );
-            // A source project matched to no local one never pairs with a same-named local
-            // project (`?` can't start the key of a local one: it is its name).
-            let key = if e.unmatched { format!("?{}", e.name) } else { e.name.clone() };
+            let mut repos: Vec<Value> = e
+                .repos
+                .iter()
+                .map(|r| json!({ "key": crate::commands::settings_backup::repo_identity(r), "name": r.name }))
+                .collect();
+            repos.sort_by_key(|r| crate::device_sync::versioning::canonical_json(r));
+            if !repos.is_empty() {
+                proj["repos"] = json!(repos);
+            }
+            // A source project matched to no local one (and not created here) never pairs with a
+            // same-named local project (`?` can't start the key of a local one: it is its name).
+            let key = if e.unmatched && !e.create { format!("?{}", e.name) } else { e.name.clone() };
             out.push(Item::new("projects", key, e.name.clone(), None, entry, proj, None, hmac));
         }
     }
@@ -642,15 +659,25 @@ mod tests {
         // Local ids don't matter where matching is by name.
         let rule = |id: &str| json!({ "rules": [{ "id": id, "name": "git", "description": "d", "target": "both", "content": "c" }] });
         assert_eq!(items(&bundle(rule("r1")), &s)[0].hash, items(&bundle(rule("r9")), &s)[0].hash);
-        // Project: path / repos / id never compared.
+        // Project: paths (its own and its repos') / id never compared; repos by identity.
         let project = |path: &str, repo: &str| json!({ "projects": [{
             "id": path, "name": "shop", "path": path, "default_engine": "claude", "created_at": path,
-            "repos": [{ "name": repo, "path": repo, "created_at": "c" }],
+            "repos": [{ "name": repo, "path": format!("{path}/{repo}"), "github_owner": "acme", "github_repo": "api", "created_at": "c" }],
         }]});
         assert_eq!(
             items(&bundle(project("/a", "x")), &s)[0].hash,
-            items(&bundle(project("/b", "y")), &s)[0].hash
+            items(&bundle(project("/b", "x")), &s)[0].hash
         );
+        assert_ne!(
+            items(&bundle(project("/a", "x")), &s)[0].hash,
+            items(&bundle(project("/a", "y")), &s)[0].hash
+        );
+        // A project without repos / new fields hashes as older builds recorded it.
+        let bare = json!({ "projects": [{ "id": "1", "name": "shop", "path": "/a", "default_engine": "claude", "created_at": "c", "complete": true }] });
+        let proj = &items(&bundle(bare), &s)[0].proj;
+        for k in ["repos", "complete", "codex_account", "worktree_base_branch", "claude_connectors"] {
+            assert!(proj.get(k).is_none(), "{k}");
+        }
     }
 
     #[test]

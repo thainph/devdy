@@ -550,7 +550,7 @@ async fn notes_and_slack_threads_resolve_projects_by_name_only() {
 }
 
 #[tokio::test]
-async fn projects_apply_only_to_an_existing_name() {
+async fn projects_apply_to_the_matched_one_and_a_missing_one_is_created() {
     let db = test_db().await;
     let dir = temp_dir();
     let missing = dir.join("not-created");
@@ -579,9 +579,9 @@ async fn projects_apply_only_to_an_existing_name() {
     let report = sync(&db, &dir, p, &cats, Side::A).await;
 
     let c = counts(&report, "projects");
-    // 'shop' links a VPS that isn't here: partial; 'ghost' isn't here at all: skipped.
-    assert_eq!((c.created, c.partial, c.skipped, c.deleted), (0, 1, 1, 0));
-    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects").await, 1);
+    // 'shop' links a VPS that isn't here: partial; 'ghost' isn't here at all: created.
+    assert_eq!((c.created, c.partial, c.skipped, c.deleted), (1, 1, 0, 0), "{report:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects").await, 2);
     let (path, engine, board): (String, String, Option<String>) = sqlx::query_as(
         "SELECT p.path, p.default_engine, b.url FROM projects p \
          LEFT JOIN github_boards b ON b.id = p.github_board_id WHERE p.id = 'p-shop'",
@@ -589,10 +589,10 @@ async fn projects_apply_only_to_an_existing_name() {
     .fetch_one(&db)
     .await
     .unwrap();
-    // Path untouched, no repo added, no folder created.
+    // Path untouched, the source's repo added (no key: by name), no folder created.
     assert_eq!(path, "/nowhere/b/shop");
     assert_eq!((engine.as_str(), board.as_deref()), ("codex", Some("https://board")));
-    assert_eq!(count(&db, "SELECT COUNT(*) FROM repos").await, 0);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM repos WHERE project_id = 'p-shop' AND name = 'api'").await, 1);
     assert!(!missing.exists());
     assert_eq!(count(&db, "SELECT COUNT(*) FROM project_mcp_servers WHERE project_id = 'p-shop' AND server_id = 'm1'").await, 1);
     let off: Vec<String> = sqlx::query_scalar(
@@ -607,8 +607,11 @@ async fn projects_apply_only_to_an_existing_name() {
         &[("project", "shop"), ("kind", "vpsServer"), ("name", "prod")],
     );
     assert!(report.warnings.contains(&vps_missing), "{:?}", report.warnings);
-    // The ghost project gets no base: still "new" next time, still not created.
-    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'projects' AND key = 'ghost'").await, 0);
+    // The ghost project is created at its path (folder left alone) and reported as missing there.
+    let ghost = missing.join("ghost").to_string_lossy().into_owned();
+    assert_eq!(text(&db, "SELECT path FROM projects WHERE name = 'ghost'").await.as_deref(), Some(ghost.as_str()));
+    assert!(report.warnings.contains(&SyncWarning::new("project_folder_missing", &[("project", "ghost"), ("path", &ghost)])));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'projects' AND key = 'ghost'").await, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2107,7 +2110,8 @@ async fn project_settings_follow_the_matched_project_not_the_name() {
     let c = counts(&report, "projects");
     assert_eq!((c.resolved_a, c.skipped), (1, 1), "{report:?}");
     assert_eq!(text(&db, "SELECT default_engine FROM projects WHERE id = 'p-api'").await.as_deref(), Some("codex"));
-    assert_eq!(text(&db, "SELECT name FROM projects WHERE id = 'p-api'").await.as_deref(), Some("backend"));
+    // Matched by repo: renamed like there.
+    assert_eq!(text(&db, "SELECT name FROM projects WHERE id = 'p-api'").await.as_deref(), Some("API"));
     assert_eq!(text(&db, "SELECT default_engine FROM projects WHERE id = 'p-web'").await.as_deref(), Some("claude"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2598,4 +2602,258 @@ fn google_default_is_part_of_the_fingerprint() {
         extract_items(&b, &backup::SecretPayload::default(), &BTreeMap::new(), &cats, &K)
     };
     assert_ne!(items(true)[0].hash, items(false)[0].hash);
+}
+
+// ---- Projects: created, exact, renamed, deleted ----
+
+fn shop_project(home: &str) -> Value {
+    json!({
+        "id": "src-shop", "name": "shop", "path": format!("{home}/code/shop"), "default_engine": "codex",
+        "created_at": "c", "complete": true,
+        "worktree_base_branch": "develop", "worktree_setup_cmd": "pnpm i",
+        "repos": [{ "name": "api", "path": format!("{home}/code/shop/api"), "github_owner": "acme", "github_repo": "shop-api", "provider": "github", "created_at": "c" }],
+        "mcp_servers": ["slack"],
+        "servers": [{ "server": "prod", "role": "production" }],
+    })
+}
+
+#[tokio::test]
+async fn a_project_missing_here_is_created_under_this_home_and_its_items_attach_to_it() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO mcp_servers (id, name, transport, created_at) VALUES ('m1', 'slack', 'stdio', 'c')",
+        "INSERT INTO servers (id, label, host, port, username, auth_method, created_at) VALUES ('v1', 'prod', 'h', 22, 'u', 'agent', 'c')",
+    ]).await;
+    let cats = cats_of(&["projects", "notes", "todos"]);
+    let mk = || {
+        let r = json!({ "name": "shop", "path": "/Users/elsewhere/code/shop", "id": "src-shop", "repo_keys": ["github:acme/shop-api"] });
+        let mut t = todo("t1", "ship it", None);
+        t["project"] = r.clone();
+        let mut p = payload(cats.clone(), json!({
+            "projects": [shop_project("/Users/elsewhere")],
+            "notes": [note_in("n1", r)],
+            "todos": [t],
+        }));
+        p.bundle.home_dir = Some("/Users/elsewhere".into());
+        p
+    };
+    let plan = analyze(&db, &dir, mk(), &cats).await;
+    let s = plan.summary();
+    let v = serde_json::to_value(&s.projects[0]).unwrap();
+    assert_eq!((v["status"].as_str(), v["canCreate"].as_bool()), (Some("create"), Some(true)));
+    assert!(s.conflicts.is_empty(), "{:?}", s.conflicts);
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(counts(&report, "projects").created, 1, "{report:?}");
+    assert_eq!((counts(&report, "notes").created, counts(&report, "todos").created), (1, 1), "{report:?}");
+
+    let home = std::env::var("HOME").unwrap();
+    let (id, path, engine, branch, cmd): (String, String, String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT id, path, default_engine, worktree_base_branch, worktree_setup_cmd FROM projects WHERE name = 'shop'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    // Same id as there when free; path moved under this home; folder not created.
+    assert_eq!(id, "src-shop");
+    assert_eq!(path, format!("{home}/code/shop"));
+    assert!(!std::path::Path::new(&path).exists() || std::path::Path::new(&path).is_dir());
+    assert_eq!((engine.as_str(), branch.as_deref(), cmd.as_deref()), ("codex", Some("develop"), Some("pnpm i")));
+    assert_eq!(text(&db, "SELECT path FROM repos WHERE project_id = 'src-shop'").await, Some(format!("{home}/code/shop/api")));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM project_mcp_servers WHERE project_id = 'src-shop'").await, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM project_servers WHERE project_id = 'src-shop' AND role = 'production'").await, 1);
+    assert_eq!(text(&db, "SELECT project_id FROM notes WHERE id = 'n1'").await.as_deref(), Some("src-shop"));
+    assert_eq!(text(&db, "SELECT project_id FROM todos WHERE id = 't1'").await.as_deref(), Some("src-shop"));
+    if !std::path::Path::new(&path).is_dir() {
+        assert!(report.warnings.contains(&SyncWarning::new("project_folder_missing", &[("project", "shop"), ("path", &path)])));
+    }
+    assert_eq!(
+        text(&db, "SELECT local_project_id FROM device_sync_project_map WHERE source_project_key = 'src-shop'").await.as_deref(),
+        Some("src-shop")
+    );
+
+    // Next sync, same data: remembered, nothing to do.
+    let plan = analyze(&db, &dir, mk(), &cats).await;
+    let v = serde_json::to_value(&plan.summary().projects[0]).unwrap();
+    assert_eq!(v["status"], "mapped");
+    for (id, d) in decisions(&plan) {
+        assert_eq!(d, Decision::Keep, "{id}");
+    }
+
+    // Undo removes the created project (and what the sync put in it).
+    let history = list_history(&db).await.unwrap();
+    let undo = undo_sync(&env(&dir), &db, &history[0].id, &K, &no_store()).await.unwrap();
+    assert!(undo.warnings.is_empty(), "{:?}", undo.warnings);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_skipped_or_ambiguous_project_is_not_created_but_can_be_chosen_for_creation() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &["INSERT INTO projects (id, name, path, created_at, github_owner, github_repo) VALUES ('p1', 'shop', '/b/shop', 'c', 'acme', 'old')"]).await;
+    let cats = cats_of(&["projects"]);
+    let mk = || payload(cats.clone(), json!({ "projects": [
+        { "id": "s1", "name": "shop", "path": "/a/shop", "default_engine": "claude", "created_at": "c", "github_owner": "acme", "github_repo": "new" },
+        { "id": "s2", "name": "blog", "path": "/a/blog", "default_engine": "claude", "created_at": "c" },
+    ]}));
+    // s1: same name, other repo (asked, not created); s2 skipped by the user.
+    let overrides = BTreeMap::from([("s2".to_string(), None)]);
+    let plan = prepare_plan(&env(&dir), &db, mk(), &cats, SRC, "mac-a", &K, &overrides).await.unwrap();
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects").await, 1);
+    // Chosen "create": a second "shop" arrives under a free name.
+    let overrides = BTreeMap::from([("s1".to_string(), Some(project_match::CREATE_CHOICE.to_string()))]);
+    let plan = prepare_plan(&env(&dir), &db, mk(), &cats, SRC, "mac-a", &K, &overrides).await.unwrap();
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(counts(&report, "projects").created, 1, "{report:?}");
+    assert_eq!(text(&db, "SELECT name FROM projects WHERE path = '/a/shop'").await.as_deref(), Some("shop (2)"));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects WHERE name = 'blog'").await, 0);
+    // Remembered: the next sync applies to it without asking or renaming it onto the other one.
+    let plan = analyze(&db, &dir, mk(), &cats).await;
+    assert_eq!(decision_of(&plan, "projects/shop (2)"), Decision::Keep);
+    assert!(plan.summary().projects.iter().all(|v| !v.outcome.needs_choice()), "{:?}", plan.summary().projects);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_matched_project_takes_exactly_the_sources_settings_links_repos_and_name() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        // Renamed here, same repo.
+        "INSERT INTO projects (id, name, path, created_at, default_engine) VALUES ('p1', 'backend', '/b/shop', 'c', 'claude')",
+        "INSERT INTO repos (id, project_id, name, path, github_owner, github_repo, provider, created_at) \
+         VALUES ('r1', 'p1', 'api', '/b/shop/api', 'acme', 'shop-api', 'github', 'c')",
+        "INSERT INTO repos (id, project_id, name, path, provider, created_at) VALUES ('r2', 'p1', 'old', '/b/shop/old', 'github', 'c')",
+        "INSERT INTO mcp_servers (id, name, transport, created_at) VALUES ('m1', 'slack', 'stdio', 'c')",
+        "INSERT INTO mcp_servers (id, name, transport, created_at) VALUES ('m2', 'jira', 'stdio', 'c')",
+        "INSERT INTO project_mcp_servers (project_id, server_id, enabled_at) VALUES ('p1', 'm2', 'c')",
+        "INSERT INTO servers (id, label, host, port, username, auth_method, created_at) VALUES ('v1', 'prod', 'h', 22, 'u', 'agent', 'c')",
+        "INSERT INTO project_servers (project_id, server_id, role, created_at) VALUES ('p1', 'v1', 'staging', 'c')",
+        "INSERT INTO github_accounts (id, label, created_at) VALUES ('gh1', 'work', 'c')",
+        "INSERT INTO project_github_accounts (project_id, account_id, created_at) VALUES ('p1', 'gh1', 'c')",
+        "UPDATE projects SET github_account_id = 'gh1' WHERE id = 'p1'",
+        "INSERT INTO codex_accounts (id, label, codex_home, created_at) VALUES ('cx1', 'team', '/x', 'c')",
+        "INSERT INTO claude_connectors (id, name, url, access, updated_at) VALUES ('mcpsrv_1', 'Drive', 'u', 'off', 'c')",
+        "INSERT INTO claude_connectors (id, name, url, access, updated_at) VALUES ('mcpsrv_2', 'Gmail', 'u', 'off', 'c')",
+        "INSERT INTO project_claude_connectors (project_id, connector_id, access) VALUES ('p1', 'mcpsrv_2', 'full')",
+    ]).await;
+    let cats = cats_of(&["projects"]);
+    let mut shop = shop_project("/a");
+    shop["name"] = json!("Shop");
+    shop["repos"] = json!([
+        { "name": "backend-api", "path": "/a/code/shop/api", "github_owner": "Acme", "github_repo": "shop-api", "provider": "github", "created_at": "c" },
+        { "name": "web", "path": "/a/code/shop/web", "github_owner": "acme", "github_repo": "web", "provider": "github", "created_at": "c" },
+    ]);
+    shop["codex_account"] = json!("team");
+    shop["claude_connectors"] = json!([{ "id": "mcpsrv_1", "name": "Drive", "access": "read" }]);
+    let report = sync(&db, &dir, payload(cats.clone(), json!({ "projects": [shop] })), &cats, Side::A).await;
+    assert_eq!(counts(&report, "projects").resolved_a, 1, "{report:?}");
+    let row: (String, Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT name, github_account_id, codex_account_id, worktree_base_branch FROM projects WHERE id = 'p1'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    // Renamed like there; the GitHub default cleared there is cleared here (no account enabled).
+    assert_eq!(row, ("Shop".into(), None, Some("cx1".into()), Some("develop".into())));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM project_github_accounts WHERE project_id = 'p1'").await, 0);
+    let repos: Vec<(String, String)> = sqlx::query_as("SELECT name, path FROM repos WHERE project_id = 'p1' ORDER BY name")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    // Matched by repo key (keeps this machine's path), the new one added, the extra one removed.
+    assert_eq!(repos, vec![("backend-api".into(), "/b/shop/api".into()), ("web".into(), "/a/code/shop/web".into())]);
+    let mcp: Vec<String> = sqlx::query_scalar("SELECT server_id FROM project_mcp_servers WHERE project_id = 'p1'").fetch_all(&db).await.unwrap();
+    assert_eq!(mcp, vec!["m1".to_string()]);
+    let roles: Vec<String> = sqlx::query_scalar("SELECT role FROM project_servers WHERE project_id = 'p1'").fetch_all(&db).await.unwrap();
+    assert_eq!(roles, vec!["production".to_string()]);
+    let conn: Vec<(String, String)> = sqlx::query_as("SELECT connector_id, access FROM project_claude_connectors WHERE project_id = 'p1'")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(conn, vec![("mcpsrv_1".into(), "read".into())]);
+    // Exact read-back: the base is recorded, the next sync has nothing to do.
+    let mut again = shop_project("/a");
+    again["name"] = json!("Shop");
+    // Other paths there: repos compare by identity only.
+    again["repos"] = json!([
+        { "name": "backend-api", "path": "/x", "github_owner": "acme", "github_repo": "shop-api", "provider": "github", "created_at": "c" },
+        { "name": "web", "path": "/y", "github_owner": "acme", "github_repo": "web", "provider": "github", "created_at": "c" },
+    ]);
+    again["codex_account"] = json!("team");
+    again["claude_connectors"] = json!([{ "id": "mcpsrv_1", "name": "Drive", "access": "read" }]);
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "projects": [again] })), &cats).await;
+    assert_eq!(decisions(&plan), vec![("projects/Shop".to_string(), Decision::Keep)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_project_deleted_there_is_asked_keep_suggested_and_deleted_only_when_chosen() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/b/shop', 'c')",
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p2', 'blog', '/b/blog', 'c')",
+        "INSERT INTO runs (id, project_id, type, created_at) VALUES ('run1', 'p2', 'free', 'c')",
+    ]).await;
+    let cats = cats_of(&["projects"]);
+    let entry = |id: &str, name: &str| json!({ "id": id, "name": name, "path": format!("/a/{name}"), "default_engine": "claude", "created_at": "c" });
+    sync(&db, &dir, payload(cats.clone(), json!({ "projects": [entry("s1", "shop"), entry("s2", "blog")] })), &cats, Side::A).await;
+    // Deleted there.
+    let only_shop = || payload(cats.clone(), json!({ "projects": [entry("s1", "shop")] }));
+    let plan = analyze(&db, &dir, only_shop(), &cats).await;
+    assert_eq!(decision_of(&plan, "projects/blog"), Decision::Conflict(DeletedThere));
+    let c = plan.summary().conflicts.into_iter().find(|c| c.id == "projects/blog").unwrap();
+    assert_eq!(c.suggested, Side::B);
+    assert_eq!(c.impact, vec![Impact { kind: "sessions".into(), name: "1".into() }]);
+    // Kept: stays, and isn't asked again.
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects WHERE id = 'p2'").await, 1);
+    let plan = analyze(&db, &dir, only_shop(), &cats).await;
+    assert_eq!(decision_of(&plan, "projects/blog"), Decision::Keep);
+    // A project that is merely unmatched (name conflict, not picked) is not taken for deleted.
+    exec(&db, &["DELETE FROM device_sync_project_map"]).await;
+    sync(&db, &dir, payload(cats.clone(), json!({ "projects": [entry("s1", "shop"), entry("s2", "blog")] })), &cats, Side::A).await;
+    let mut odd = entry("s2", "blog");
+    odd["github_owner"] = json!("x");
+    odd["github_repo"] = json!("y");
+    exec(&db, &["UPDATE projects SET github_owner = 'q', github_repo = 'z' WHERE id = 'p2'", "DELETE FROM device_sync_project_map WHERE source_project_key = 's2'"]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "projects": [entry("s1", "shop"), odd] })), &cats).await;
+    assert!(!matches!(decision_of(&plan, "projects/blog"), Decision::Conflict(DeletedThere)));
+    // Chosen to follow the deletion: gone (with its sessions).
+    exec(&db, &["UPDATE projects SET github_owner = NULL, github_repo = NULL WHERE id = 'p2'"]).await;
+    sync(&db, &dir, payload(cats.clone(), json!({ "projects": [entry("s1", "shop"), entry("s2", "blog")] })), &cats, Side::A).await;
+    let plan = analyze(&db, &dir, only_shop(), &cats).await;
+    let choices = HashMap::from([("projects/blog".to_string(), Side::A)]);
+    let report = apply(&db, &dir, plan, choices).await;
+    assert_eq!(counts(&report, "projects").resolved_a, 1, "{report:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects WHERE id = 'p2'").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_item_that_arrived_without_its_project_is_relinked_once_the_project_exists() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    let r = json!({ "name": "ghost", "path": "/a/ghost", "id": "s-ghost" });
+    let mk = || payload(cats.clone(), json!({ "notes": [note_in("n1", r.clone())] }));
+    // Projects not synced: the note arrives without a project (partial, no base).
+    let report = sync(&db, &dir, mk(), &cats, Side::A).await;
+    assert_eq!(counts(&report, "notes").partial, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM notes WHERE id = 'n1' AND project_id IS NULL").await, 1);
+    // The project shows up here (made by hand, or by a later sync): taken, not asked.
+    exec(&db, &["INSERT INTO projects (id, name, path, created_at) VALUES ('p-ghost', 'ghost', '/b/ghost', 'c')"]).await;
+    let plan = analyze(&db, &dir, mk(), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n1"), Decision::Take);
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(counts(&report, "notes").updated, 1, "{report:?}");
+    assert_eq!(text(&db, "SELECT project_id FROM notes WHERE id = 'n1'").await.as_deref(), Some("p-ghost"));
+    // …while a different content is still asked.
+    exec(&db, &["UPDATE notes SET project_id = NULL, content = 'mine' WHERE id = 'n1'", "DELETE FROM device_sync_base"]).await;
+    let plan = analyze(&db, &dir, mk(), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n1"), Decision::Conflict(FirstSync));
+    let _ = std::fs::remove_dir_all(&dir);
 }

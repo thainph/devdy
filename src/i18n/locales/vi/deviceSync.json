@@ -56,7 +56,7 @@
     "secretNotes": "Theo từng note, vẫn khoá bằng vault password.",
     "slackThreads": "Thread, tin nhắn và bản dịch; file đính kèm sẽ tự tải lại.",
     "skillsRules": "Khớp theo tên, kèm nhóm và file.",
-    "projects": "Chỉ project trùng tên với project ở máy này; đồng bộ cài đặt, không chép file.",
+    "projects": "Khớp theo repo rồi theo tên; project chưa có ở máy này sẽ được tạo (không clone thư mục). Cài đặt, repo và liên kết theo máy kia.",
     "settings": "Theme, ngôn ngữ, model, prompt đã lưu, dịch…",
     "mcpServers": "Đầy đủ cài đặt, gồm env và header bí mật.",
     "vpsServers": "Đầy đủ cài đặt, gồm passphrase và key do Devdy quản lý.",
@@ -153,7 +153,7 @@
     "leftAlone": "Để nguyên ({n})"
   },
   "warnings": {
-    "project_folder_missing": "Project '{project}': thư mục {path} không có trên máy này — đã lưu cài đặt, chưa chép skill/rule vào thư mục.",
+    "project_folder_missing": "Project '{project}': thư mục {path} không có trên máy này — đã lưu project và cài đặt; clone hoặc tạo thư mục ở đó thì skill/rule sẽ được cài vào.",
     "link_target_missing": "Project '{project}': {kind} '{name}' không có trên máy này nên chưa được liên kết.",
     "link_failed": "Project '{project}': không bật được '{name}': {error}",
     "project_failed": "Project '{project}': {error}",
@@ -207,7 +207,8 @@
     "skillGroup": "nhóm skill",
     "ruleGroup": "nhóm rule",
     "skill": "skill",
-    "rule": "rule"
+    "rule": "rule",
+    "claudeConnector": "connector claude.ai"
   },
   "stepOf": "Bước {n}/{total}",
   "groups": {
@@ -221,7 +222,7 @@
     "secretNotes": "Vẫn khoá bằng vault password",
     "slackThreads": "Kèm bản dịch; file tải lại",
     "skillsRules": "Theo tên, kèm nhóm và file",
-    "projects": "Project trùng tên; không chép file",
+    "projects": "Khớp hoặc tạo mới; không chép file",
     "settings": "Theme, ngôn ngữ, model, prompt…",
     "mcpServers": "Gồm env và header bí mật",
     "vpsServers": "Gồm passphrase và key",
@@ -343,11 +344,13 @@
       "ambiguous": "Nhiều project trên máy này dùng chung repo của nó",
       "nameConflict": "“{project}” trên máy này cùng tên nhưng khác repo",
       "duplicate": "Một project khác từ {name} cũng khớp với “{project}”",
-      "unmatched": "Không có project tương ứng trên máy này"
+      "unmatched": "Không có project tương ứng trên máy này",
+      "create": "Chưa có trên máy này — sẽ được tạo"
     },
     "unresolvedTitle": "{n} project chưa được ghép",
     "unresolvedMessage": "Chưa chọn project trên máy này cho: {list}.\nGhi chú, todo và thread Slack của chúng từ {name} giữ nguyên project hiện tại ở đây, và thiết lập project sẽ không được áp dụng. Bạn có thể chọn ở lần đồng bộ sau.",
     "applyAnyway": "Vẫn áp dụng",
-    "goBack": "Chọn project"
+    "goBack": "Chọn project",
+    "create": "Tạo trên máy này"
   }
 }
