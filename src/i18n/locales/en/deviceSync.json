@@ -188,7 +188,9 @@
     "undo_needs_attention": "{section} '{name}': interrupted during the sync and found in an unexpected state, not undone automatically.",
     "changed_after_write": "{section} '{name}': changed by something else right after the sync wrote it; that newer value is kept, and the undo will not replace it.",
     "undo_incomplete": "{n} item(s) could not be undone yet (interrupted). Run “Undo this sync” again to finish.",
-    "delete_files_failed": "{section} '{name}': deleted, but its files could not be moved to the backups: {error}"
+    "delete_files_failed": "{section} '{name}': deleted, but its files could not be moved to the backups: {error}",
+    "mcp_command_missing": "MCP server '{name}': command '{command}' was not found on this machine. Update the server's command path in Settings → MCP Servers.",
+    "mcp_oauth_login_needed": "MCP server '{name}' uses remote OAuth: run 'claude mcp add' or log in through the CLI on this machine."
   },
   "linkKinds": {
     "mcpServer": "MCP server",

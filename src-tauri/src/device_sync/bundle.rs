@@ -111,6 +111,10 @@ pub(crate) struct SyncPayload {
     /// Built-in MCP servers switched off per project, keyed by the source's project NAME.
     #[serde(default)]
     pub(crate) builtin_mcp_disabled: BTreeMap<String, Vec<String>>,
+    /// Home directory on the source machine, used to rewrite stdio MCP server
+    /// command/args paths on the destination. Set when building, `None` on restore.
+    #[serde(default)]
+    pub(crate) source_home: Option<String>,
 }
 
 // ---- Build -------------------------------------------------------------------
@@ -128,6 +132,7 @@ pub async fn build_sync_bundle(
     bundle.home_dir = None;
     // Source project ids + repo keys, for the puller's project matcher.
     crate::device_sync::project_match::enrich_bundle(db, &mut bundle).await?;
+    let source_home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
     let builtin_mcp_disabled = if cats.projects {
         collect_builtin_disabled(db).await?
     } else {
@@ -140,6 +145,7 @@ pub async fn build_sync_bundle(
         bundle,
         secrets,
         builtin_mcp_disabled,
+        source_home,
     };
     let key = *key;
     tokio::task::spawn_blocking(move || seal_payload(&payload, &key))

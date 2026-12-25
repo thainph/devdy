@@ -283,6 +283,7 @@ export const useGoogleCalendarStore = defineStore('googleCalendar', () => {
   function setLunarEnabled(v: boolean) {
     lunarEnabled.value = v
     localStorage.setItem(LS_LUNAR, v ? '1' : '0')
+    invoke('update_setting', { key: 'calendar.lunar_enabled', value: v ? 'true' : 'false' }).catch(() => {})
   }
 
   // ── Reminders (app-wide; see CalendarReminder.vue) ────────────────────────
@@ -303,11 +304,13 @@ export const useGoogleCalendarStore = defineStore('googleCalendar', () => {
   function setReminderEnabled(v: boolean) {
     reminderEnabled.value = v
     localStorage.setItem(LS_ENABLED, v ? '1' : '0')
+    invoke('update_setting', { key: 'calendar.reminder_enabled', value: v ? 'true' : 'false' }).catch(() => {})
     broadcastReminderSettings()
   }
   function setReminderLeadMin(m: number) {
     reminderLeadMin.value = m
     localStorage.setItem(LS_LEAD, String(m))
+    invoke('update_setting', { key: 'calendar.reminder_lead_min', value: String(m) }).catch(() => {})
     broadcastReminderSettings()
   }
   function broadcastReminderSettings() {
@@ -376,6 +379,62 @@ export const useGoogleCalendarStore = defineStore('googleCalendar', () => {
   const rangeBounds = computed<{ start: Date; end: Date }>(() =>
     boundsFor(anchorDate.value, viewMode.value),
   )
+
+  // Flag: localStorage values already pushed to backend on first run.
+  const LS_MIGRATED = 'devdy.calendar.migratedToBackend'
+
+  async function loadCalendarSettingsFromBackend() {
+    try {
+      type AppSettings = Record<string, string>
+      const migrated = localStorage.getItem(LS_MIGRATED) === '1'
+      if (!migrated) {
+        // One-time migration: push any user-set localStorage values to the backend.
+        const writes: Promise<unknown>[] = []
+        const lsEnabled = localStorage.getItem(LS_ENABLED)
+        const lsLead = localStorage.getItem(LS_LEAD)
+        const lsLunar = localStorage.getItem(LS_LUNAR)
+        if (lsEnabled !== null)
+          writes.push(invoke('update_setting', { key: 'calendar.reminder_enabled', value: lsEnabled !== '0' ? 'true' : 'false' }))
+        if (lsLead !== null) {
+          const n = Number(lsLead) || 10
+          writes.push(invoke('update_setting', { key: 'calendar.reminder_lead_min', value: String(n) }))
+        }
+        if (lsLunar !== null)
+          writes.push(invoke('update_setting', { key: 'calendar.lunar_enabled', value: lsLunar === '1' ? 'true' : 'false' }))
+        await Promise.allSettled(writes)
+        localStorage.setItem(LS_MIGRATED, '1')
+      }
+      // After migration (or on subsequent loads), backend is authoritative.
+      const s = await invoke<AppSettings>('get_settings')
+      const remEnabled = s['calendar_reminder_enabled']
+      const remLead = s['calendar_reminder_lead_min']
+      const lunar = s['calendar_lunar_enabled']
+      if (remEnabled !== undefined) {
+        reminderEnabled.value = remEnabled !== 'false'
+        localStorage.setItem(LS_ENABLED, reminderEnabled.value ? '1' : '0')
+      }
+      if (remLead !== undefined) {
+        const n = Number(remLead)
+        if (!isNaN(n) && n > 0) {
+          reminderLeadMin.value = n
+          localStorage.setItem(LS_LEAD, String(n))
+        }
+      }
+      if (lunar !== undefined) {
+        lunarEnabled.value = lunar === 'true'
+        localStorage.setItem(LS_LUNAR, lunarEnabled.value ? '1' : '0')
+      }
+    } catch {
+      // backend unavailable — keep localStorage values
+    }
+  }
+
+  async function refreshCalendarSettings() {
+    await loadCalendarSettingsFromBackend()
+    broadcastReminderSettings()
+  }
+
+  void loadCalendarSettingsFromBackend()
 
   async function fetchAccounts() {
     try {
@@ -584,6 +643,7 @@ export const useGoogleCalendarStore = defineStore('googleCalendar', () => {
     requestedEvent,
     setReminderEnabled,
     setReminderLeadMin,
+    refreshCalendarSettings,
     loadReminderEvents,
     requestOpenEvent,
     clearRequestedEvent,
