@@ -1312,6 +1312,7 @@ fn warm_key_of(i: &WarmInputs<'_>, broker_env: String, context: String) -> crate
         .with("cwd", i.run_cwd)
         .with("node", i.node_bin)
         .with("sidecar", i.sidecar_script.to_string_lossy())
+        .with("node_flags", crate::runs::sidecar::sidecar_node_flags(i.engine).join(" "))
         .with("engine_path", i.engine_path)
         .with("mcp", i.mcp.to_string())
         .with_opt("framing", i.framing)
