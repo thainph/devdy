@@ -84,5 +84,21 @@
     "discardMessage": "Server này có thay đổi chưa lưu. Bỏ các thay đổi đó?",
     "discard": "Bỏ thay đổi",
     "saveHint": "Lưu (⌘/Ctrl+S)"
+  },
+  "testError": {
+    "key_missing": "Không có file private key trên máy này. Hãy chọn lại key (server đồng bộ từ máy khác cần đồng bộ cả key, hoặc key phải nằm đúng đường dẫn đó).",
+    "key_unreadable": "Không dùng được file private key (sai định dạng hoặc quyền file quá rộng).",
+    "passphrase_needed": "Private key có passphrase nhưng máy này chưa lưu passphrase. Hãy nhập passphrase trong cấu hình server.",
+    "passphrase_rejected": "Passphrase đã lưu không mở được private key. Hãy nhập lại.",
+    "askpass_unavailable": "Devdy không mở khoá được private key (thiếu helper). Khởi động lại Devdy rồi thử lại.",
+    "agent_no_key": "Xác thực thất bại: ssh-agent của máy này không có key nào server chấp nhận. Chạy ssh-add trên máy này, hoặc chuyển server sang dùng private key.",
+    "auth_failed": "Xác thực thất bại: server từ chối user hoặc key.",
+    "host_key_changed": "Host key của server đã đổi. Kiểm tra ~/.ssh/known_hosts trước khi kết nối.",
+    "dns": "Không phân giải được tên host.",
+    "refused": "Kết nối bị từ chối: sai port hoặc SSH không chạy.",
+    "unreachable": "Không tới được host hoặc quá thời gian chờ.",
+    "timeout": "Không tới được host hoặc quá thời gian chờ.",
+    "ssh_unavailable": "Không chạy được ssh trên máy này.",
+    "failed": "Kết nối thất bại."
   }
 }

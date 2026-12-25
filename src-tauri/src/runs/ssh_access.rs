@@ -363,7 +363,9 @@ pub async fn prepare_ssh_access(
             else {
                 continue;
             };
-            add_key(app, db, &sock_path, &m.server_id, key_path).await;
+            if add_key(app, &sock_path, &m.server_id, key_path).await != KeyLoad::Loaded {
+                eprintln!("devdy: ssh-add failed for a mapped key (transparent ssh degraded)");
+            }
         }
     }
 
@@ -423,22 +425,31 @@ fn parse_agent_pid(text: &str) -> Option<u32> {
     None
 }
 
-/// Run `ssh-add <key>` against the per-run agent, supplying the passphrase via
-/// the child's `DEVDY_ASKPASS_PASS` env + the devdy-askpass helper (SEC-301: the
+/// Outcome of loading one passphrase-protected key into an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyLoad {
+    Loaded,
+    /// No passphrase stored in this machine's Keychain.
+    NoPassphrase,
+    /// askpass helper or managed node missing: the key could not be offered.
+    Unavailable,
+    /// `ssh-add` refused it (wrong passphrase, unreadable / invalid key).
+    Rejected,
+}
+
+/// Run `ssh-add <key>` against `sock_path`, supplying the passphrase via the
+/// child's `DEVDY_ASKPASS_PASS` env + the devdy-askpass helper (SEC-301: the
 /// passphrase is never on argv, never in a file, never logged). Fail-soft.
-async fn add_key(app: &AppHandle, _db: &Db, sock_path: &std::path::Path, server_id: &str, key_path: &str) {
+async fn add_key(app: &AppHandle, sock_path: &std::path::Path, server_id: &str, key_path: &str) -> KeyLoad {
     // Read the passphrase from the Keychain-backed store at the last moment.
     let secret = crate::secrets::get_server_secret(server_id);
-    let Some(passphrase) = secret.passphrase else {
-        return; // has_passphrase was true but value missing → skip (fail-soft).
+    let Some(passphrase) = secret.passphrase.filter(|p| !p.is_empty()) else {
+        return KeyLoad::NoPassphrase;
     };
 
-    let askpass = match resolve_askpass(app) {
-        Some(p) => p,
-        None => {
-            eprintln!("devdy: askpass helper not found; key with passphrase not loaded");
-            return;
-        }
+    let Some(askpass) = resolve_askpass(app) else {
+        eprintln!("devdy: askpass helper not found; key with passphrase not loaded");
+        return KeyLoad::Unavailable;
     };
 
     // devdy-askpass is a `#!/bin/sh` wrapper that execs the managed node from
@@ -447,16 +458,76 @@ async fn add_key(app: &AppHandle, _db: &Db, sock_path: &std::path::Path, server_
         Ok(lease) => lease,
         Err(e) => {
             eprintln!("devdy: managed node unavailable ({}); key with passphrase not loaded", e.code());
-            return;
+            return KeyLoad::Unavailable;
         }
     };
     let mut cmd = ssh_add_command(key_path, sock_path, &askpass, &passphrase, &node);
-    match cmd.status().await {
-        Ok(s) if s.success() => {}
-        // NEVER log the passphrase; only that the add failed.
-        _ => eprintln!("devdy: ssh-add failed for a mapped key (transparent ssh degraded)"),
-    }
+    let ok = matches!(cmd.status().await, Ok(s) if s.success());
     drop(node);
+    // NEVER log the passphrase; callers report only the outcome.
+    if ok {
+        KeyLoad::Loaded
+    } else {
+        KeyLoad::Rejected
+    }
+}
+
+/// A throwaway ssh-agent holding one server's passphrase-protected key, for the
+/// "Test connection" probe. Killed and its dir removed on drop.
+pub(crate) struct ProbeAgent {
+    pub(crate) sock: PathBuf,
+    dir: PathBuf,
+    agent_pid: Option<u32>,
+    _proc: Option<crate::procs::ProcGuard>,
+}
+
+impl Drop for ProbeAgent {
+    fn drop(&mut self) {
+        if let Some(pid) = self.agent_pid {
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(pid as i32, libc::SIGTERM);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Load `key_path` (the passphrase comes from this machine's Keychain) into a
+/// fresh agent the probe can point `SSH_AUTH_SOCK` at — the same path a run takes,
+/// so the test answers "will a run be able to log in", not "is the key in my
+/// personal agent".
+pub(crate) async fn probe_agent_with_key(
+    app: &AppHandle,
+    server_id: &str,
+    key_path: &str,
+) -> Result<ProbeAgent, KeyLoad> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| KeyLoad::Unavailable)?
+        .join("ssh-runs")
+        .join(format!("probe-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]));
+    std::fs::create_dir_all(&dir).map_err(|_| KeyLoad::Unavailable)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let sock = dir.join("agent.sock");
+    let agent_pid = spawn_agent(&sock).await;
+    let proc = crate::procs::track(
+        crate::procs::ProcSpec::new(crate::procs::ProcKind::SshAgent, "ssh-agent (test)").no_group(),
+        agent_pid,
+    );
+    let agent = ProbeAgent { sock, dir, agent_pid, _proc: proc };
+    if agent.agent_pid.is_none() {
+        return Err(KeyLoad::Unavailable);
+    }
+    match add_key(app, &agent.sock, server_id, key_path).await {
+        KeyLoad::Loaded => Ok(agent),
+        other => Err(other),
+    }
 }
 
 /// `ssh-add <key>` against `sock_path`, answering the passphrase prompt through

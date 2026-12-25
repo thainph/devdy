@@ -52,7 +52,7 @@ const emit = defineEmits<{
 
 const store = useServersStore()
 const { toast } = useToast()
-const { t } = useI18n()
+const { t, te } = useI18n()
 
 const isNew = computed(() => !props.server)
 
@@ -493,7 +493,7 @@ const fid = useId()
             :tone="testResult.ok ? 'success' : 'destructive'"
             :icon="testResult.ok ? CheckCircle2 : XCircle"
           >
-            {{ testResult.message }}
+            {{ testResult.code && te(`servers.testError.${testResult.code}`) ? t(`servers.testError.${testResult.code}`) : testResult.message }}
           </Banner>
         </DetailSection>
       </div>

@@ -84,6 +84,10 @@ pub struct UpdateServerPayload {
 pub struct TestConnectionResult {
     pub ok: bool,
     pub message: String,
+    /// Why it failed, as a short code the UI translates (see [`probe_failure`]).
+    /// Never raw ssh output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
 }
 
 // ---- Validation ------------------------------------------------------------
@@ -552,17 +556,21 @@ const SSH_TIMEOUT: Duration = Duration::from_secs(12);
 ///
 /// Command: `ssh -o BatchMode=yes -o ConnectTimeout=10 -o
 /// StrictHostKeyChecking=accept-new -p <port> [-i <key>] <user>@<host> echo
-/// devdy-ok`. `ok` requires exit 0 AND stdout containing `devdy-ok`. The result
-/// (`online`/`offline`) plus `last_checked_at` is written back to the row. Never
-/// logs the passphrase or raw ssh stdout.
+/// devdy-ok`. `ok` requires exit 0 AND stdout containing `devdy-ok`. A key with a
+/// stored passphrase is first loaded into a throwaway ssh-agent (askpass, like a
+/// run does) — without it `BatchMode` cannot unlock the key, and the test only
+/// passed on machines whose personal agent already held it (e.g. after a device
+/// sync it failed). The result (`online`/`offline`) plus `last_checked_at` is
+/// written back to the row. Never logs the passphrase or raw ssh output.
 #[tauri::command]
 pub async fn test_vps_connection(
+    app: AppHandle,
     db: State<'_, Db>,
     id: String,
 ) -> Result<TestConnectionResult, String> {
     let server = fetch_server(db.inner(), &id).await?;
 
-    let result = run_ssh_probe(&server).await;
+    let result = run_ssh_probe(&app, &server).await;
 
     let status = if result.ok { "online" } else { "offline" };
     let now = chrono::Utc::now().to_rfc3339();
@@ -579,10 +587,40 @@ pub async fn test_vps_connection(
 /// Spawn the non-interactive SSH probe under a hard timeout. Returns a concise
 /// `TestConnectionResult`; deliberately does NOT include raw stdout/stderr in
 /// the message so no server-side output can leak here.
-async fn run_ssh_probe(server: &VpsServer) -> TestConnectionResult {
+async fn run_ssh_probe(app: &AppHandle, server: &VpsServer) -> TestConnectionResult {
+    use crate::runs::ssh_access::{probe_agent_with_key, KeyLoad};
     use tokio::process::Command;
 
+    let fail = |code: &'static str| TestConnectionResult {
+        ok: false,
+        message: probe_failure_message(code).to_string(),
+        code: Some(code),
+    };
+
+    let key_path = if server.auth_method == "key" {
+        match server.private_key_path.as_deref().filter(|p| !p.is_empty()) {
+            Some(p) if Path::new(p).is_file() => Some(p),
+            // A key path from another machine (or a key that was not synced).
+            _ => return fail("key_missing"),
+        }
+    } else {
+        None
+    };
+
+    // Unlock a passphrase-protected key the way a run does. Kept alive until ssh exits.
+    let mut agent = None;
+    let mut key_load = None;
+    if let (Some(path), true) = (key_path, server.has_passphrase) {
+        match probe_agent_with_key(app, &server.id, path).await {
+            Ok(a) => agent = Some(a),
+            Err(e) => key_load = Some(e),
+        }
+    }
+
     let mut cmd = Command::new("ssh");
+    if let Some(a) = &agent {
+        cmd.env("SSH_AUTH_SOCK", &a.sock);
+    }
     cmd.arg("-o")
         .arg("BatchMode=yes")
         .arg("-o")
@@ -592,45 +630,100 @@ async fn run_ssh_probe(server: &VpsServer) -> TestConnectionResult {
         .arg("-p")
         .arg(server.port.to_string());
     // Only pass an identity file for key auth (agent auth relies on ssh-agent).
-    if server.auth_method == "key" {
-        if let Some(path) = server.private_key_path.as_ref().filter(|p| !p.is_empty()) {
-            cmd.arg("-i").arg(path);
-        }
+    if let Some(path) = key_path {
+        cmd.arg("-i").arg(path);
     }
     cmd.arg(format!("{}@{}", server.username, server.host))
         .arg("echo")
         .arg("devdy-ok");
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
 
     let output = match tokio::time::timeout(SSH_TIMEOUT, cmd.output()).await {
         Ok(Ok(o)) => o,
-        Ok(Err(e)) => {
-            return TestConnectionResult {
-                ok: false,
-                message: format!("Failed to run ssh: {}", e),
-            };
-        }
-        Err(_) => {
-            return TestConnectionResult {
-                ok: false,
-                message: format!("Timed out after {}s", SSH_TIMEOUT.as_secs()),
-            };
-        }
+        Ok(Err(_)) => return fail("ssh_unavailable"),
+        Err(_) => return fail("timeout"),
     };
+    drop(agent);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     if output.status.success() && stdout.contains("devdy-ok") {
-        TestConnectionResult {
+        return TestConnectionResult {
             ok: true,
             message: "Connection succeeded".to_string(),
-        }
+            code: None,
+        };
+    }
+
+    // stderr is only classified here, never returned or logged.
+    let mut code = probe_failure(&String::from_utf8_lossy(&output.stderr));
+    if code == "auth_failed" {
+        code = match (key_path, key_load) {
+            (None, _) => "agent_no_key",
+            (Some(_), Some(KeyLoad::Rejected)) => "passphrase_rejected",
+            (Some(_), Some(KeyLoad::Unavailable)) => "askpass_unavailable",
+            (Some(_), Some(KeyLoad::NoPassphrase)) => "passphrase_needed",
+            (Some(p), _) if !server.has_passphrase && key_is_locked(p).await => "passphrase_needed",
+            _ => "auth_failed",
+        };
+    }
+    fail(code)
+}
+
+/// Whether the private key at `path` cannot be opened without a passphrase.
+async fn key_is_locked(path: &str) -> bool {
+    // `-P ""`: try the empty passphrase only; no prompt (stdin is null).
+    tokio::process::Command::new("ssh-keygen")
+        .args(["-y", "-P", "", "-f", path])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|s| !s.success())
+}
+
+/// Map a failed ssh's stderr to a short code. Pure, so the raw output stays here.
+fn probe_failure(stderr: &str) -> &'static str {
+    let s = stderr.to_ascii_lowercase();
+    if s.contains("remote host identification has changed") || s.contains("host key verification failed") {
+        "host_key_changed"
+    } else if s.contains("could not resolve hostname") {
+        "dns"
+    } else if s.contains("connection refused") {
+        "refused"
+    } else if s.contains("timed out") || s.contains("no route to host") || s.contains("network is unreachable") {
+        "unreachable"
+    } else if s.contains("load key") && s.contains("passphrase") {
+        // A locked key ssh could not open in BatchMode: refined by the caller.
+        "auth_failed"
+    } else if s.contains("unprotected private key file") || s.contains("load key") || s.contains("invalid format") {
+        "key_unreadable"
+    } else if s.contains("permission denied") || s.contains("too many authentication failures") {
+        "auth_failed"
     } else {
-        TestConnectionResult {
-            ok: false,
-            message: "Connection failed or host unreachable".to_string(),
-        }
+        "failed"
+    }
+}
+
+/// English fallback for a failure code (the UI shows its own translation).
+fn probe_failure_message(code: &str) -> &'static str {
+    match code {
+        "key_missing" => "Private key file not found on this machine",
+        "key_unreadable" => "Private key file cannot be used (invalid or bad permissions)",
+        "passphrase_needed" => "The private key needs a passphrase, but none is saved on this machine",
+        "passphrase_rejected" => "The saved passphrase does not unlock the private key",
+        "askpass_unavailable" => "Could not unlock the private key (Devdy helper unavailable)",
+        "agent_no_key" => "Authentication failed: this machine's ssh-agent has no key the server accepts",
+        "auth_failed" => "Authentication failed (server rejected the user or key)",
+        "host_key_changed" => "Host key changed — check ~/.ssh/known_hosts",
+        "dns" => "Host name cannot be resolved",
+        "refused" => "Connection refused (wrong port or SSH not running)",
+        "unreachable" | "timeout" => "Host unreachable or timed out",
+        "ssh_unavailable" => "Could not run ssh",
+        _ => "Connection failed",
     }
 }
 
@@ -807,6 +900,23 @@ mod tests {
         assert_eq!(fields.port, 22);
         assert_eq!(fields.auth_method, "key");
         assert_eq!(fields.private_key_path, None);
+    }
+
+    #[test]
+    fn probe_failure_classifies_ssh_stderr() {
+        assert_eq!(probe_failure("root@1.2.3.4: Permission denied (publickey)."), "auth_failed");
+        assert_eq!(
+            probe_failure("Load key \"/k\": incorrect passphrase supplied to decrypt private key\r\nroot@h: Permission denied (publickey)."),
+            "auth_failed"
+        );
+        assert_eq!(probe_failure("Load key \"/k\": invalid format\r\nroot@h: Permission denied"), "key_unreadable");
+        assert_eq!(probe_failure("WARNING: UNPROTECTED PRIVATE KEY FILE!"), "key_unreadable");
+        assert_eq!(probe_failure("ssh: Could not resolve hostname nope: nodename nor servname"), "dns");
+        assert_eq!(probe_failure("ssh: connect to host h port 2222: Connection refused"), "refused");
+        assert_eq!(probe_failure("ssh: connect to host h port 22: Operation timed out"), "unreachable");
+        assert_eq!(probe_failure("@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@"), "host_key_changed");
+        assert_eq!(probe_failure("something else"), "failed");
+        assert_eq!(probe_failure_message("nope"), "Connection failed");
     }
 
     #[test]

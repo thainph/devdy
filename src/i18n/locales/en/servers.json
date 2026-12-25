@@ -84,5 +84,21 @@
     "discardMessage": "This server has unsaved changes. Discard them?",
     "discard": "Discard",
     "saveHint": "Save (⌘/Ctrl+S)"
+  },
+  "testError": {
+    "key_missing": "The private key file is not on this machine. Pick the key again (servers synced from another machine need the key synced too, or a key at the same path).",
+    "key_unreadable": "The private key file cannot be used (invalid format or permissions too open).",
+    "passphrase_needed": "The private key is passphrase-protected, but no passphrase is saved on this machine. Enter it in the server settings.",
+    "passphrase_rejected": "The saved passphrase does not unlock the private key. Enter it again.",
+    "askpass_unavailable": "Devdy could not unlock the private key (helper unavailable). Restart Devdy and try again.",
+    "agent_no_key": "Authentication failed: this machine's ssh-agent has no key the server accepts. Run ssh-add on this machine, or switch the server to a private key.",
+    "auth_failed": "Authentication failed: the server rejected the user or key.",
+    "host_key_changed": "The server's host key changed. Check ~/.ssh/known_hosts before connecting.",
+    "dns": "The host name cannot be resolved.",
+    "refused": "Connection refused: wrong port, or SSH is not running.",
+    "unreachable": "Host unreachable or timed out.",
+    "timeout": "Host unreachable or timed out.",
+    "ssh_unavailable": "Could not run ssh on this machine.",
+    "failed": "Connection failed."
   }
 }

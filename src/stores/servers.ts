@@ -40,6 +40,9 @@ export interface UpdateServerPayload extends CreateServerPayload {
 export interface TestConnectionResult {
   ok: boolean
   message: string
+  /** Why it failed (`key_missing`, `passphrase_needed`, `auth_failed`…), translated
+   * via `servers.testError.<code>`; absent on success or from an older backend. */
+  code?: string
 }
 
 /** A server mapped to a project under a deployment role — mirrors the Rust
