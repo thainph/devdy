@@ -446,3 +446,46 @@ test('output lines show once whether they came live or from the log', async () =
   assert.deepEqual(comparable(t.entries.value), run.expected())
   assert.equal(t.entries.value.filter((e) => e.kind === 'error').length, 4)
 })
+
+test('a turn followed live, then its log changing on disk: nothing "newer", window kept', async () => {
+  const run = new FakeRun()
+  run.emit(user('one'))
+  run.emit(said('first'))
+  run.emit(result())
+  run.flush()
+  const t = open(run)
+  await settle()
+  // Follow-up streamed live to its end.
+  run.live = true
+  run.emit(user('two'))
+  await settle()
+  assert.equal(t.gateState, 'open')
+  run.emit(said('second'))
+  run.emit(result())
+  run.done()
+  await settle()
+  const before = t.entries.value
+  // The CLI's transcript changed (sessions:changed) for that same turn.
+  await t.refreshFromDisk()
+  assert.equal(t.hasNewer.value, false)
+  assert.equal(t.entries.value, before)
+  assert.deepEqual(comparable(t.entries.value), run.expected())
+})
+
+test('records written past the window after a turn are still offered below', async () => {
+  const run = new FakeRun()
+  run.emit(user('one'))
+  run.emit(said('first'))
+  run.emit(result())
+  run.flush()
+  const t = open(run)
+  await settle()
+  // Continued outside Devdy (the CLI), not streamed here.
+  run.records.push(JSON.stringify(user('elsewhere')), JSON.stringify(said('reply')))
+  await t.refreshFromDisk()
+  assert.equal(t.hasNewer.value, true)
+  const before = t.entries.value
+  await t.loadNewer()
+  assert.equal(t.entries.value, before) // appended in place, not re-read
+  assert.deepEqual(comparable(t.entries.value), run.expected())
+})

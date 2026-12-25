@@ -13,7 +13,7 @@ import { canHold, isUnexplainedJump, RESTORE_WINDOW_MS } from '@/lib/scrollJumpG
 
 export interface JumpRestore {
   /** What noticed it: a scroll event, a size change, or the slow tick. */
-  trigger: 'scroll' | 'resize' | 'tick'
+  trigger: 'scroll' | 'resize' | 'tick' | 'render'
   from: number
   to: number
   scrollHeight: number
@@ -135,6 +135,14 @@ export function useScrollJumpGuard(o: Options) {
     return false
   }
 
+  /**
+   * Look now (after a re-render that swapped the content in place: no size
+   * change, no scroll event — e.g. the whole window re-mounted).
+   */
+  function checkNow(): boolean {
+    return check('render')
+  }
+
   /** A programmatic move is coming: let it land wherever it lands. */
   function allow(ms = ALLOW_MS) {
     allowedUntil = performance.now() + ms
@@ -194,5 +202,5 @@ export function useScrollJumpGuard(o: Options) {
     window.removeEventListener('pointercancel', onPointerUp, { capture: true })
   })
 
-  return { onScroll, allow, reset }
+  return { onScroll, checkNow, allow, reset }
 }

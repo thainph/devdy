@@ -824,6 +824,10 @@ const transcriptRef = useRunTranscript(currentRunId, {
 })
 const EMPTY_ENTRIES: StreamEntry[] = []
 const tEntries = computed(() => transcriptRef.value?.entries.value ?? EMPTY_ENTRIES)
+// A window replaced (re-read) re-mounts every entry in one patch: the content
+// collapses for a moment without a size change or scroll event, which drops
+// the position. Look right after the patch, before it is painted.
+watch(tEntries, () => { jumpGuard.checkNow() }, { flush: 'post' })
 const tHasStream = computed(() => transcriptRef.value?.hasStream.value ?? false)
 const tLegacyText = computed(() => transcriptRef.value?.legacyText.value ?? '')
 const tLoading = computed(() => transcriptRef.value?.loading.value ?? false)

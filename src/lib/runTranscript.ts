@@ -337,8 +337,10 @@ export class RunTranscript {
     try {
       const rev = await this.deps.api.getRunLogRevision(this.runId)
       if (gen !== this.gen || this.disposed || this.gate.state !== 'idle') return
-      if (this.revision && !sameFile(this.revision, rev)) this.bottom = null
-      else this.bottom = rev.size
+      if (this.revision && !sameFile(this.revision, rev)) {
+        this.note('settle: file changed, bottom=null')
+        this.bottom = null
+      } else this.bottom = rev.size
     } catch {
       /* unknown: the next catch-up re-reads the tail */
     }
@@ -394,14 +396,18 @@ export class RunTranscript {
    */
   readonly replaces: { at: number; why: string }[] = []
 
+  private note(why: string): void {
+    this.replaces.push({ at: Date.now(), why })
+    if (this.replaces.length > 6) this.replaces.shift()
+  }
+
   private replaceWindow(
     why: string,
     parsed: StreamState,
     cursor: LogReadCursor,
     at: { top: number | null; hasOlder: boolean; bottom: number | null; revision: RunLogRevision | null },
   ): void {
-    this.replaces.push({ at: Date.now(), why: `${why} gate=${this.gate.state} n=${this.state.entries.length}->${parsed.entries.length}` })
-    if (this.replaces.length > 5) this.replaces.shift()
+    this.note(`replace ${why} gate=${this.gate.state} n=${this.state.entries.length}->${parsed.entries.length}`)
     // Items waiting for a frame belong to the window being replaced; the new
     // one covers them (they arrived before its read).
     this.frame = []
@@ -730,6 +736,19 @@ export class RunTranscript {
         return
       }
       const appended = rev.source === prev.source && sameFile(rev, prev) && rev.size >= prev.size
+      // Nothing past the window's end: what changed is the output this window
+      // already holds (a turn it followed live just ended — the CLI's own
+      // transcript changing fires this too). Offering "newer" here made the
+      // view re-read and re-mount the whole window under the reader.
+      if (appended && this.bottom !== null && rev.size <= this.bottom) {
+        this.revision = rev
+        return
+      }
+      this.note(
+        `refresh: appended=${appended} bottom=${this.bottom} ` +
+          `src ${prev.source}->${rev.source} size ${prev.size}->${rev.size} ` +
+          `id ${prev.file_id}->${rev.file_id} samePath=${prev.path === rev.path}`,
+      )
       // A rewritten file has no valid forward offset: only a full reload.
       if (!appended) this.bottom = null
       this.hasNewer.value = true
