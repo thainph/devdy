@@ -23,7 +23,7 @@ import * as store from './lib/store.mjs';
 import * as projectsStore from './lib/projects-store.mjs';
 import { readRunTranscript, renderTranscript, searchRunTranscript, SEARCH_MAX_BYTES } from './lib/transcript.mjs';
 import { fileTree, gitStatus, gitDiff } from './lib/project.mjs';
-import { runOnServer } from './lib/ssh.mjs';
+import { runOnServer, unreachableReason } from './lib/ssh.mjs';
 import { slackThreadTools } from './lib/slack-thread-tools.mjs';
 import { radarTools } from './lib/radar-tools.mjs';
 import { githubInboxTools } from './lib/github-inbox-tools.mjs';
@@ -796,7 +796,7 @@ const tools = {
 
   vps_run: {
     description:
-      'Run a shell command over SSH on a managed server (identified by server_id from vps_list). Non-interactive (BatchMode); passphrase-protected keys must be in ssh-agent. Returns combined stdout/stderr. This mutates a remote host — it is gated by Devdy\'s permission prompt.',
+      'Run a shell command over SSH on a managed server mapped to the current project (server_id from vps_list). Uses this run\'s SSH setup (keys come from Devdy; non-interactive). Servers not mapped to the project are refused. Returns combined stdout/stderr. This mutates a remote host — it is gated by Devdy\'s permission prompt.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -809,6 +809,8 @@ const tools = {
     handler: async (a) => {
       const server = store.getServer(a.server_id);
       if (!server) return `Server not found: ${a.server_id}`;
+      const why = unreachableReason(server, { mapped: store.isServerMappedToProject(server.id) });
+      if (why) return `✗ ${why}`;
       const r = await runOnServer(server, a.command, {
         timeoutMs: Math.max(1000, Math.min(120000, Number(a.timeout_ms) || 30000)),
       });

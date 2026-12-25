@@ -542,7 +542,9 @@
       "passwordMismatch": "Hai mật khẩu không khớp.",
       "noSecretsHint": "Không kèm secret thì sau khi nhập phải xác thực lại các tài khoản. File vẫn chứa ghi chú của bạn — hãy giữ kín.",
       "button": "Xuất…",
-      "done": "Đã xuất cấu hình"
+      "done": "Đã xuất cấu hình",
+      "carrySshKeys": "Mang theo SSH key cá nhân (~/.ssh) của VPS server",
+      "carrySshKeysHint": "Tắt: chỉ xuất đường dẫn key; khi import ở máy khác, key sẵn có của máy đó được giữ nguyên."
     },
     "import": {
       "title": "Nhập",

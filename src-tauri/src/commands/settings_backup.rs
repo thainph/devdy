@@ -26,6 +26,7 @@ use crate::commands::mcp::McpServer;
 use crate::commands::settings::PORTABLE_SETTING_KEYS;
 use crate::commands::{mcp, rules, skills, vps_servers};
 use crate::db::Db;
+use crate::runs::ssh_access::KeyRef;
 use crate::secrets::{self, GoogleClientCreds, McpSecrets};
 use crate::slack_threads::{store as slack_store, SlackThreadsState};
 use base64::engine::general_purpose::STANDARD as B64;
@@ -38,7 +39,7 @@ use dryoc::classic::crypto_pwhash::{crypto_pwhash, PasswordHashAlgorithm};
 use dryoc::rng::copy_randombytes;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
@@ -113,6 +114,10 @@ pub(crate) struct Bundle {
     #[serde(default)]
     pub(crate) slack_channels: Vec<SlackChannelEntry>,
     #[serde(default)]
+    pub(crate) slack_accounts: Vec<SlackAccountEntry>,
+    #[serde(default)]
+    pub(crate) slack_customers: Vec<SlackCustomerEntry>,
+    #[serde(default)]
     pub(crate) projects: Vec<ProjectEntry>,
     /// `$HOME` of the exporting machine: project paths under it are moved under this machine's.
     #[serde(default)]
@@ -173,6 +178,22 @@ pub(crate) struct ProjectEntry {
     pub(crate) cloudflare_account: Option<String>,
     #[serde(default)]
     pub(crate) claude_account: Option<String>,
+    /// Default Codex account (label). Omitted when empty, like the fields below, so the device
+    /// sync hashes of projects without them stay what older builds recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) codex_account: Option<String>,
+    /// Worktree defaults (base branch, setup command run in a new worktree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) worktree_base_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) worktree_setup_cmd: Option<String>,
+    /// The project's own claude.ai connector levels (no entry = the app-wide level).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) claude_connectors: Vec<ProjectConnectorEntry>,
+    /// Written by a build that lists every field: an empty one means "cleared there", not "not
+    /// exported" (older exports lack the newer fields, which then keep the local values).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) complete: bool,
     #[serde(default)]
     pub(crate) repos: Vec<RepoEntry>,
     #[serde(default)]
@@ -201,6 +222,29 @@ pub(crate) struct ProjectEntry {
     /// The matcher found no local project for it (in memory only).
     #[serde(skip)]
     pub(crate) unmatched: bool,
+    /// Device sync only, set by the PULLING side's matcher: no local project is this one, create
+    /// it here (its path moved under this machine's home).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) create: bool,
+    /// The name the matched local project carries once synced (the source's, unless another
+    /// local project already has it). In memory only.
+    #[serde(skip)]
+    pub(crate) sync_name: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// A claude.ai connector's level for one project.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub(crate) struct ProjectConnectorEntry {
+    /// `mcpsrv_…`, the same on every account and machine.
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) name: String,
+    /// `off` / `read` / `full`.
+    pub(crate) access: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -391,12 +435,25 @@ pub(crate) struct GoogleEntry {
 pub(crate) struct ClaudeEntry {
     pub(crate) id: String,
     pub(crate) label: String,
+    /// The exporting machine's default account: becomes the default here when this
+    /// machine has none yet (new account) or when its copy is taken (existing one).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) is_default: bool,
+    /// What `claude auth status` reported there; only fills a value this machine has
+    /// not detected yet (its own check overwrites it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) api_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) auth_method: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct CodexEntry {
     pub(crate) id: String,
     pub(crate) label: String,
+    /// See [`ClaudeEntry::is_default`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) is_default: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -414,6 +471,10 @@ pub(crate) struct ProjectRef {
     /// local project it resolved to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) local_id: Option<String>,
+    /// Device sync only, set by the PULLING side's matcher: the source project id of a project
+    /// this sync creates here (it resolves once that project exists).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) create: Option<String>,
     /// The source's name before the matcher put the local one in its place (in memory only).
     #[serde(skip)]
     pub(crate) orig_name: Option<String>,
@@ -610,6 +671,32 @@ pub(crate) struct SlackChannelEntry {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct SlackAccountEntry {
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) team_id: Option<String>,
+    pub(crate) team_name: String,
+    pub(crate) host: String,
+    #[serde(default)]
+    pub(crate) user_name: Option<String>,
+    pub(crate) is_bot: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct SlackCustomerEntry {
+    pub(crate) team_id: String,
+    pub(crate) user_id: String,
+    /// The project's name (older bundles carry only this).
+    #[serde(default)]
+    pub(crate) project_name: Option<String>,
+    /// The project, matched like a note's / todo's (`device_sync::project_match`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) project: Option<ProjectRef>,
+    pub(crate) note: String,
+    pub(crate) created_at: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SealedSecrets {
     pub(crate) kdf: String,
     pub(crate) opslimit: u64,
@@ -637,10 +724,17 @@ pub(crate) struct SecretPayload {
     /// Access keys of access-key AWS profiles (from `~/.aws/credentials`), by AWS account id.
     #[serde(default)]
     pub(crate) aws_keys: BTreeMap<String, AwsStaticKeys>,
+    /// Access keys of the access-key profiles a role profile sources from
+    /// (`source_profile` chain), by AWS account id, then profile name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) aws_source_keys: BTreeMap<String, BTreeMap<String, AwsStaticKeys>>,
     /// The secret notes vault as the Keychain holds it: already sealed under the vault
     /// password, so it needs that password too once imported.
     #[serde(default)]
     pub(crate) secret_vault: Option<crate::secret_vault::VaultData>,
+    /// Slack tokens by exported slack_accounts.id.
+    #[serde(default)]
+    pub(crate) slack: BTreeMap<String, String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -721,7 +815,9 @@ impl Bundle {
             ("codexAccounts", self.codex_accounts.len()),
             ("notes", self.notes.len()),
             ("todos", self.todos.len()),
+            ("slackAccounts", self.slack_accounts.len()),
             ("slackThreads", self.slack_threads.len()),
+            ("slackCustomers", self.slack_customers.len()),
             ("projects", self.projects.len()),
         ]
         .into_iter()
@@ -960,6 +1056,9 @@ pub(crate) struct Sections {
     /// Leave out a skill / rule whose files can't be read instead of failing (a device sync
     /// looking at this machine's own copies).
     pub lenient: bool,
+    /// With secrets, carry the bytes of a VPS server's own key file (outside Devdy's store) as a
+    /// managed key; off: only its path travels.
+    pub carry_user_ssh_keys: bool,
 }
 
 impl Sections {
@@ -975,6 +1074,7 @@ impl Sections {
         projects: true,
         secret_vault: true,
         lenient: false,
+        carry_user_ssh_keys: true,
     };
 }
 
@@ -1063,7 +1163,7 @@ pub(crate) async fn collect_sections_in(
     }
 
     if sections.vps_servers {
-        bundle.vps_servers = collect_vps(app_data, db, with_secrets, &mut secret).await?;
+        bundle.vps_servers = collect_vps(app_data, db, with_secrets && sections.carry_user_ssh_keys, with_secrets, &mut secret).await?;
     }
 
     if sections.accounts {
@@ -1094,6 +1194,8 @@ pub(crate) async fn collect_sections_in(
         bundle.slack_threads = threads;
         bundle.slack_users = users;
         bundle.slack_channels = channels;
+        bundle.slack_accounts = collect_slack_accounts(db, with_secrets, &mut secret).await?;
+        bundle.slack_customers = collect_slack_customers(db).await?;
     }
     if sections.projects {
         bundle.projects = collect_projects(db).await?;
@@ -1186,16 +1288,19 @@ pub(crate) async fn collect_library(
     Ok((skill_entries, rule_entries, skill_groups, rule_groups))
 }
 
+/// `carry_user_keys`: read the user's own key files (with secrets only) to carry as managed keys.
 async fn collect_vps(
     app_data: Option<&Path>,
     db: &Db,
+    carry_user_keys: bool,
     with_secrets: bool,
     secret: &mut SecretPayload,
 ) -> Result<Vec<VpsEntry>, String> {
     let err = |e: sqlx::Error| e.to_string();
     let mut vps_entries = Vec::new();
     for row in sqlx::query(
-        "SELECT id, label, host, port, username, auth_method, private_key_path, tags FROM servers ORDER BY label",
+        "SELECT id, label, host, port, username, auth_method, private_key_path, tags, key_storage \
+         FROM servers ORDER BY label",
     )
     .fetch_all(db)
     .await
@@ -1203,15 +1308,46 @@ async fn collect_vps(
     {
         let id: String = row.get("id");
         let key_path: Option<String> = row.get("private_key_path");
-        let managed = key_path
+        let auth_method: String = row.get("auth_method");
+        let storage: Option<String> = row.get("key_storage");
+        let in_keychain = storage.as_deref() == Some("keychain");
+        // A key file an older Devdy copied into its key store and the startup migration has
+        // not moved into the Keychain yet travels like a Keychain key.
+        let managed_file = key_path
             .as_deref()
-            .is_some_and(|p| app_data.is_some_and(|dir| vps_servers::is_managed_key_path_in(dir, p)));
+            .filter(|_| !in_keychain)
+            .filter(|p| app_data.is_some_and(|dir| vps_servers::is_managed_key_path_in(dir, p)));
+        let managed = in_keychain || managed_file.is_some();
+
+        // The user's own key file (not in Devdy's store): when exporting with secrets and the
+        // file is readable, carry its bytes as a managed key, so the importing machine keeps it
+        // in its Keychain without needing the same path. If not readable, the path goes as-is
+        // (the recipient may still have a key there).
+        let user_key_data: Option<(Vec<u8>, String)> = if carry_user_keys && with_secrets && !managed && auth_method == "key" {
+            key_path.as_deref().and_then(|p| {
+                std::fs::read(p).ok().map(|data| {
+                    let file = Path::new(p)
+                        .file_name()
+                        .and_then(|f| f.to_str())
+                        .unwrap_or("id_key")
+                        .to_string();
+                    (data, file)
+                })
+            })
+        } else {
+            None
+        };
+        // Effective managed flag for the export entry.
+        let effective_managed = managed || user_key_data.is_some();
         if with_secrets {
-            let mut entry = ServerSecretEntry {
-                passphrase: secrets::get_server_secret(&id).passphrase,
-                ..Default::default()
-            };
-            if let Some(path) = key_path.as_deref().filter(|_| managed) {
+            let stored = secrets::get_server_secret(&id);
+            let mut entry = ServerSecretEntry { passphrase: stored.passphrase, ..Default::default() };
+            if in_keychain {
+                if let Some(key) = stored.key {
+                    entry.key_file_name = Some(key.file_name);
+                    entry.key_data = Some(key.data_b64);
+                }
+            } else if let Some(path) = managed_file {
                 if let Ok(data) = std::fs::read(path) {
                     // Strip the "<uuid>-" prefix Devdy adds when it copies a key in.
                     let file = Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned());
@@ -1219,6 +1355,9 @@ async fn collect_vps(
                         file.map(|f| f.get(37..).filter(|s| !s.is_empty()).unwrap_or(f.as_str()).to_string());
                     entry.key_data = Some(B64.encode(data));
                 }
+            } else if let Some((data, file)) = &user_key_data {
+                entry.key_file_name = Some(file.clone());
+                entry.key_data = Some(B64.encode(data));
             }
             if entry.passphrase.is_some() || entry.key_data.is_some() {
                 secret.servers.insert(id.clone(), entry);
@@ -1230,9 +1369,9 @@ async fn collect_vps(
             host: row.get("host"),
             port: row.get("port"),
             username: row.get("username"),
-            auth_method: row.get("auth_method"),
-            private_key_path: if managed { None } else { key_path },
-            managed_key: managed,
+            auth_method,
+            private_key_path: if effective_managed { None } else { key_path },
+            managed_key: effective_managed,
             tags: row.get("tags"),
         });
     }
@@ -1330,9 +1469,34 @@ pub(crate) async fn collect_accounts(
             return entry;
         };
         entry.profile_config = crate::commands::aws_sso::read_profile_def(&name);
+        // Another machine's `default` profile kept here under a Devdy name travels as
+        // `default` again (the name here is a local detail; see `ProfileJob::default_alias`).
+        let alias = crate::commands::aws_sso::default_alias_for(&entry.label);
+        if name == alias {
+            entry.profile_name = Some("default".to_string());
+        }
+        // A role profile sourcing from access-key profiles needs their keys too:
+        // only in the sealed payload, so without secrets it is not carried (the
+        // importing machine says so).
+        if let Some(mut def) = entry.profile_config.take() {
+            if def.sources.values().any(crate::commands::aws_sso::is_static) {
+                match crate::commands::aws_sso::read_source_keys(&def).filter(|_| with_secrets) {
+                    Some(mut keys) => {
+                        if let Some(k) = keys.remove(&alias) {
+                            keys.insert("default".to_string(), k);
+                        }
+                        secret.aws_source_keys.insert(entry.id.clone(), keys);
+                    }
+                    None => return entry,
+                }
+            }
+            crate::commands::aws_sso::unalias_def(&mut def, &alias);
+            entry.profile_config = Some(def);
+            return entry;
+        }
         // Access-key profile: its keys go only into the sealed payload, so only
         // when secrets are exported at all.
-        if entry.profile_config.is_none() && with_secrets {
+        if with_secrets {
             if let Some((def, keys)) = crate::commands::aws_sso::read_static_profile(&name) {
                 entry.profile_config = Some(def);
                 secret.aws_keys.insert(entry.id.clone(), keys);
@@ -1403,17 +1567,22 @@ pub(crate) async fn collect_accounts(
         secret.google_client = secrets::get_google_client();
     }
 
-    let claude_accounts = sqlx::query("SELECT id, label FROM claude_accounts ORDER BY label")
-        .fetch_all(db)
-        .await
-        .map_err(err)?
-        .iter()
-        .map(|row| ClaudeEntry {
-            id: row.get("id"),
-            label: row.get("label"),
-        })
-        .collect();
-    let codex_accounts = sqlx::query("SELECT id, label FROM codex_accounts ORDER BY label")
+    let claude_accounts = sqlx::query(
+        "SELECT id, label, is_default, api_provider, auth_method FROM claude_accounts ORDER BY label",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(err)?
+    .iter()
+    .map(|row| ClaudeEntry {
+        id: row.get("id"),
+        label: row.get("label"),
+        is_default: row.get::<i64, _>("is_default") != 0,
+        api_provider: row.get("api_provider"),
+        auth_method: row.get("auth_method"),
+    })
+    .collect();
+    let codex_accounts = sqlx::query("SELECT id, label, is_default FROM codex_accounts ORDER BY label")
         .fetch_all(db)
         .await
         .map_err(err)?
@@ -1421,6 +1590,7 @@ pub(crate) async fn collect_accounts(
         .map(|row| CodexEntry {
             id: row.get("id"),
             label: row.get("label"),
+            is_default: row.get::<i64, _>("is_default") != 0,
         })
         .collect();
     Ok(AccountsPart {
@@ -1506,7 +1676,8 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
         "SELECT p.id, p.name, p.path, p.github_owner, p.github_repo, p.default_engine, p.created_at, \
                 p.position, b.url AS github_project_board_url, b.field_mappings AS github_project_field_mappings, \
                 bgh.label AS github_board_account, gh.label AS github_account, gl.label AS gitlab_account, aws.label AS aws_account, az.label AS azure_account, \
-                cf.label AS cloudflare_account, cl.label AS claude_account \
+                cf.label AS cloudflare_account, cl.label AS claude_account, cx.label AS codex_account, \
+                p.worktree_base_branch, p.worktree_setup_cmd \
          FROM projects p \
          LEFT JOIN github_boards b ON b.id = p.github_board_id \
          LEFT JOIN github_accounts bgh ON bgh.id = b.account_id \
@@ -1516,6 +1687,7 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
          LEFT JOIN azure_accounts az ON az.id = p.azure_account_id \
          LEFT JOIN cloudflare_accounts cf ON cf.id = p.cloudflare_account_id \
          LEFT JOIN claude_accounts cl ON cl.id = p.claude_account_id \
+         LEFT JOIN codex_accounts cx ON cx.id = p.codex_account_id \
          ORDER BY p.position, p.name",
     )
     .fetch_all(db)
@@ -1635,6 +1807,22 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
             role: r.get("role"),
         })
         .collect();
+        let claude_connectors = sqlx::query(
+            "SELECT pc.connector_id, c.name, pc.access FROM project_claude_connectors pc \
+             JOIN claude_connectors c ON c.id = pc.connector_id \
+             WHERE pc.project_id = ? ORDER BY pc.connector_id",
+        )
+        .bind(&id)
+        .fetch_all(db)
+        .await
+        .map_err(err)?
+        .iter()
+        .map(|r| ProjectConnectorEntry {
+            id: r.get("connector_id"),
+            name: r.get("name"),
+            access: r.get("access"),
+        })
+        .collect();
         out.push(ProjectEntry {
             id,
             name: row.get("name"),
@@ -1659,6 +1847,11 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
             azure_account: row.get("azure_account"),
             cloudflare_account: row.get("cloudflare_account"),
             claude_account: row.get("claude_account"),
+            codex_account: row.get("codex_account"),
+            worktree_base_branch: row.get("worktree_base_branch"),
+            worktree_setup_cmd: row.get("worktree_setup_cmd"),
+            claude_connectors,
+            complete: true,
             repos,
             skills,
             rules,
@@ -1670,6 +1863,8 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
             local_id: None,
             orig_name: None,
             unmatched: false,
+            create: false,
+            sync_name: None,
         });
     }
     Ok(out)
@@ -1821,6 +2016,238 @@ pub(crate) async fn collect_slack(
     Ok((threads, users, channels))
 }
 
+/// Slack accounts and their tokens (when `with_secrets`).
+pub(crate) async fn collect_slack_accounts(
+    db: &Db,
+    with_secrets: bool,
+    secret: &mut SecretPayload,
+) -> Result<Vec<SlackAccountEntry>, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    let tokens = if with_secrets {
+        crate::secrets::slack_tokens().ok().unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    let mut accounts = Vec::new();
+    for row in sqlx::query(
+        "SELECT id, team_id, team_name, host, user_name, is_bot \
+         FROM slack_accounts ORDER BY created_at ASC, id ASC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(err)?
+    {
+        let id: String = row.get("id");
+        if let Some(tok) = tokens.get(&id) {
+            secret.slack.insert(id.clone(), tok.clone());
+        }
+        accounts.push(SlackAccountEntry {
+            id,
+            team_id: row.get("team_id"),
+            team_name: row.get("team_name"),
+            host: row.get("host"),
+            user_name: row.get("user_name"),
+            is_bot: row.get::<i64, _>("is_bot") != 0,
+        });
+    }
+    Ok(accounts)
+}
+
+pub(crate) async fn collect_slack_customers(db: &Db) -> Result<Vec<SlackCustomerEntry>, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    Ok(sqlx::query(
+        "SELECT c.team_id, c.user_id, c.note, c.created_at, p.name AS project_name, p.path AS project_path \
+         FROM slack_customers c LEFT JOIN projects p ON p.id = c.project_id \
+         ORDER BY c.team_id, c.user_id",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(err)?
+    .iter()
+    .map(|row| SlackCustomerEntry {
+        team_id: row.get("team_id"),
+        user_id: row.get("user_id"),
+        project_name: row.get("project_name"),
+        project: project_of(row),
+        note: row.get("note"),
+        created_at: row.get("created_at"),
+    })
+    .collect())
+}
+
+pub(crate) async fn import_slack_account(
+    db: &Db,
+    entry: &SlackAccountEntry,
+    token: Option<&String>,
+) -> Result<Upsert, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    let (id, outcome) = if let Some(ref team_id) = entry.team_id {
+        match sqlx::query_scalar::<_, String>(
+            "SELECT id FROM slack_accounts WHERE team_id = ? LIMIT 1",
+        )
+        .bind(team_id)
+        .fetch_optional(db)
+        .await
+        .map_err(err)?
+        {
+            Some(id) => {
+                let changed = sqlx::query(
+                    "UPDATE slack_accounts SET team_name = ?, host = ?, user_name = ?, is_bot = ? \
+                     WHERE id = ? AND (team_name IS NOT ? OR host IS NOT ? OR user_name IS NOT ? OR is_bot IS NOT ?)",
+                )
+                .bind(&entry.team_name)
+                .bind(&entry.host)
+                .bind(&entry.user_name)
+                .bind(entry.is_bot)
+                .bind(&id)
+                .bind(&entry.team_name)
+                .bind(&entry.host)
+                .bind(&entry.user_name)
+                .bind(entry.is_bot)
+                .execute(db)
+                .await
+                .map_err(err)?
+                .rows_affected()
+                    > 0;
+                (id, if changed { Upsert::Updated } else { Upsert::Unchanged })
+            }
+            None => {
+                let id = free_id(db, "slack_accounts", &entry.id).await;
+                sqlx::query(
+                    "INSERT INTO slack_accounts \
+                     (id, team_id, team_name, host, user_name, is_bot, created_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(&id)
+                .bind(team_id)
+                .bind(&entry.team_name)
+                .bind(&entry.host)
+                .bind(&entry.user_name)
+                .bind(entry.is_bot)
+                .bind(chrono::Utc::now().to_rfc3339())
+                .execute(db)
+                .await
+                .map_err(err)?;
+                (id, Upsert::Created)
+            }
+        }
+    } else {
+        match id_by(db, "slack_accounts", "id", &entry.id).await? {
+            Some(id) => {
+                let changed = sqlx::query(
+                    "UPDATE slack_accounts SET team_name = ?, host = ?, user_name = ?, is_bot = ? \
+                     WHERE id = ? AND (team_name IS NOT ? OR host IS NOT ? OR user_name IS NOT ? OR is_bot IS NOT ?)",
+                )
+                .bind(&entry.team_name)
+                .bind(&entry.host)
+                .bind(&entry.user_name)
+                .bind(entry.is_bot)
+                .bind(&id)
+                .bind(&entry.team_name)
+                .bind(&entry.host)
+                .bind(&entry.user_name)
+                .bind(entry.is_bot)
+                .execute(db)
+                .await
+                .map_err(err)?
+                .rows_affected()
+                    > 0;
+                (id, if changed { Upsert::Updated } else { Upsert::Unchanged })
+            }
+            None => {
+                let id = free_id(db, "slack_accounts", &entry.id).await;
+                sqlx::query(
+                    "INSERT INTO slack_accounts \
+                     (id, team_id, team_name, host, user_name, is_bot, created_at) \
+                     VALUES (?, NULL, ?, ?, ?, ?, ?)",
+                )
+                .bind(&id)
+                .bind(&entry.team_name)
+                .bind(&entry.host)
+                .bind(&entry.user_name)
+                .bind(entry.is_bot)
+                .bind(chrono::Utc::now().to_rfc3339())
+                .execute(db)
+                .await
+                .map_err(err)?;
+                (id, Upsert::Created)
+            }
+        }
+    };
+    apply_token(
+        outcome,
+        token,
+        || crate::secrets::slack_tokens().ok()?.remove(&id),
+        |t| crate::secrets::change_slack_tokens(&[(id.clone(), t.to_string())], &[]),
+    )
+}
+
+/// The customer's project for a backup import: by path then name (an older bundle: by name).
+/// `None`: it names a project that is not here — the local link stays.
+pub(crate) async fn slack_customer_project(db: &Db, entry: &SlackCustomerEntry) -> Result<Option<Option<String>>, String> {
+    Ok(match (&entry.project, &entry.project_name) {
+        (Some(_), _) => resolve_project(db, &entry.project, ProjectMatch::PathThenName).await.map(Some),
+        (None, Some(name)) => id_by(db, "projects", "name", name).await?.map(Some),
+        (None, None) => Some(None),
+    })
+}
+
+/// Upsert a Slack customer. `project_id`: `Some(id)` sets it (`Some(None)` clears it); `None`
+/// keeps an existing customer's project (its reference did not resolve here).
+pub(crate) async fn import_slack_customer(
+    db: &Db,
+    entry: &SlackCustomerEntry,
+    project_id: Option<Option<String>>,
+) -> Result<Upsert, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    let local: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT project_id FROM slack_customers WHERE team_id = ? AND user_id = ?",
+    )
+    .bind(&entry.team_id)
+    .bind(&entry.user_id)
+    .fetch_optional(db)
+    .await
+    .map_err(err)?;
+    let exists = local.is_some();
+    let project_id: Option<String> = match project_id {
+        Some(id) => id,
+        None => local.flatten(),
+    };
+    if exists {
+        let changed = sqlx::query(
+            "UPDATE slack_customers SET project_id = ?, note = ? \
+             WHERE team_id = ? AND user_id = ? \
+             AND (project_id IS NOT ? OR note IS NOT ?)",
+        )
+        .bind(&project_id)
+        .bind(&entry.note)
+        .bind(&entry.team_id)
+        .bind(&entry.user_id)
+        .bind(&project_id)
+        .bind(&entry.note)
+        .execute(db)
+        .await
+        .map_err(err)?
+        .rows_affected()
+            > 0;
+        Ok(if changed { Upsert::Updated } else { Upsert::Unchanged })
+    } else {
+        sqlx::query(
+            "INSERT INTO slack_customers (team_id, user_id, project_id, note, created_at) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&entry.team_id)
+        .bind(&entry.user_id)
+        .bind(&project_id)
+        .bind(&entry.note)
+        .bind(&entry.created_at)
+        .execute(db)
+        .await
+        .map_err(err)?;
+        Ok(Upsert::Created)
+    }
+}
+
 /// Table / column names are literals from the callers, never user input.
 async fn collect_groups(
     db: &Db,
@@ -1862,6 +2289,8 @@ pub async fn export_settings_backup(
     db: State<'_, Db>,
     path: String,
     password: Option<String>,
+    // Carry VPS servers' own SSH key files (with a password only). Absent: carried.
+    carry_ssh_keys: Option<bool>,
 ) -> Result<BackupInfo, String> {
     let password = password.filter(|p| !p.is_empty());
     if password
@@ -1873,7 +2302,13 @@ pub async fn export_settings_backup(
         ));
     }
     let (mut bundle, payload) =
-        collect_sections(&app, db.inner(), password.is_some(), Sections::ALL).await?;
+        collect_sections(
+            &app,
+            db.inner(),
+            password.is_some(),
+            Sections { carry_user_ssh_keys: carry_ssh_keys.unwrap_or(true), ..Sections::ALL },
+        )
+        .await?;
     if let Some(password) = password {
         let sealed = tokio::task::spawn_blocking(move || seal(&payload, &password))
             .await
@@ -1981,7 +2416,7 @@ async fn apply_bundle(
         report.record("mcpServers", &server.name, result);
     }
     for entry in &bundle.vps_servers {
-        let result = import_vps(&app, db, entry, secret.servers.get(&entry.id), false).await;
+        let result = import_vps(db, entry, secret.servers.get(&entry.id), true).await;
         report.record("vpsServers", &entry.label, result);
     }
     for entry in &bundle.github_accounts {
@@ -2000,14 +2435,38 @@ async fn apply_bundle(
         }
         report.record("awsAccounts", &entry.label, result);
     }
-    for o in ensure_aws_profiles(&imported_aws, &secret.aws_keys) {
+    let inputs: Vec<AwsProfileInput> = imported_aws
+        .iter()
+        .map(|e| AwsProfileInput::from_payload(e, &secret))
+        .collect();
+    let aws_outcomes = ensure_aws_profiles(&inputs);
+    if let Err(e) = apply_aws_profile_renames(db, &aws_outcomes).await {
+        report.warnings.push(format!("AWS accounts: {e}"));
+    }
+    for o in aws_outcomes {
         let profile = &o.profile;
+        if o.not_carried {
+            report.warnings.push(format!(
+                "AWS profile '{profile}' (account '{}') was not in the backup and is not in ~/.aws/config: set it up on this machine",
+                o.account
+            ));
+            continue;
+        }
+        if let Some(from) = &o.renamed_from {
+            report.warnings.push(format!(
+                "AWS profile '{from}' of account '{}' was added as '{profile}' (this machine keeps its own default profile)",
+                o.account
+            ));
+        }
         match o.result {
-            Ok(ProfileMerge::Added) if o.needs_login => report.warnings.push(format!(
+            Ok(ProfileMerge::Added | ProfileMerge::Replaced) if o.needs_login => report.warnings.push(format!(
                 "AWS profile '{profile}' added to ~/.aws/config: log in to use it"
             )),
-            Ok(ProfileMerge::Added) => report.warnings.push(format!(
+            Ok(ProfileMerge::Added | ProfileMerge::Replaced) if o.has_keys => report.warnings.push(format!(
                 "AWS profile '{profile}' and its access keys added to ~/.aws"
+            )),
+            Ok(ProfileMerge::Added | ProfileMerge::Replaced) => report.warnings.push(format!(
+                "AWS profile '{profile}' added to ~/.aws/config"
             )),
             Ok(ProfileMerge::Conflict(section)) => report.warnings.push(format!(
                 "AWS profile '{profile}': [{section}] in ~/.aws differs, left unchanged"
@@ -2053,6 +2512,11 @@ async fn apply_bundle(
         let result = import_codex(app_data.as_deref(), db, entry).await;
         report.record("codexAccounts", &entry.label, result);
     }
+    for entry in &bundle.slack_accounts {
+        let token = secret.slack.get(&entry.id);
+        let result = import_slack_account(db, entry, token).await;
+        report.record("slackAccounts", &entry.team_name, result);
+    }
     // Projects before notes / todos / threads so those can re-link to them.
     let mut project_ids: Vec<(usize, String)> = Vec::new();
     for (index, entry) in bundle.projects.iter().enumerate() {
@@ -2075,6 +2539,13 @@ async fn apply_bundle(
         }
     }
 
+    for entry in &bundle.slack_customers {
+        let result = match slack_customer_project(db, entry).await {
+            Ok(project_id) => import_slack_customer(db, entry, project_id).await,
+            Err(e) => Err(e),
+        };
+        report.record("slackCustomers", &format!("{}/{}", entry.team_id, entry.user_id), result);
+    }
     for entry in &bundle.notes {
         let result = import_note(db, entry).await;
         report.record("notes", &entry.title, result);
@@ -2110,7 +2581,7 @@ async fn apply_bundle(
 }
 
 /// `path` moved from the exporting machine's home to this one's (`/Users/a/x` → `/Users/b/x`).
-fn remap_home(path: &str, from: Option<&str>, to: Option<&str>) -> String {
+pub(crate) fn remap_home(path: &str, from: Option<&str>, to: Option<&str>) -> String {
     let (Some(from), Some(to)) = (from, to) else {
         return path.to_string();
     };
@@ -2125,8 +2596,9 @@ fn remap_home(path: &str, from: Option<&str>, to: Option<&str>) -> String {
     }
 }
 
-/// Rewrite every project path of the bundle for this machine's home directory.
-fn remap_bundle_paths(bundle: &mut Bundle, local_home: Option<&str>) {
+/// Rewrite every project path (and stdio MCP server command / args) of the bundle for this
+/// machine's home directory.
+pub(crate) fn remap_bundle_paths(bundle: &mut Bundle, local_home: Option<&str>) {
     let from = bundle.home_dir.clone();
     let remap = |p: &mut String| *p = remap_home(p, from.as_deref(), local_home);
     for project in &mut bundle.projects {
@@ -2145,9 +2617,20 @@ fn remap_bundle_paths(bundle: &mut Bundle, local_home: Option<&str>) {
                 .slack_threads
                 .iter_mut()
                 .filter_map(|t| t.project.as_mut()),
-        );
+        )
+        .chain(bundle.slack_customers.iter_mut().filter_map(|c| c.project.as_mut()));
     for project in refs {
         remap(&mut project.path);
+    }
+    // A stdio MCP server's command / args under the exporting home (`~/.local/bin/x`, a script
+    // in a checkout) point at the same place under this machine's home.
+    for server in bundle.mcp_servers.iter_mut().filter(|s| s.transport == "stdio") {
+        if let Some(cmd) = server.command.as_mut() {
+            remap(cmd);
+        }
+        for arg in &mut server.args {
+            remap(arg);
+        }
     }
 }
 
@@ -2340,67 +2823,102 @@ pub(crate) async fn import_group(
 }
 
 pub(crate) async fn import_vps(
-    app: &AppHandle,
     db: &Db,
     entry: &VpsEntry,
     secret: Option<&ServerSecretEntry>,
-    // Device sync: write a new managed key under a new name, leave the old one for later cleanup.
-    stage: bool,
+    // Settings backup: store the passphrase / managed key here. Device sync: `false` — they go
+    // by compare-and-swap after the row is written.
+    write_secrets: bool,
 ) -> Result<Upsert, String> {
     if !matches!(entry.auth_method.as_str(), "agent" | "key") {
         return Err("unknown auth method".to_string());
     }
-    let local = sqlx::query("SELECT id, private_key_path FROM servers WHERE label = ? LIMIT 1")
-        .bind(&entry.label)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let local = sqlx::query(
+        "SELECT id, private_key_path, key_storage, public_key FROM servers WHERE label = ? LIMIT 1",
+    )
+    .bind(&entry.label)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
     let (id, local_key, created) = match local {
         Some(row) => (
             row.get::<String, _>("id"),
-            row.get::<Option<String>, _>("private_key_path"),
+            KeyRef {
+                key_storage: row.get("key_storage"),
+                private_key_path: row.get("private_key_path"),
+                public_key: row.get("public_key"),
+            },
             false,
         ),
-        None => (free_id(db, "servers", &entry.id).await, None, true),
+        None => (free_id(db, "servers", &entry.id).await, KeyRef::default(), true),
     };
+    let local_in_keychain = local_key.key_storage.as_deref() == Some("keychain");
 
-    // Managed key: restore it from the secrets, or keep whatever this machine already has.
-    let key_data = secret.and_then(|s| s.key_data.as_deref());
-    let key_path = if entry.auth_method != "key" {
-        None
-    } else if entry.managed_key {
-        match key_data {
-            Some(data) => {
-                let data = B64
-                    .decode(data)
-                    .map_err(|_| "corrupted private key".to_string())?;
-                let same = local_key
-                    .as_deref()
-                    .and_then(|p| std::fs::read(p).ok())
-                    .is_some_and(|current| current == data);
-                if same {
-                    local_key.clone()
-                } else {
-                    let file = secret
-                        .and_then(|s| s.key_file_name.as_deref())
-                        .unwrap_or("id_key");
-                    Some(if stage {
-                        vps_servers::stage_managed_key(app, &id, file, &data)?
-                    } else {
-                        vps_servers::restore_managed_key(app, &id, file, &data)?
-                    })
+    // A managed key lives in the Keychain (from the secrets, or whatever this machine already
+    // has); a user key file is a plain path.
+    let key_data = secret
+        .and_then(|s| s.key_data.as_deref())
+        .map(|data| B64.decode(data).map(zeroize::Zeroizing::new).map_err(|_| "corrupted private key".to_string()))
+        .transpose()?;
+    let mut new_key: Option<(&str, &[u8])> = None;
+    let (key_storage, key_path, public_key): (Option<&str>, Option<String>, Option<String>) =
+        if entry.auth_method != "key" {
+            (None, None, None)
+        } else if entry.managed_key {
+            match &key_data {
+                Some(data) => {
+                    let same = local_in_keychain
+                        && secrets::get_server_key(&id).and_then(|k| k.bytes()).is_some_and(|cur| cur.as_slice() == data.as_slice());
+                    let public = crate::ssh_keys::inspect(data)
+                        .ok()
+                        .and_then(|i| i.public_key)
+                        .or_else(|| local_key.public_key.clone().filter(|_| same));
+                    if !same {
+                        let file = secret.and_then(|s| s.key_file_name.as_deref()).filter(|f| !f.is_empty()).unwrap_or("id_key");
+                        new_key = Some((file, data.as_slice()));
+                    }
+                    (Some("keychain"), None, public)
                 }
+                None if local_in_keychain => (Some("keychain"), None, local_key.public_key.clone()),
+                // A key file an older Devdy kept here (not moved yet): keep using it.
+                None if local_key.private_key_path.is_some() => {
+                    (Some("file"), local_key.private_key_path.clone(), local_key.public_key.clone())
+                }
+                None => (Some("keychain"), None, None),
             }
-            None => local_key.clone(),
+        } else if local_in_keychain && !created && secrets::has_server_key(&id) {
+            // The other side could not carry its key (its file unreadable, or no secrets): the
+            // key this Keychain already holds stays in use rather than a path that is not here.
+            (Some("keychain"), None, local_key.public_key.clone())
+        } else {
+            let public = local_key
+                .public_key
+                .clone()
+                .filter(|_| local_key.private_key_path == entry.private_key_path);
+            (Some("file"), entry.private_key_path.clone(), public)
+        };
+
+    // Secrets before the row, so a row never points at a key that failed to store.
+    let mut secrets_changed = false;
+    if write_secrets {
+        if let Some(pass) = secret.and_then(|s| s.passphrase.as_deref()).filter(|p| !p.is_empty()) {
+            if secrets::get_server_secret(&id).passphrase.as_deref() != Some(pass) {
+                secrets::set_server_secret(&id, pass).map_err(|e| format!("Failed to store passphrase: {e}"))?;
+                secrets_changed = true;
+            }
         }
-    } else {
-        entry.private_key_path.clone()
-    };
+        if let Some((file, data)) = new_key {
+            secrets::set_server_key(&id, file, data)
+                .map_err(|e| format!("Failed to store the private key in the Keychain: {e}"))?;
+            secrets_changed = true;
+        }
+    }
 
     let mut outcome = if created {
         sqlx::query(
             "INSERT INTO servers (id, label, host, port, username, auth_method, private_key_path, \
-             tags, status, last_checked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)",
+             tags, status, last_checked_at, created_at, key_storage, public_key) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)",
         )
         .bind(&id)
         .bind(&entry.label)
@@ -2411,15 +2929,18 @@ pub(crate) async fn import_vps(
         .bind(&key_path)
         .bind(&entry.tags)
         .bind(chrono::Utc::now().to_rfc3339())
+        .bind(key_storage)
+        .bind(&public_key)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
         Upsert::Created
     } else {
         let changed = sqlx::query(
-            "UPDATE servers SET host = ?, port = ?, username = ?, auth_method = ?, private_key_path = ?, tags = ? \
+            "UPDATE servers SET host = ?, port = ?, username = ?, auth_method = ?, private_key_path = ?, tags = ?, \
+             key_storage = ?, public_key = ? \
              WHERE id = ? AND (host IS NOT ? OR port IS NOT ? OR username IS NOT ? OR auth_method IS NOT ? \
-             OR private_key_path IS NOT ? OR tags IS NOT ?)",
+             OR private_key_path IS NOT ? OR tags IS NOT ? OR key_storage IS NOT ? OR public_key IS NOT ?)",
         )
         .bind(&entry.host)
         .bind(entry.port)
@@ -2427,6 +2948,8 @@ pub(crate) async fn import_vps(
         .bind(&entry.auth_method)
         .bind(&key_path)
         .bind(&entry.tags)
+        .bind(key_storage)
+        .bind(&public_key)
         .bind(&id)
         .bind(&entry.host)
         .bind(entry.port)
@@ -2434,6 +2957,8 @@ pub(crate) async fn import_vps(
         .bind(&entry.auth_method)
         .bind(&key_path)
         .bind(&entry.tags)
+        .bind(key_storage)
+        .bind(&public_key)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?
@@ -2445,18 +2970,13 @@ pub(crate) async fn import_vps(
             Upsert::Unchanged
         }
     };
-
-    if let Some(pass) = secret
-        .and_then(|s| s.passphrase.as_deref())
-        .filter(|p| !p.is_empty())
-    {
-        if secrets::get_server_secret(&id).passphrase.as_deref() != Some(pass) {
-            secrets::set_server_secret(&id, pass)
-                .map_err(|e| format!("Failed to store passphrase: {e}"))?;
-            if outcome == Upsert::Unchanged {
-                outcome = Upsert::Updated;
-            }
-        }
+    if secrets_changed && outcome == Upsert::Unchanged {
+        outcome = Upsert::Updated;
+    }
+    // The Keychain copy of a key this server no longer uses goes (settings backup only:
+    // device sync replaces secrets by compare-and-swap).
+    if write_secrets && local_in_keychain && key_storage != Some("keychain") {
+        let _ = secrets::delete_server_key(&id);
     }
     Ok(outcome)
 }
@@ -2612,75 +3132,161 @@ pub(crate) async fn import_gitlab(
     )
 }
 
-/// What happened to one imported account's SSO profile in `~/.aws/config`.
+/// What happened to one imported account's profile in `~/.aws`.
 pub(crate) struct AwsProfileOutcome {
     pub(crate) account: String,
+    /// The profile name used on this machine.
     pub(crate) profile: String,
-    /// SSO portal the profile logs in to, shown next to the login button.
+    /// The bundle's name when the profile was written under another one (another
+    /// machine's `default`, which is never written here): the account must point
+    /// at [`Self::profile`] instead.
+    pub(crate) renamed_from: Option<String>,
+    /// SSO portal the profile (or its chain) logs in to, shown next to the login button.
     pub(crate) start_url: String,
-    /// SSO profile (needs `aws sso login`); else an access-key profile, usable as is.
+    /// The profile to run `aws sso login` for (itself, or the SSO profile it sources from).
+    pub(crate) login_profile: String,
+    /// Something in it is SSO (needs `aws sso login`).
     pub(crate) needs_login: bool,
+    /// An access-key profile (its keys were carried).
+    pub(crate) has_keys: bool,
+    /// The bundle carried no definition (a profile kind that is not synced, or its
+    /// keys were not sent) and this machine has no such profile.
+    pub(crate) not_carried: bool,
     pub(crate) result: Result<ProfileMerge, String>,
 }
 
-/// Recreate imported accounts' profiles in `~/.aws/config` (+ an access-key
-/// profile's keys from the sealed payload in `~/.aws/credentials`), append-only,
-/// one write per file. Entries without a carried profile definition are skipped.
-pub(crate) fn ensure_aws_profiles(
-    entries: &[&AwsEntry],
-    keys: &BTreeMap<String, AwsStaticKeys>,
-) -> Vec<AwsProfileOutcome> {
+/// One account whose profile to recreate, with what travels for it in the sealed payload.
+pub(crate) struct AwsProfileInput<'a> {
+    pub(crate) entry: &'a AwsEntry,
+    pub(crate) keys: Option<AwsStaticKeys>,
+    pub(crate) source_keys: BTreeMap<String, AwsStaticKeys>,
+    /// This machine's Devdy already manages the profile (see [`aws_sso::ProfileJob::replace`]).
+    pub(crate) replace: bool,
+    /// Profiles other AWS accounts here use (see [`aws_sso::ProfileJob::protected`]).
+    pub(crate) protected: BTreeSet<String>,
+}
+
+impl<'a> AwsProfileInput<'a> {
+    /// Append-only input from an import's sealed payload.
+    pub(crate) fn from_payload(entry: &'a AwsEntry, secret: &SecretPayload) -> Self {
+        Self {
+            entry,
+            keys: secret.aws_keys.get(&entry.id).cloned(),
+            source_keys: secret.aws_source_keys.get(&entry.id).cloned().unwrap_or_default(),
+            replace: false,
+            protected: BTreeSet::new(),
+        }
+    }
+}
+
+/// Recreate imported accounts' profiles in `~/.aws/config` (+ access-key profiles'
+/// keys from the sealed payload in `~/.aws/credentials`), one write per file.
+/// Entries without a carried definition are reported when this machine lacks the profile.
+pub(crate) fn ensure_aws_profiles(inputs: &[AwsProfileInput]) -> Vec<AwsProfileOutcome> {
     // Tests must never write the developer's real ~/.aws: only a per-thread test folder.
     #[cfg(test)]
     if crate::commands::aws_sso::test_aws_dir().is_none() {
         return Vec::new();
     }
     match crate::commands::aws_sso::aws_config_path() {
-        Some(path) => ensure_aws_profiles_at(&path, entries, keys),
+        Some(path) => ensure_aws_profiles_at(&path, inputs),
         None => Vec::new(),
     }
 }
 
-pub(crate) fn ensure_aws_profiles_at(
-    path: &Path,
-    entries: &[&AwsEntry],
-    keys: &BTreeMap<String, AwsStaticKeys>,
-) -> Vec<AwsProfileOutcome> {
-    let items: Vec<(&AwsEntry, String, crate::commands::aws_sso::AwsProfileDef)> = entries
-        .iter()
-        .filter(|e| e.auth_method == "profile")
-        .filter_map(|e| {
-            let name = e.profile_name.as_deref()?.trim();
-            let def = e.profile_config.clone()?;
-            (!name.is_empty()).then(|| (*e, name.to_string(), def))
-        })
-        .collect();
-    if items.is_empty() {
-        return Vec::new();
+pub(crate) fn ensure_aws_profiles_at(path: &Path, inputs: &[AwsProfileInput]) -> Vec<AwsProfileOutcome> {
+    use crate::commands::aws_sso;
+    let mut outcomes = Vec::new();
+    // Profiles that were not carried and are not here, reported after the written ones.
+    let mut not_carried = Vec::new();
+    let mut jobs: Vec<(&AwsEntry, aws_sso::ProfileJob)> = Vec::new();
+    for input in inputs {
+        let e = input.entry;
+        let Some(name) = e.profile_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        if e.auth_method != "profile" {
+            continue;
+        }
+        let Some(def) = e.profile_config.clone() else {
+            if !aws_sso::profile_present_at(path, name) {
+                not_carried.push(AwsProfileOutcome {
+                    account: e.label.clone(),
+                    profile: name.to_string(),
+                    renamed_from: None,
+                    start_url: String::new(),
+                    login_profile: name.to_string(),
+                    needs_login: false,
+                    has_keys: false,
+                    not_carried: true,
+                    result: Ok(ProfileMerge::Unchanged),
+                });
+            }
+            continue;
+        };
+        jobs.push((
+            e,
+            aws_sso::ProfileJob {
+                name: name.to_string(),
+                def,
+                keys: input.keys.clone(),
+                source_keys: input.source_keys.clone(),
+                replace: input.replace,
+                default_alias: Some(aws_sso::default_alias_for(&e.label)),
+                protected: input.protected.clone(),
+            },
+        ));
     }
-    let pairs: Vec<crate::commands::aws_sso::ProfileItem> = items
-        .iter()
-        .map(|(entry, name, def)| (name.clone(), def.clone(), keys.get(&entry.id).cloned()))
-        .collect();
-    let results = crate::commands::aws_sso::ensure_profile_defs_at(path, &pairs)
-        .unwrap_or_else(|e| pairs.iter().map(|_| Err(e.clone())).collect());
-    items
-        .into_iter()
-        .zip(results)
-        .map(|((entry, profile, def), result)| AwsProfileOutcome {
+    if jobs.is_empty() {
+        return not_carried;
+    }
+    let plain: Vec<aws_sso::ProfileJob> = jobs.iter().map(|(_, j)| j.clone()).collect();
+    let results = aws_sso::ensure_profiles_at(path, &plain).unwrap_or_else(|e| {
+        plain
+            .iter()
+            .map(|j| aws_sso::JobOutcome { profile: j.name.clone(), result: Err(e.clone()) })
+            .collect()
+    });
+    for ((entry, job), r) in jobs.into_iter().zip(results) {
+        let login = aws_sso::sso_login_profile(&job.name, &job.def);
+        // The login profile was renamed with the root when it is the root.
+        let login_profile = match login {
+            Some((n, _)) if n == job.name => r.profile.clone(),
+            Some((n, _)) => n.to_string(),
+            None => r.profile.clone(),
+        };
+        outcomes.push(AwsProfileOutcome {
             account: entry.label.clone(),
-            needs_login: crate::commands::aws_sso::is_sso(&def),
-            start_url: def
-                .sso_session
-                .as_ref()
-                .and_then(|s| s.get("sso_start_url"))
-                .or_else(|| def.profile.get("sso_start_url"))
-                .cloned()
-                .unwrap_or_default(),
-            profile,
-            result,
-        })
-        .collect()
+            renamed_from: (r.profile != job.name).then(|| job.name.clone()),
+            start_url: login.and_then(|(_, d)| aws_sso::start_url(d)).cloned().unwrap_or_default(),
+            needs_login: login.is_some(),
+            has_keys: aws_sso::is_static(&job.def),
+            not_carried: false,
+            login_profile,
+            profile: r.profile,
+            result: r.result,
+        });
+    }
+    outcomes.extend(not_carried);
+    outcomes
+}
+
+/// Point imported accounts at the profile name used here when a profile was
+/// written under another one (see [`AwsProfileOutcome::renamed_from`]).
+pub(crate) async fn apply_aws_profile_renames(db: &Db, outcomes: &[AwsProfileOutcome]) -> Result<(), String> {
+    for o in outcomes {
+        let ok = matches!(o.result, Ok(ProfileMerge::Added | ProfileMerge::Replaced | ProfileMerge::Unchanged));
+        if let (Some(from), true) = (&o.renamed_from, ok) {
+            sqlx::query("UPDATE aws_accounts SET profile_name = ? WHERE label = ? AND profile_name = ?")
+                .bind(&o.profile)
+                .bind(&o.account)
+                .bind(from)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn import_aws(db: &Db, entry: &AwsEntry) -> Result<Upsert, String> {
@@ -2855,7 +3461,7 @@ pub(crate) async fn import_google(
 ) -> Result<Upsert, String> {
     let (id, outcome) = match id_by(db, "google_accounts", "label", &entry.label).await? {
         Some(id) => {
-            let changed = sqlx::query(
+            let mut changed = sqlx::query(
                 "UPDATE google_accounts SET email = ?, scope = ? WHERE id = ? AND (email IS NOT ? OR scope IS NOT ?)",
             )
             .bind(&entry.email)
@@ -2868,6 +3474,11 @@ pub(crate) async fn import_google(
             .map_err(|e| e.to_string())?
             .rows_affected()
                 > 0;
+            // The other machine's default is taken with its copy (never cleared: another
+            // account taking it over does that).
+            if entry.is_default {
+                changed |= make_default(db, AccountTable::Google, &id).await?;
+            }
             (
                 id,
                 if changed {
@@ -2913,11 +3524,28 @@ pub(crate) async fn import_claude(
     db: &Db,
     entry: &ClaudeEntry,
 ) -> Result<Upsert, String> {
-    if id_by(db, "claude_accounts", "label", &entry.label)
-        .await?
-        .is_some()
-    {
-        return Ok(Upsert::Unchanged);
+    if let Some(id) = id_by(db, "claude_accounts", "label", &entry.label).await? {
+        // The login (and so the detected provider / method) stays this machine's: only a
+        // value it has not detected yet is filled.
+        let mut changed = sqlx::query(
+            "UPDATE claude_accounts SET api_provider = COALESCE(api_provider, ?), \
+             auth_method = COALESCE(auth_method, ?) WHERE id = ? \
+             AND ((api_provider IS NULL AND ? IS NOT NULL) OR (auth_method IS NULL AND ? IS NOT NULL))",
+        )
+        .bind(&entry.api_provider)
+        .bind(&entry.auth_method)
+        .bind(&id)
+        .bind(&entry.api_provider)
+        .bind(&entry.auth_method)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected()
+            > 0;
+        if entry.is_default {
+            changed |= make_default(db, AccountTable::Claude, &id).await?;
+        }
+        return Ok(if changed { Upsert::Updated } else { Upsert::Unchanged });
     }
     // The id names the account's directory: anything but a UUID is refused.
     if !account_id_ok(&entry.id) {
@@ -2925,7 +3553,8 @@ pub(crate) async fn import_claude(
         return Ok(Upsert::Unchanged);
     }
     // Claude Code keeps the OAuth login in its own store for the config dir, so the account
-    // arrives logged out (status unknown) and never as the default until it is logged in.
+    // arrives logged out (status unknown). It becomes the default only when it was the
+    // default there and this machine has none yet (its runs then ask for the login).
     let id = free_id(db, "claude_accounts", &entry.id).await;
     let dir = app_data
         .ok_or_else(|| "app data folder unavailable".to_string())?
@@ -2933,12 +3562,15 @@ pub(crate) async fn import_claude(
         .join(&id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     sqlx::query(
-        "INSERT INTO claude_accounts (id, label, config_dir, status, is_default, created_at) \
-         VALUES (?, ?, ?, 'unknown', 0, ?)",
+        "INSERT INTO claude_accounts (id, label, config_dir, status, is_default, api_provider, auth_method, created_at) \
+         VALUES (?, ?, ?, 'unknown', ? AND NOT EXISTS (SELECT 1 FROM claude_accounts WHERE is_default = 1), ?, ?, ?)",
     )
     .bind(&id)
     .bind(&entry.label)
     .bind(dir.to_string_lossy().as_ref())
+    .bind(entry.is_default)
+    .bind(&entry.api_provider)
+    .bind(&entry.auth_method)
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(db)
     .await
@@ -2951,11 +3583,9 @@ pub(crate) async fn import_codex(
     db: &Db,
     entry: &CodexEntry,
 ) -> Result<Upsert, String> {
-    if id_by(db, "codex_accounts", "label", &entry.label)
-        .await?
-        .is_some()
-    {
-        return Ok(Upsert::Unchanged);
+    if let Some(id) = id_by(db, "codex_accounts", "label", &entry.label).await? {
+        let changed = entry.is_default && make_default(db, AccountTable::Codex, &id).await?;
+        return Ok(if changed { Upsert::Updated } else { Upsert::Unchanged });
     }
     // The id names the account's home: anything but a UUID is refused.
     if !account_id_ok(&entry.id) {
@@ -2973,17 +3603,70 @@ pub(crate) async fn import_codex(
     crate::commands::codex_accounts::prepare_home(&dir)?;
     sqlx::query(
         "INSERT INTO codex_accounts (id, label, codex_home, status, is_default, created_at) \
-         VALUES (?, ?, ?, 'unknown', 0, ?)",
+         VALUES (?, ?, ?, 'unknown', ? AND NOT EXISTS (SELECT 1 FROM codex_accounts WHERE is_default = 1), ?)",
     )
     .bind(&id)
     .bind(&entry.label)
     .bind(dir.to_string_lossy().as_ref())
+    .bind(entry.is_default)
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
     crate::runs::session_watcher::refresh_codex_watch(db.clone());
     Ok(Upsert::Created)
+}
+
+/// Account tables with a single default account.
+#[derive(Clone, Copy)]
+pub(crate) enum AccountTable {
+    Claude,
+    Codex,
+    Google,
+}
+
+/// Make `id` the default of `table` (clear first: Codex backs "one default" with a
+/// partial unique index). `Ok(false)` when it already was. A new Claude / Codex
+/// default releases warm sidecars, which run on the account they started with.
+pub(crate) async fn make_default(db: &Db, table: AccountTable, id: &str) -> Result<bool, String> {
+    let (is_default, clear, set) = match table {
+        AccountTable::Claude => (
+            "SELECT is_default FROM claude_accounts WHERE id = ?",
+            "UPDATE claude_accounts SET is_default = 0 WHERE is_default = 1 AND id <> ?",
+            "UPDATE claude_accounts SET is_default = 1 WHERE id = ?",
+        ),
+        AccountTable::Codex => (
+            "SELECT is_default FROM codex_accounts WHERE id = ?",
+            "UPDATE codex_accounts SET is_default = 0 WHERE is_default = 1 AND id <> ?",
+            "UPDATE codex_accounts SET is_default = 1 WHERE id = ?",
+        ),
+        AccountTable::Google => (
+            "SELECT is_default FROM google_accounts WHERE id = ?",
+            "UPDATE google_accounts SET is_default = 0 WHERE is_default = 1 AND id <> ?",
+            "UPDATE google_accounts SET is_default = 1 WHERE id = ?",
+        ),
+    };
+    let current: Option<i64> = sqlx::query_scalar(is_default)
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if current.is_none_or(|d| d != 0) {
+        return Ok(false);
+    }
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    for sql in [clear, set] {
+        sqlx::query(sql)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    if !matches!(table, AccountTable::Google) {
+        crate::runs::warm::release_all();
+    }
+    Ok(true)
 }
 
 /// An imported Claude / Codex account id: empty (a new one is minted) or a
@@ -3454,7 +4137,7 @@ async fn import_project(
 
     let (id, mut outcome) = match local {
         Some(id) => {
-            let changed = update_project_row(db, &id, entry).await?;
+            let changed = update_project_row(db, &id, entry, ProjectApply::Merge).await?;
             (
                 id,
                 if changed {
@@ -3465,88 +4148,15 @@ async fn import_project(
             )
         }
         None => {
-            let github = id_by_label(db, "github_accounts", &entry.github_account).await?;
-            let gitlab = id_by_label(db, "gitlab_accounts", &entry.gitlab_account).await?;
-            let aws = id_by_label(db, "aws_accounts", &entry.aws_account).await?;
-            let azure = id_by_label(db, "azure_accounts", &entry.azure_account).await?;
-            let cloudflare = id_by_label(db, "cloudflare_accounts", &entry.cloudflare_account).await?;
-            let claude = id_by_label(db, "claude_accounts", &entry.claude_account).await?;
-            let id = free_id(db, "projects", &entry.id).await;
-            let position: i64 =
-                sqlx::query_scalar("SELECT COALESCE(MAX(position), -1) + 1 FROM projects")
-                    .fetch_one(db)
-                    .await
-                    .map_err(err)?;
-            sqlx::query(
-                "INSERT INTO projects (id, name, path, github_owner, github_repo, default_engine, \
-                 created_at, position, \
-                 github_account_id, gitlab_account_id, aws_account_id, \
-                 azure_account_id, cloudflare_account_id, claude_account_id) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(&id)
-            .bind(&entry.name)
-            .bind(&path)
-            .bind(&entry.github_owner)
-            .bind(&entry.github_repo)
-            .bind(&entry.default_engine)
-            .bind(&entry.created_at)
-            .bind(position)
-            .bind(&github)
-            .bind(&gitlab)
-            .bind(&aws)
-            .bind(&azure)
-            .bind(&cloudflare)
-            .bind(&claude)
-            .execute(db)
-            .await
-            .map_err(err)?;
-            link_project_board(db, &id, entry).await?;
+            let id = insert_project_row(db, entry, &path).await?;
+            update_project_row(db, &id, entry, ProjectApply::Merge).await?;
             (id, Upsert::Created)
         }
     };
-    let mut touched = false;
-
-    for repo in &entry.repos {
-        let exists: Option<String> = sqlx::query_scalar(
-            "SELECT id FROM repos WHERE project_id = ? AND (path = ? OR name = ?) LIMIT 1",
-        )
-        .bind(&id)
-        .bind(&repo.path)
-        .bind(&repo.name)
-        .fetch_optional(db)
-        .await
-        .map_err(err)?;
-        if exists.is_some() {
-            continue;
-        }
-        let provider = if repo.provider.is_empty() {
-            "github"
-        } else {
-            repo.provider.as_str()
-        };
-        sqlx::query(
-            "INSERT INTO repos (id, project_id, name, path, github_owner, github_repo, created_at, \
-             provider, gitlab_project_path, gitlab_project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(&id)
-        .bind(&repo.name)
-        .bind(&repo.path)
-        .bind(&repo.github_owner)
-        .bind(&repo.github_repo)
-        .bind(&repo.created_at)
-        .bind(provider)
-        .bind(&repo.gitlab_project_path)
-        .bind(repo.gitlab_project_id)
-        .execute(db)
-        .await
-        .map_err(err)?;
-        touched = true;
-    }
+    let mut touched = apply_project_repos(db, &id, entry, ProjectApply::Merge).await?;
 
     let mut links = Vec::new();
-    touched |= apply_project_links(db, &id, entry, &mut links).await?;
+    touched |= apply_project_links(db, &id, entry, ProjectApply::Merge, &mut links).await?;
     warnings.extend(links.iter().map(ToString::to_string));
 
     if touched && outcome == Upsert::Unchanged {
@@ -3555,61 +4165,248 @@ async fn import_project(
     Ok((outcome, id, warnings))
 }
 
-/// Overwrite the project row's settings (engine, GitHub repo / board, default accounts) with
-/// `entry`. Values the export left empty, or accounts unknown here, keep the local ones. Returns
-/// whether anything changed.
+/// How a project entry lands on a local project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectApply {
+    /// Backup import: adds, never removes; a value the export left empty keeps the local one.
+    Merge,
+    /// Device sync: exactly the source's name, settings, links and repos. A value cleared there
+    /// is cleared here when the entry lists every field (`complete`); an account / board not on
+    /// this machine keeps the local one.
+    Exact,
+}
+
+/// Insert a bare project row for `entry` at `path` (its settings and links come after, from
+/// [`update_project_row`] / [`apply_project_links`]). Its id is the entry's when free here. A
+/// path another project already has here is refused (paths are unique).
+pub(crate) async fn insert_project_row(db: &Db, entry: &ProjectEntry, path: &str) -> Result<String, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    if let Some(other) = id_by(db, "projects", "path", path).await? {
+        let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id = ?")
+            .bind(&other)
+            .fetch_one(db)
+            .await
+            .map_err(err)?;
+        return Err(format!("folder {path} is already project '{name}' here"));
+    }
+    let id = free_id(db, "projects", &entry.id).await;
+    let position: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(position), -1) + 1 FROM projects")
+        .fetch_one(db)
+        .await
+        .map_err(err)?;
+    let created_at = if entry.created_at.is_empty() {
+        chrono::Utc::now().to_rfc3339()
+    } else {
+        entry.created_at.clone()
+    };
+    sqlx::query(
+        "INSERT INTO projects (id, name, path, default_engine, created_at, position) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&entry.name)
+    .bind(path)
+    .bind(&entry.default_engine)
+    .bind(&created_at)
+    .bind(position)
+    .execute(db)
+    .await
+    .map_err(err)?;
+    Ok(id)
+}
+
+/// Overwrite the project row's settings (engine, GitHub repo / board, default accounts, worktree
+/// defaults; with [`ProjectApply::Exact`] also its name) with `entry`. Accounts unknown here keep
+/// the local ones; how an empty value lands depends on `mode`. Returns whether anything changed.
 pub(crate) async fn update_project_row(
     db: &Db,
     id: &str,
     entry: &ProjectEntry,
+    mode: ProjectApply,
 ) -> Result<bool, String> {
     let err = |e: sqlx::Error| e.to_string();
-    let github = id_by_label(db, "github_accounts", &entry.github_account).await?;
-    let gitlab = id_by_label(db, "gitlab_accounts", &entry.gitlab_account).await?;
-    let aws = id_by_label(db, "aws_accounts", &entry.aws_account).await?;
-    let azure = id_by_label(db, "azure_accounts", &entry.azure_account).await?;
-    let cloudflare = id_by_label(db, "cloudflare_accounts", &entry.cloudflare_account).await?;
-    let claude = id_by_label(db, "claude_accounts", &entry.claude_account).await?;
+    let exact = mode == ProjectApply::Exact;
+    let clears = exact && entry.complete;
+    // (column, None = keep the local value | Some(value) = set it).
+    let mut sets: Vec<(&str, Option<Option<String>>)> = vec![("default_engine", Some(Some(entry.default_engine.clone())))];
+    if exact && !entry.name.trim().is_empty() {
+        sets.push(("name", Some(Some(entry.name.clone()))));
+    }
+    let plain = |v: &Option<String>| (v.is_some() || clears).then(|| v.clone());
+    sets.push(("github_owner", plain(&entry.github_owner)));
+    sets.push(("github_repo", plain(&entry.github_repo)));
+    sets.push(("worktree_base_branch", plain(&entry.worktree_base_branch)));
+    sets.push(("worktree_setup_cmd", plain(&entry.worktree_setup_cmd)));
+    for (col, table, label) in [
+        ("github_account_id", "github_accounts", &entry.github_account),
+        ("gitlab_account_id", "gitlab_accounts", &entry.gitlab_account),
+        ("aws_account_id", "aws_accounts", &entry.aws_account),
+        ("azure_account_id", "azure_accounts", &entry.azure_account),
+        ("cloudflare_account_id", "cloudflare_accounts", &entry.cloudflare_account),
+        ("claude_account_id", "claude_accounts", &entry.claude_account),
+        ("codex_account_id", "codex_accounts", &entry.codex_account),
+    ] {
+        let value = match label {
+            None if clears => Some(None),
+            None => None,
+            // An account not on this machine keeps the local link.
+            Some(label) => id_by(db, table, "label", label).await?.map(Some),
+        };
+        sets.push((col, value));
+    }
+    let mut changed = false;
+    for (col, value) in sets {
+        let Some(value) = value else { continue };
+        changed |= sqlx::query(&format!("UPDATE projects SET {col} = ? WHERE id = ? AND {col} IS NOT ?"))
+            .bind(&value)
+            .bind(id)
+            .bind(&value)
+            .execute(db)
+            .await
+            .map_err(err)?
+            .rows_affected()
+            > 0;
+    }
+    let no_board = entry.github_project_board_url.as_deref().map_or(true, str::is_empty);
+    let board = if clears && no_board {
+        sqlx::query("UPDATE projects SET github_board_id = NULL WHERE id = ? AND github_board_id IS NOT NULL")
+            .bind(id)
+            .execute(db)
+            .await
+            .map_err(err)?
+            .rows_affected()
+            > 0
+    } else {
+        link_project_board(db, id, entry).await?
+    };
+    Ok(board || changed)
+}
 
-    // Account links only move when the imported account exists here.
-    let changed = sqlx::query(
-        "UPDATE projects SET default_engine = ?, github_owner = COALESCE(?, github_owner), \
-         github_repo = COALESCE(?, github_repo), \
-         github_account_id = COALESCE(?, github_account_id), \
-         gitlab_account_id = COALESCE(?, gitlab_account_id), \
-         aws_account_id = COALESCE(?, aws_account_id), \
-         azure_account_id = COALESCE(?, azure_account_id), \
-         cloudflare_account_id = COALESCE(?, cloudflare_account_id), \
-         claude_account_id = COALESCE(?, claude_account_id) \
-         WHERE id = ? AND (default_engine IS NOT ? \
-         OR (? IS NOT NULL AND github_owner IS NOT ?) OR (? IS NOT NULL AND github_repo IS NOT ?) \
-         OR (? IS NOT NULL AND github_account_id IS NOT ?) \
-         OR (? IS NOT NULL AND gitlab_account_id IS NOT ?) \
-         OR (? IS NOT NULL AND aws_account_id IS NOT ?) \
-         OR (? IS NOT NULL AND azure_account_id IS NOT ?) \
-         OR (? IS NOT NULL AND cloudflare_account_id IS NOT ?) \
-         OR (? IS NOT NULL AND claude_account_id IS NOT ?))",
-    );
-    let values = [
-        &entry.github_owner,
-        &entry.github_repo,
-        &github,
-        &gitlab,
-        &aws,
-        &azure,
-        &cloudflare,
-        &claude,
-    ];
-    let mut q = changed.bind(&entry.default_engine);
-    for v in values {
-        q = q.bind(v);
+/// A repo's identity across machines: its GitHub / GitLab repo key, else its name.
+pub(crate) fn repo_identity(r: &RepoEntry) -> String {
+    let src = crate::device_sync::project_match::RepoKeySource::from(r);
+    crate::device_sync::project_match::repo_keys_of(None, None, &[src], "")
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| format!("name:{}", r.name.trim().to_lowercase()))
+}
+
+/// Give project `id` the entry's repos. [`ProjectApply::Merge`] adds the missing ones (matched
+/// by path or name). [`ProjectApply::Exact`] matches them by repo key (else name): a matched
+/// repo keeps its local path and takes the source's name / provider fields, a missing one is
+/// added at the entry's path, and a local repo the entry doesn't have is removed. Returns
+/// whether anything changed.
+pub(crate) async fn apply_project_repos(db: &Db, id: &str, entry: &ProjectEntry, mode: ProjectApply) -> Result<bool, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    let mut touched = false;
+    let insert = |repo: &RepoEntry| {
+        let provider = if repo.provider.is_empty() { "github" } else { repo.provider.as_str() };
+        sqlx::query(
+            "INSERT INTO repos (id, project_id, name, path, github_owner, github_repo, created_at, \
+             provider, gitlab_project_path, gitlab_project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(id.to_string())
+        .bind(repo.name.clone())
+        .bind(repo.path.clone())
+        .bind(repo.github_owner.clone())
+        .bind(repo.github_repo.clone())
+        .bind(repo.created_at.clone())
+        .bind(provider.to_string())
+        .bind(repo.gitlab_project_path.clone())
+        .bind(repo.gitlab_project_id)
+    };
+    if mode == ProjectApply::Merge {
+        for repo in &entry.repos {
+            let exists: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM repos WHERE project_id = ? AND (path = ? OR name = ?) LIMIT 1",
+            )
+            .bind(id)
+            .bind(&repo.path)
+            .bind(&repo.name)
+            .fetch_optional(db)
+            .await
+            .map_err(err)?;
+            if exists.is_none() {
+                insert(repo).execute(db).await.map_err(err)?;
+                touched = true;
+            }
+        }
+        return Ok(touched);
     }
-    q = q.bind(&id).bind(&entry.default_engine);
-    for v in values {
-        q = q.bind(v).bind(v);
+    let local: Vec<(String, RepoEntry)> = sqlx::query(
+        "SELECT id, name, path, github_owner, github_repo, provider, gitlab_project_path, gitlab_project_id, created_at \
+         FROM repos WHERE project_id = ? ORDER BY created_at, id",
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await
+    .map_err(err)?
+    .iter()
+    .map(|r| {
+        (
+            r.get("id"),
+            RepoEntry {
+                name: r.get("name"),
+                path: r.get("path"),
+                github_owner: r.get("github_owner"),
+                github_repo: r.get("github_repo"),
+                provider: r.get("provider"),
+                gitlab_project_path: r.get("gitlab_project_path"),
+                gitlab_project_id: r.get("gitlab_project_id"),
+                created_at: r.get("created_at"),
+            },
+        )
+    })
+    .collect();
+    let mut kept: Vec<&str> = Vec::new();
+    for repo in &entry.repos {
+        let key = repo_identity(repo);
+        let free = |l: &&(String, RepoEntry)| !kept.contains(&l.0.as_str());
+        let found = local
+            .iter()
+            .filter(free)
+            .find(|(_, l)| repo_identity(l) == key)
+            .or_else(|| local.iter().filter(free).find(|(_, l)| l.name == repo.name));
+        match found {
+            Some((rid, _)) => {
+                kept.push(rid);
+                let provider = if repo.provider.is_empty() { "github" } else { repo.provider.as_str() };
+                touched |= sqlx::query(
+                    "UPDATE repos SET name = ?, provider = ?, github_owner = ?, github_repo = ?, \
+                     gitlab_project_path = ?, gitlab_project_id = ? WHERE id = ? AND (name IS NOT ? OR \
+                     provider IS NOT ? OR github_owner IS NOT ? OR github_repo IS NOT ? OR \
+                     gitlab_project_path IS NOT ? OR gitlab_project_id IS NOT ?)",
+                )
+                .bind(&repo.name)
+                .bind(provider)
+                .bind(&repo.github_owner)
+                .bind(&repo.github_repo)
+                .bind(&repo.gitlab_project_path)
+                .bind(repo.gitlab_project_id)
+                .bind(rid)
+                .bind(&repo.name)
+                .bind(provider)
+                .bind(&repo.github_owner)
+                .bind(&repo.github_repo)
+                .bind(&repo.gitlab_project_path)
+                .bind(repo.gitlab_project_id)
+                .execute(db)
+                .await
+                .map_err(err)?
+                .rows_affected()
+                    > 0;
+            }
+            None => {
+                insert(repo).execute(db).await.map_err(err)?;
+                touched = true;
+            }
+        }
     }
-    let changed = q.execute(db).await.map_err(err)?.rows_affected() > 0;
-    Ok(link_project_board(db, id, entry).await? || changed)
+    for (rid, _) in local.iter().filter(|(rid, _)| !kept.contains(&rid.as_str())) {
+        super::projects::remove_repo_inner(db, rid).await?;
+        touched = true;
+    }
+    Ok(touched)
 }
 
 /// Enable the entry's board on the project: the board of that URL under the board's
@@ -3684,18 +4481,24 @@ impl std::fmt::Display for LinkWarning {
 }
 
 /// Switch on for project `id` everything `entry` links to (MCP / VPS servers, git and cloud
-/// accounts, skill / rule groups, skills, rules), matched by name / label. Links are added, never
-/// removed; a link to something missing here becomes a warning. Returns whether anything changed.
+/// accounts, skill / rule groups, skills, rules, claude.ai connector levels), matched by name /
+/// label. [`ProjectApply::Merge`] only adds; [`ProjectApply::Exact`] also removes what the entry
+/// doesn't list (VPS roles included), so the project ends up with exactly the entry's links —
+/// minus the ones whose target isn't here. A link to something missing here becomes a warning.
+/// Returns whether anything changed.
 pub(crate) async fn apply_project_links(
     db: &Db,
     id: &str,
     entry: &ProjectEntry,
+    mode: ProjectApply,
     warnings: &mut Vec<LinkWarning>,
 ) -> Result<bool, String> {
     let err = |e: sqlx::Error| e.to_string();
+    let exact = mode == ProjectApply::Exact;
     let id = id.to_string();
     let mut touched = false;
     let now = chrono::Utc::now().to_rfc3339();
+    let mut want_mcp: Vec<String> = Vec::new();
     for name in &entry.mcp_servers {
         match id_by(db, "mcp_servers", "name", name).await? {
             Some(server_id) => {
@@ -3711,11 +4514,29 @@ pub(crate) async fn apply_project_links(
                 .map_err(err)?
                 .rows_affected()
                     > 0;
+                want_mcp.push(server_id);
             }
             None => warnings.push(LinkWarning::missing("mcpServer", name)),
         }
     }
+    if exact {
+        let have: Vec<String> = sqlx::query_scalar("SELECT server_id FROM project_mcp_servers WHERE project_id = ?")
+            .bind(&id)
+            .fetch_all(db)
+            .await
+            .map_err(err)?;
+        for server_id in have.iter().filter(|h| !want_mcp.contains(h)) {
+            sqlx::query("DELETE FROM project_mcp_servers WHERE project_id = ? AND server_id = ?")
+                .bind(&id)
+                .bind(server_id)
+                .execute(db)
+                .await
+                .map_err(err)?;
+            touched = true;
+        }
+    }
 
+    let mut want_servers: Vec<(String, String)> = Vec::new();
     for link in &entry.servers {
         match id_by(db, "servers", "label", &link.server).await? {
             Some(server_id) => {
@@ -3732,8 +4553,28 @@ pub(crate) async fn apply_project_links(
                 .map_err(err)?
                 .rows_affected()
                     > 0;
+                want_servers.push((server_id, link.role.clone()));
             }
             None => warnings.push(LinkWarning::missing("vpsServer", &link.server)),
+        }
+    }
+    if exact {
+        let have: Vec<(String, String)> =
+            sqlx::query_as("SELECT server_id, role FROM project_servers WHERE project_id = ?")
+                .bind(&id)
+                .fetch_all(db)
+                .await
+                .map_err(err)?;
+        // A role changed there: the old (server, role) row goes, the new one was added above.
+        for (server_id, role) in have.iter().filter(|h| !want_servers.contains(h)) {
+            sqlx::query("DELETE FROM project_servers WHERE project_id = ? AND server_id = ? AND role = ?")
+                .bind(&id)
+                .bind(server_id)
+                .bind(role)
+                .execute(db)
+                .await
+                .map_err(err)?;
+            touched = true;
         }
     }
 
@@ -3781,19 +4622,33 @@ pub(crate) async fn apply_project_links(
             "azure_accounts" => "azureAccount",
             _ => "cloudflareAccount",
         };
+        let mut want: Vec<String> = Vec::new();
         for label in labels {
             match id_by(db, table, "label", label).await? {
                 Some(account_id) => {
                     touched |= super::project_git_accounts::enable(db, provider, &id, &account_id)
                         .await?;
+                    want.push(account_id);
                 }
                 None => warnings.push(LinkWarning::missing(kind, label)),
+            }
+        }
+        if exact {
+            let have: Vec<String> = sqlx::query_scalar(&format!("SELECT account_id FROM project_{table} WHERE project_id = ?"))
+                .bind(&id)
+                .fetch_all(db)
+                .await
+                .map_err(err)?;
+            for account_id in have.iter().filter(|h| !want.contains(h)) {
+                super::project_git_accounts::set_enabled(db, provider, &id, account_id, false).await?;
+                touched = true;
             }
         }
         super::project_git_accounts::repair_defaults(db, provider, Some(&id)).await?;
     }
 
-    // Groups first: enabling one applies its members (as group-owned, not manual).
+    // Groups first: enabling one applies its members (as group-owned, not manual); disabling one
+    // removes the members nothing else keeps.
     for (kind, names) in [
         (GroupKind::Skill, &entry.skill_groups),
         (GroupKind::Rule, &entry.rule_groups),
@@ -3802,23 +4657,40 @@ pub(crate) async fn apply_project_links(
             GroupKind::Skill => ("skill_groups", "project_skill_groups", "skillGroup"),
             GroupKind::Rule => ("rule_groups", "project_rule_groups", "ruleGroup"),
         };
+        let mut want: Vec<String> = Vec::new();
         for name in names {
-            let Some(group_id) = id_by(db, groups_table, "name", name).await? else {
-                warnings.push(LinkWarning::missing(missing_kind, name));
-                continue;
-            };
+            match id_by(db, groups_table, "name", name).await? {
+                Some(group_id) => want.push(group_id),
+                None => warnings.push(LinkWarning::missing(missing_kind, name)),
+            }
+        }
+        if exact {
+            let have: Vec<String> = sqlx::query_scalar(&format!("SELECT group_id FROM {link_table} WHERE project_id = ?"))
+                .bind(&id)
+                .fetch_all(db)
+                .await
+                .map_err(err)?;
+            for group_id in have.iter().filter(|h| !want.contains(h)) {
+                let out = crate::commands::groups::disable_group_for_project_inner(db, kind, &id, group_id).await?;
+                for failure in out.failures {
+                    warnings.push(LinkWarning::failed(&failure.item_name, failure.error));
+                }
+                touched = true;
+            }
+        }
+        for group_id in &want {
             let enabled: Option<i64> = sqlx::query_scalar(&format!(
                 "SELECT 1 FROM {link_table} WHERE project_id = ? AND group_id = ?"
             ))
             .bind(&id)
-            .bind(&group_id)
+            .bind(group_id)
             .fetch_optional(db)
             .await
             .map_err(err)?;
             if enabled.is_some() {
                 continue;
             }
-            let applied = crate::commands::groups::enable_group(db, kind, &id, &group_id).await?;
+            let applied = crate::commands::groups::enable_group(db, kind, &id, group_id).await?;
             for failure in applied.failures {
                 warnings.push(LinkWarning::failed(&failure.item_name, failure.error));
             }
@@ -3827,10 +4699,10 @@ pub(crate) async fn apply_project_links(
     }
 
     for (is_skill, items) in [(true, &entry.skills), (false, &entry.rules)] {
-        let (items_table, link_table, item_col, missing_kind) = if is_skill {
-            ("skills", "project_skills", "skill_id", "skill")
+        let (items_table, link_table, item_col, missing_kind, group_kind) = if is_skill {
+            ("skills", "project_skills", "skill_id", "skill", GroupKind::Skill)
         } else {
-            ("rules", "project_rules", "rule_id", "rule")
+            ("rules", "project_rules", "rule_id", "rule", GroupKind::Rule)
         };
         for item in items {
             let Some(item_id) = id_by(db, items_table, "name", &item.name).await? else {
@@ -3847,6 +4719,21 @@ pub(crate) async fn apply_project_links(
             .map_err(err)?;
             // Already applied (and at least as "manual" as the export says).
             if manual.is_some_and(|m| m != 0 || !item.manual) {
+                // Exact: hand-picked here but only group-owned there — drop the manual flag when
+                // an enabled group still keeps it.
+                if exact
+                    && manual == Some(1)
+                    && !item.manual
+                    && crate::commands::groups::claimed_by_enabled_group(db, group_kind, &id, &item_id).await?
+                {
+                    sqlx::query(&format!("UPDATE {link_table} SET manual = 0 WHERE project_id = ? AND {item_col} = ?"))
+                        .bind(&id)
+                        .bind(&item_id)
+                        .execute(db)
+                        .await
+                        .map_err(err)?;
+                    touched = true;
+                }
                 continue;
             }
             let applied = if is_skill {
@@ -3860,6 +4747,74 @@ pub(crate) async fn apply_project_links(
                 Err(e) => warnings.push(LinkWarning::failed(&item.name, e)),
             }
         }
+        if exact {
+            let have: Vec<(String, String)> = sqlx::query_as(&format!(
+                "SELECT l.{item_col}, i.name FROM {link_table} l JOIN {items_table} i ON i.id = l.{item_col} WHERE l.project_id = ?"
+            ))
+            .bind(&id)
+            .fetch_all(db)
+            .await
+            .map_err(err)?;
+            for (item_id, name) in have.iter().filter(|(_, n)| !items.iter().any(|i| &i.name == n)) {
+                let r = if is_skill {
+                    crate::commands::projects::unlink_skill_from_project(db, &id, item_id).await
+                } else {
+                    rules::unlink_rule_from_project(db, &id, item_id).await
+                };
+                match r {
+                    Ok(()) => touched = true,
+                    Err(e) => warnings.push(LinkWarning::failed(name, e)),
+                }
+            }
+        }
+    }
+
+    // claude.ai connector levels: only for connectors this machine knows (seen on one of its
+    // Claude accounts); the others wait until they show up here.
+    let mut want_conn: Vec<&str> = Vec::new();
+    for c in &entry.claude_connectors {
+        if !matches!(c.access.as_str(), "off" | "read" | "full") {
+            continue;
+        }
+        if id_by(db, "claude_connectors", "id", &c.id).await?.is_none() {
+            let name = if c.name.is_empty() { &c.id } else { &c.name };
+            warnings.push(LinkWarning::missing("claudeConnector", name));
+            continue;
+        }
+        want_conn.push(&c.id);
+        let sql = if exact {
+            "INSERT INTO project_claude_connectors (project_id, connector_id, access) VALUES (?, ?, ?) \
+             ON CONFLICT (project_id, connector_id) DO UPDATE SET access = excluded.access \
+             WHERE project_claude_connectors.access IS NOT excluded.access"
+        } else {
+            "INSERT OR IGNORE INTO project_claude_connectors (project_id, connector_id, access) VALUES (?, ?, ?)"
+        };
+        touched |= sqlx::query(sql)
+            .bind(&id)
+            .bind(&c.id)
+            .bind(&c.access)
+            .execute(db)
+            .await
+            .map_err(err)?
+            .rows_affected()
+            > 0;
+    }
+    // An older peer doesn't send them: its silence clears nothing.
+    if exact && entry.complete {
+        let have: Vec<String> = sqlx::query_scalar("SELECT connector_id FROM project_claude_connectors WHERE project_id = ?")
+            .bind(&id)
+            .fetch_all(db)
+            .await
+            .map_err(err)?;
+        for cid in have.iter().filter(|h| !want_conn.contains(&h.as_str())) {
+            sqlx::query("DELETE FROM project_claude_connectors WHERE project_id = ? AND connector_id = ?")
+                .bind(&id)
+                .bind(cid)
+                .execute(db)
+                .await
+                .map_err(err)?;
+            touched = true;
+        }
     }
 
     Ok(touched)
@@ -3868,6 +4823,102 @@ pub(crate) async fn apply_project_links(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn inputs<'a>(entries: &[&'a AwsEntry], payload: &SecretPayload) -> Vec<AwsProfileInput<'a>> {
+        entries.iter().map(|e| AwsProfileInput::from_payload(e, payload)).collect()
+    }
+
+    fn scratch_aws(tag: &str) -> PathBuf {
+        std::env::temp_dir()
+            .join(format!(
+                "devdy-aws-{tag}-{}-{}",
+                std::process::id(),
+                chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            ))
+            .join(".aws")
+            .join("config")
+    }
+
+    fn aws_entry(v: serde_json::Value) -> AwsEntry {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// A role profile sourcing from an access-key profile travels with the source's keys
+    /// (sealed payload, `aws_source_keys`) and is recreated whole.
+    #[test]
+    fn role_chain_profiles_are_recreated_with_their_source_keys() {
+        let path = scratch_aws("role-chain");
+        let entry = aws_entry(serde_json::json!({
+            "id": "r1", "label": "prod", "auth_method": "profile", "region": "eu-west-1",
+            "profile_name": "prod-admin",
+            "profile_config": {
+                "profile": { "role_arn": "arn:aws:iam::111122223333:role/Admin", "source_profile": "base", "region": "eu-west-1" },
+                "sources": { "base": { "profile": { "region": "eu-west-1" } } }
+            }
+        }));
+        let payload: SecretPayload = serde_json::from_value(serde_json::json!({
+            "aws_source_keys": { "r1": { "base": { "accessKeyId": "AKIAEXAMPLEBASE00001", "secretAccessKey": "base/Secret" } } }
+        }))
+        .unwrap();
+        // Without the source's keys nothing is written.
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry], &SecretPayload::default()));
+        assert!(out[0].result.is_err(), "{:?}", out[0].result);
+        assert!(!path.exists());
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry], &payload));
+        assert_eq!(out[0].result, Ok(ProfileMerge::Added));
+        assert!(!out[0].needs_login && !out[0].has_keys && !out[0].not_carried);
+        let config = std::fs::read_to_string(&path).unwrap();
+        let back = crate::commands::aws_sso::profile_def_from_text(&config, "prod-admin").unwrap();
+        assert_eq!(Some(back), entry.profile_config);
+        let creds = std::fs::read_to_string(path.with_file_name("credentials")).unwrap();
+        assert!(creds.contains("[base]\naws_access_key_id = AKIAEXAMPLEBASE00001\n"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
+
+    /// Another machine's `default` profile is written under a Devdy name (this machine keeps
+    /// its own default) and the account is pointed at it.
+    #[tokio::test]
+    async fn a_default_profile_is_written_under_a_devdy_name() {
+        let path = scratch_aws("default");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mine = "[default]\nregion = us-east-1\n";
+        std::fs::write(&path, mine).unwrap();
+        let entry = aws_entry(serde_json::json!({
+            "id": "d1", "label": "Team Prod", "auth_method": "profile", "region": "eu-west-1",
+            "profile_name": "default",
+            "profile_config": { "profile": {
+                "sso_start_url": "https://corp.awsapps.com/start", "sso_region": "eu-west-1",
+                "sso_account_id": "111122223333", "sso_role_name": "Admin"
+            } }
+        }));
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry], &SecretPayload::default()));
+        assert_eq!(out[0].result, Ok(ProfileMerge::Added));
+        assert_eq!(out[0].profile, "devdy-team-prod");
+        assert_eq!(out[0].renamed_from.as_deref(), Some("default"));
+        assert_eq!(out[0].login_profile, "devdy-team-prod");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(mine) && text.contains("[profile devdy-team-prod]"), "{text}");
+
+        let db = test_db().await;
+        sqlx::query("INSERT INTO aws_accounts (id, label, auth_method, region, profile_name, created_at) VALUES ('x', 'Team Prod', 'profile', 'eu-west-1', 'default', 'c')")
+            .execute(&db)
+            .await
+            .unwrap();
+        apply_aws_profile_renames(&db, &out).await.unwrap();
+        let name: String = sqlx::query_scalar("SELECT profile_name FROM aws_accounts WHERE id = 'x'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(name, "devdy-team-prod");
+
+        // This machine's default already is that profile: kept, nothing renamed.
+        let same = "[default]\nsso_start_url = https://corp.awsapps.com/start\nsso_region = eu-west-1\nsso_account_id = 111122223333\nsso_role_name = Admin\n";
+        std::fs::write(&path, same).unwrap();
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry], &SecretPayload::default()));
+        assert_eq!((out[0].profile.as_str(), &out[0].result), ("default", &Ok(ProfileMerge::Unchanged)));
+        assert!(out[0].renamed_from.is_none());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+    }
 
     /// Import path for an access-key profile: keys come from the sealed payload
     /// (`aws_keys`, keyed by the exported account id) and land in `credentials`.
@@ -3897,11 +4948,11 @@ mod tests {
         .unwrap();
 
         // Without the keys nothing is written for it.
-        let out = ensure_aws_profiles_at(&path, &[&entry], &old.aws_keys);
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry], &old));
         assert!(out[0].result.is_err());
         assert!(!path.exists());
 
-        let out = ensure_aws_profiles_at(&path, &[&entry], &payload.aws_keys);
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry], &payload));
         assert_eq!(out[0].result, Ok(ProfileMerge::Added));
         assert!(!out[0].needs_login);
         let creds = std::fs::read_to_string(path.with_file_name("credentials")).unwrap();
@@ -3946,8 +4997,11 @@ mod tests {
         .unwrap();
         assert!(legacy.profile_config.is_none());
 
-        let out = ensure_aws_profiles_at(&path, &[&entry, &legacy], &BTreeMap::new());
-        assert_eq!(out.len(), 1);
+        let none = SecretPayload::default();
+        let out = ensure_aws_profiles_at(&path, &inputs(&[&entry, &legacy], &none));
+        // The legacy entry carried no definition and this machine lacks the profile: said so.
+        assert_eq!(out.len(), 2);
+        assert!(out[1].not_carried && out[1].profile == "malme" && out[1].account == "malme");
         assert_eq!(out[0].account, "yahagi-admin");
         assert_eq!(out[0].profile, "malme-sso-ps-admin-229015218011");
         assert_eq!(out[0].start_url, "https://d-956795daf5.awsapps.com/start/");
@@ -3957,7 +5011,7 @@ mod tests {
         assert!(text.contains("[profile malme-sso-ps-admin-229015218011]"));
         assert!(text.contains("[sso-session yahagi-admin]"));
         // Importing again changes nothing.
-        let again = ensure_aws_profiles_at(&path, &[&entry], &BTreeMap::new());
+        let again = ensure_aws_profiles_at(&path, &inputs(&[&entry], &none));
         assert_eq!(again[0].result, Ok(ProfileMerge::Unchanged));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         let _ = std::fs::remove_dir_all(&dir);
@@ -3997,13 +5051,98 @@ mod tests {
         pool
     }
 
+    /// The default Claude / Codex / Google account follows the bundle: a new one only when this
+    /// machine has none, an existing one when its copy is taken. Claude's provider / auth method
+    /// only fill what this machine has not detected.
+    #[tokio::test]
+    async fn default_accounts_follow_the_bundle() {
+        let db = test_db().await;
+        let app_data = std::env::temp_dir().join(format!("devdy-acct-default-{}", Uuid::new_v4()));
+        let default_of = |table: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(&format!("SELECT label FROM {table} WHERE is_default = 1"))
+                    .fetch_all(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        sqlx::query(
+            "INSERT INTO claude_accounts (id, label, config_dir, status, is_default, auth_method, created_at) \
+             VALUES ('11111111-1111-4111-8111-111111111111', 'home', '/x/home', 'ok', 1, 'oauth_token', 'c')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let work = |is_default| ClaudeEntry {
+            id: "22222222-2222-4222-8222-222222222222".into(),
+            label: "work".into(),
+            is_default,
+            api_provider: Some("firstParty".into()),
+            auth_method: Some("claude.ai".into()),
+        };
+        // New, default there, but this machine has a default: it stays.
+        assert!(matches!(import_claude(Some(&app_data), &db, &work(true)).await, Ok(Upsert::Created)));
+        assert_eq!(default_of("claude_accounts").await, ["home"]);
+        let provider: Option<String> = sqlx::query_scalar("SELECT api_provider FROM claude_accounts WHERE label = 'work'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(provider.as_deref(), Some("firstParty"));
+        // Taken again (existing): the default moves.
+        assert!(matches!(import_claude(Some(&app_data), &db, &work(true)).await, Ok(Upsert::Updated)));
+        assert_eq!(default_of("claude_accounts").await, ["work"]);
+        assert!(matches!(import_claude(Some(&app_data), &db, &work(true)).await, Ok(Upsert::Unchanged)));
+        // Not the default there: never clears it here.
+        assert!(matches!(import_claude(Some(&app_data), &db, &work(false)).await, Ok(Upsert::Unchanged)));
+        assert_eq!(default_of("claude_accounts").await, ["work"]);
+        // A detected value is never overwritten; a missing one is filled.
+        let home = ClaudeEntry {
+            id: "11111111-1111-4111-8111-111111111111".into(),
+            label: "home".into(),
+            is_default: false,
+            api_provider: Some("bedrock".into()),
+            auth_method: Some("api_key".into()),
+        };
+        assert!(matches!(import_claude(Some(&app_data), &db, &home).await, Ok(Upsert::Updated)));
+        let (provider, method): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT api_provider, auth_method FROM claude_accounts WHERE label = 'home'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!((provider.as_deref(), method.as_deref()), (Some("bedrock"), Some("oauth_token")));
+
+        // Codex: no default here yet → the new default one takes it; a second one doesn't.
+        let codex = |id: &str, label: &str, is_default| CodexEntry { id: id.into(), label: label.into(), is_default };
+        let a = codex("33333333-3333-4333-8333-333333333333", "a", true);
+        let b = codex("44444444-4444-4444-8444-444444444444", "b", true);
+        assert!(matches!(import_codex(Some(&app_data), &db, &a).await, Ok(Upsert::Created)));
+        assert!(matches!(import_codex(Some(&app_data), &db, &b).await, Ok(Upsert::Created)));
+        assert_eq!(default_of("codex_accounts").await, ["a"]);
+        assert!(matches!(import_codex(Some(&app_data), &db, &b).await, Ok(Upsert::Updated)));
+        assert_eq!(default_of("codex_accounts").await, ["b"]);
+
+        // Google: an existing account taken as the default there becomes it here.
+        sqlx::query(
+            "INSERT INTO google_accounts (id, label, email, is_default, created_at) VALUES \
+             ('g1', 'one', 'one@example.com', 1, 'c'), ('g2', 'two', 'two@example.com', 0, 'c')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let two = GoogleEntry { id: "g2".into(), label: "two".into(), email: Some("two@example.com".into()), scope: None, is_default: true };
+        assert!(matches!(import_google(&db, &two, None).await, Ok(Upsert::Updated)));
+        assert_eq!(default_of("google_accounts").await, ["two"]);
+        let _ = std::fs::remove_dir_all(&app_data);
+    }
+
     #[tokio::test]
     async fn account_imports_only_take_uuid_ids() {
         let db = test_db().await;
         let app_data = std::env::temp_dir().join(format!("devdy-acct-import-{}", Uuid::new_v4()));
         for bad in ["../../etc", "c1", "a/b", "00000000000040008000000000000001"] {
-            let claude = ClaudeEntry { id: bad.into(), label: format!("cl {bad}") };
-            let codex = CodexEntry { id: bad.into(), label: format!("cx {bad}") };
+            let claude = ClaudeEntry { id: bad.into(), label: format!("cl {bad}"), is_default: false, api_provider: None, auth_method: None };
+            let codex = CodexEntry { id: bad.into(), label: format!("cx {bad}"), is_default: false };
             assert!(matches!(import_claude(Some(&app_data), &db, &claude).await, Ok(Upsert::Unchanged)));
             assert!(matches!(import_codex(Some(&app_data), &db, &codex).await, Ok(Upsert::Unchanged)));
         }
@@ -4015,10 +5154,10 @@ mod tests {
         assert!(!app_data.join("etc").exists());
 
         let id = Uuid::new_v4().to_string();
-        let ok = CodexEntry { id: id.clone(), label: "Work".into() };
+        let ok = CodexEntry { id: id.clone(), label: "Work".into(), is_default: false };
         assert!(matches!(import_codex(Some(&app_data), &db, &ok).await, Ok(Upsert::Created)));
         assert!(app_data.join("codex-accounts").join(&id).join("config.toml").exists());
-        let claude = ClaudeEntry { id: String::new(), label: "Fresh".into() };
+        let claude = ClaudeEntry { id: String::new(), label: "Fresh".into(), is_default: false, api_provider: None, auth_method: None };
         assert!(matches!(import_claude(Some(&app_data), &db, &claude).await, Ok(Upsert::Created)));
         let _ = std::fs::remove_dir_all(&app_data);
     }
@@ -4234,6 +5373,8 @@ mod tests {
             slack_threads: threads,
             slack_users: users,
             slack_channels: channels,
+            slack_accounts: vec![],
+            slack_customers: vec![],
             projects: vec![],
             home_dir: None,
             secrets: None,
@@ -4531,5 +5672,311 @@ mod tests {
         let mut sealed = seal(&payload, "password1").unwrap();
         sealed.memlimit = 64 * 1024 * 1024 * 1024;
         assert!(open_sealed(&sealed, "password1").is_err());
+    }
+
+    // ---- VPS collect + import ------------------------------------------------
+
+    /// A user-path key (readable) is promoted to a managed key when exporting with secrets.
+    #[tokio::test]
+    async fn collect_vps_carries_user_path_key_bytes_as_managed() {
+        crate::secrets::use_memory_store_for_tests();
+        let dir = std::env::temp_dir().join(format!("devdy-vps-collect-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Write a fake key at a user path (outside Devdy's managed dir).
+        let key_path = dir.join("id_ed25519");
+        std::fs::write(&key_path, b"FAKE-KEY-BYTES").unwrap();
+
+        let db = test_db().await;
+        let srv_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO servers (id, label, host, port, username, auth_method, private_key_path, created_at) \
+             VALUES (?, 'prod', 'h', 22, 'root', 'key', ?, 'now')",
+        )
+        .bind(&srv_id)
+        .bind(key_path.to_string_lossy().as_ref())
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // Managed key dir is different from the user path dir, so the key is "user-path".
+        let managed_dir = dir.join("devdy-app-data");
+        let mut secret = SecretPayload::default();
+
+        let entries = collect_vps(Some(&managed_dir), &db, true, true, &mut secret).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        let e = &entries[0];
+        // User-path key with bytes readable → promoted to managed.
+        assert!(e.managed_key, "readable user-path key should be promoted to managed");
+        assert!(e.private_key_path.is_none(), "managed entry has no path in export");
+
+        // Bytes landed in the secret payload.
+        let entry = secret.servers.get(&srv_id).expect("secret entry must exist");
+        let decoded = B64.decode(entry.key_data.as_deref().unwrap()).unwrap();
+        assert_eq!(decoded, b"FAKE-KEY-BYTES");
+        assert_eq!(entry.key_file_name.as_deref(), Some("id_ed25519"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A user-path key that cannot be read is exported as-is (path only, not managed).
+    #[tokio::test]
+    async fn collect_vps_unreadable_user_path_key_stays_as_path() {
+        crate::secrets::use_memory_store_for_tests();
+        let db = test_db().await;
+        let srv_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO servers (id, label, host, port, username, auth_method, private_key_path, created_at) \
+             VALUES (?, 'staging', 'h', 22, 'root', 'key', '/nonexistent/id_rsa', 'now')",
+        )
+        .bind(&srv_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let managed_dir = std::path::Path::new("/nonexistent/managed");
+        let mut secret = SecretPayload::default();
+        let entries = collect_vps(Some(managed_dir), &db, true, true, &mut secret).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        let e = &entries[0];
+        assert!(!e.managed_key, "unreadable path → not managed");
+        assert_eq!(e.private_key_path.as_deref(), Some("/nonexistent/id_rsa"));
+        // No key_data in secret.
+        assert!(secret.servers.get(&srv_id).is_none_or(|s| s.key_data.is_none()));
+    }
+
+    /// Without a password (with_secrets=false) user-path keys are never promoted.
+    #[tokio::test]
+    async fn collect_vps_without_secrets_never_promotes_user_path_key() {
+        crate::secrets::use_memory_store_for_tests();
+        let dir = std::env::temp_dir().join(format!("devdy-vps-nopw-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_path = dir.join("id_rsa");
+        std::fs::write(&key_path, b"RSA-BYTES").unwrap();
+
+        let db = test_db().await;
+        let srv_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO servers (id, label, host, port, username, auth_method, private_key_path, created_at) \
+             VALUES (?, 'dev', 'h', 22, 'dev', 'key', ?, 'now')",
+        )
+        .bind(&srv_id)
+        .bind(key_path.to_string_lossy().as_ref())
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let managed_dir = dir.join("app-data");
+        let mut secret = SecretPayload::default();
+        // with_secrets = false → no promotion.
+        let entries = collect_vps(Some(&managed_dir), &db, false, false, &mut secret).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(!entries[0].managed_key, "no secrets export must not promote");
+        assert!(entries[0].private_key_path.is_some(), "path is preserved");
+        assert!(secret.servers.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "Carry personal SSH keys" off: a readable user key file still travels as its path only,
+    /// even when exporting with secrets.
+    #[tokio::test]
+    async fn collect_vps_without_carrying_user_keys_sends_only_the_path() {
+        crate::secrets::use_memory_store_for_tests();
+        let dir = std::env::temp_dir().join(format!("devdy-vps-nocarry-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_path = dir.join("id_ed25519");
+        std::fs::write(&key_path, b"PERSONAL-KEY").unwrap();
+        let db = test_db().await;
+        let srv_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO servers (id, label, host, port, username, auth_method, private_key_path, created_at) \
+             VALUES (?, 'own', 'h', 22, 'root', 'key', ?, 'now')",
+        )
+        .bind(&srv_id)
+        .bind(key_path.to_string_lossy().as_ref())
+        .execute(&db)
+        .await
+        .unwrap();
+        let mut secret = SecretPayload::default();
+        let entries = collect_vps(Some(&dir.join("app-data")), &db, false, true, &mut secret).await.unwrap();
+        assert!(!entries[0].managed_key);
+        assert_eq!(entries[0].private_key_path.as_deref(), Some(key_path.to_string_lossy().as_ref()));
+        assert!(secret.servers.get(&srv_id).is_none_or(|s| s.key_data.is_none()), "no key bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A path-only entry (the source did not carry its key) never replaces the key this
+    /// machine's Keychain holds for that server.
+    #[tokio::test]
+    async fn import_vps_keeps_the_keychain_key_when_only_a_path_arrives() {
+        crate::secrets::use_memory_store_for_tests();
+        let db = test_db().await;
+        let id = Uuid::new_v4().to_string();
+        let label = format!("kept-{}", Uuid::new_v4());
+        sqlx::query(
+            "INSERT INTO servers (id, label, host, port, username, auth_method, created_at, key_storage, public_key) \
+             VALUES (?, ?, 'h', 22, 'u', 'key', 'now', 'keychain', 'ssh-ed25519 AAAA mine')",
+        )
+        .bind(&id)
+        .bind(&label)
+        .execute(&db)
+        .await
+        .unwrap();
+        crate::secrets::set_server_key(&id, "id_mine", b"my-key").unwrap();
+        let entry: VpsEntry = serde_json::from_value(serde_json::json!({
+            "id": "src", "label": label, "host": "h2", "port": 22, "username": "u",
+            "auth_method": "key", "private_key_path": "/Users/a/.ssh/id_theirs", "managed_key": false
+        }))
+        .unwrap();
+        for write_secrets in [false, true] {
+            import_vps(&db, &entry, None, write_secrets).await.unwrap();
+            let (storage, path, public): (Option<String>, Option<String>, Option<String>) =
+                sqlx::query_as("SELECT key_storage, private_key_path, public_key FROM servers WHERE id = ?")
+                    .bind(&id)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+            assert_eq!(storage.as_deref(), Some("keychain"));
+            assert_eq!(path, None);
+            assert_eq!(public.as_deref(), Some("ssh-ed25519 AAAA mine"));
+            let key = crate::secrets::get_server_key(&id).expect("key kept");
+            assert_eq!(key.bytes().unwrap().as_slice(), b"my-key");
+        }
+    }
+
+    /// VpsEntry with managed_key round-trips through JSON (the sync/backup wire format).
+    #[test]
+    fn vps_entry_managed_key_serialises_without_path() {
+        let entry = VpsEntry {
+            id: "srv-1".into(),
+            label: "web".into(),
+            host: "1.2.3.4".into(),
+            port: 22,
+            username: "deploy".into(),
+            auth_method: "key".into(),
+            private_key_path: None,
+            managed_key: true,
+            tags: None,
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        // managed_key: true means the receiver will look for bytes in the secret payload.
+        assert!(json.contains("\"managed_key\":true"));
+        // private_key_path may appear as null; just verify the parsed value is None.
+        let back: VpsEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.managed_key, true);
+        assert!(back.private_key_path.is_none());
+    }
+
+    /// ServerSecretEntry carries key bytes in base64 (never the passphrase in a debug repr).
+    #[test]
+    fn server_secret_entry_key_data_roundtrips() {
+        let key_bytes = b"SSH-PRIVATE-KEY-DATA";
+        let entry = ServerSecretEntry {
+            passphrase: None,
+            key_file_name: Some("id_ed25519".into()),
+            key_data: Some(B64.encode(key_bytes)),
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        // Key data is base64-encoded and survives a round-trip.
+        let back: ServerSecretEntry = serde_json::from_str(&json).unwrap();
+        let decoded = B64.decode(back.key_data.unwrap()).unwrap();
+        assert_eq!(decoded, key_bytes);
+        assert_eq!(back.key_file_name.as_deref(), Some("id_ed25519"));
+    }
+
+    #[tokio::test]
+    async fn import_slack_account_upserts_by_team_id_and_id() {
+        let db = test_db().await;
+        // Verified account: match by team_id.
+        let entry = SlackAccountEntry {
+            id: "acct-1".into(),
+            team_id: Some("T123".into()),
+            team_name: "Acme".into(),
+            host: "acme.slack.com".into(),
+            user_name: Some("alice".into()),
+            is_bot: false,
+        };
+        assert_eq!(import_slack_account(&db, &entry, None).await.unwrap(), Upsert::Created);
+        assert_eq!(import_slack_account(&db, &entry, None).await.unwrap(), Upsert::Unchanged);
+        let changed = SlackAccountEntry { team_name: "Acme Corp".into(), ..entry.clone() };
+        assert_eq!(import_slack_account(&db, &changed, None).await.unwrap(), Upsert::Updated);
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM slack_accounts WHERE team_id = 'T123'")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(n, 1);
+
+        // Unverified account: match by id.
+        let unverified = SlackAccountEntry {
+            id: "unv-1".into(),
+            team_id: None,
+            team_name: "Pending".into(),
+            host: String::new(),
+            user_name: None,
+            is_bot: false,
+        };
+        assert_eq!(import_slack_account(&db, &unverified, None).await.unwrap(), Upsert::Created);
+        assert_eq!(import_slack_account(&db, &unverified, None).await.unwrap(), Upsert::Unchanged);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM slack_accounts").fetch_one(&db).await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn import_slack_customer_upserts_by_composite_key() {
+        let db = test_db().await;
+        sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/tmp/shop', 'c')")
+            .execute(&db).await.unwrap();
+        let entry = SlackCustomerEntry {
+            team_id: "T1".into(),
+            user_id: "U1".into(),
+            project_name: Some("shop".into()),
+            project: None,
+            note: "big client".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let pid = slack_customer_project(&db, &entry).await.unwrap();
+        assert_eq!(pid, Some(Some("p1".to_string())));
+        assert_eq!(import_slack_customer(&db, &entry, pid.clone()).await.unwrap(), Upsert::Created);
+        assert_eq!(import_slack_customer(&db, &entry, pid).await.unwrap(), Upsert::Unchanged);
+        let pid: Option<String> = sqlx::query_scalar("SELECT project_id FROM slack_customers WHERE team_id = 'T1' AND user_id = 'U1'")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(pid.as_deref(), Some("p1"));
+        let updated = SlackCustomerEntry { note: "enterprise".into(), ..entry };
+        assert_eq!(import_slack_customer(&db, &updated, Some(Some("p1".into()))).await.unwrap(), Upsert::Updated);
+    }
+
+    /// Finding 6: a customer whose project is not here (another path and name) keeps its local
+    /// project instead of being unlinked; one that names no project is unlinked.
+    #[tokio::test]
+    async fn slack_customer_with_an_unknown_project_keeps_its_local_link() {
+        let db = test_db().await;
+        sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/here/shop', 'c')")
+            .execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO slack_customers (team_id, user_id, project_id, note, created_at) VALUES ('T1', 'U1', 'p1', 'n', 'c')")
+            .execute(&db).await.unwrap();
+        let entry = SlackCustomerEntry {
+            team_id: "T1".into(),
+            user_id: "U1".into(),
+            project_name: Some("Shop (other machine)".into()),
+            project: Some(ProjectRef { name: "Shop (other machine)".into(), path: "/there/shop".into(), ..Default::default() }),
+            note: "n2".into(),
+            created_at: "c".into(),
+        };
+        let pid = slack_customer_project(&db, &entry).await.unwrap();
+        assert_eq!(pid, None);
+        assert_eq!(import_slack_customer(&db, &entry, pid).await.unwrap(), Upsert::Updated);
+        let project: Option<String> = sqlx::query_scalar("SELECT project_id FROM slack_customers WHERE user_id = 'U1'")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(project.as_deref(), Some("p1"));
+        // Same path elsewhere named differently: matched by path.
+        let by_path = SlackCustomerEntry {
+            project: Some(ProjectRef { name: "renamed".into(), path: "/here/shop".into(), ..Default::default() }),
+            ..entry.clone()
+        };
+        assert_eq!(slack_customer_project(&db, &by_path).await.unwrap(), Some(Some("p1".to_string())));
+        // No project at all there: unlinked here.
+        let none = SlackCustomerEntry { project: None, project_name: None, ..entry };
+        let pid = slack_customer_project(&db, &none).await.unwrap();
+        import_slack_customer(&db, &none, pid).await.unwrap();
+        let project: Option<String> = sqlx::query_scalar("SELECT project_id FROM slack_customers WHERE user_id = 'U1'")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(project, None);
     }
 }

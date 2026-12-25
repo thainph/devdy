@@ -18,28 +18,29 @@ use crate::commands::groups::{self, GroupKind};
 use crate::commands::settings_backup::{
     self as backup, AwsEntry, Bundle, ClaudeEntry, CodexEntry, GithubEntry, GitlabEntry,
     GoogleEntry, GroupEntry, NoteEntry, ProjectEntry, ProjectMatch, RuleEntry, SecretPayload,
-    ServerSecretEntry, SkillEntry, SlackThreadEntry, TodoEntry, Upsert, VpsEntry,
+    ServerSecretEntry, SkillEntry, SlackAccountEntry, SlackCustomerEntry, SlackThreadEntry,
+    TodoEntry, Upsert, VpsEntry,
 };
 use crate::commands::{
     aws_accounts, azure_accounts, claude_accounts, cloudflare_accounts, codex_accounts, github_accounts,
-    gitlab_accounts, google, mcp, notes, rules, skills, todos, vps_servers,
+    gitlab_accounts, google, mcp, notes, rules, skills, todos,
 };
 use crate::db::Db;
 use crate::device_sync::bundle::{
     collect_builtin_disabled, missing_folders, projects_using, sync_project, SyncCategories,
     SyncWarning,
 };
-use crate::device_sync::items::{delete_order, extract_items, kind_info, kind_order, Item};
+use crate::device_sync::items::{delete_order, extract_items, is_unset, kind_info, kind_order, source_id, Category, Item};
 use crate::device_sync::plan::{
-    conflict_id, ikey, now_ms, seeded_clock, sections_of, set_category, ApplyEnv, Impact,
-    ItemKey, Plan, PlannedItem, Side,
+    conflict_id, ikey, now_ms, seeded_clock, sections_of, set_category, suggested_side, ApplyEnv,
+    Impact, ItemKey, Plan, PlannedItem, Side,
 };
 use crate::device_sync::versioning::{entries_to_prune, Decision};
 use crate::secrets;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 // ---- Report ----------------------------------------------------------------------
 
@@ -191,6 +192,30 @@ pub(crate) async fn local_id(db: &Db, kind: &str, key: &str) -> Result<Option<St
         "azureAccounts" => ("azure_accounts", "label"),
         "cloudflareAccounts" => ("cloudflare_accounts", "label"),
         "projects" => ("projects", "name"),
+        "slackAccounts" => {
+            return Ok(match key.strip_prefix("id:") {
+                Some(id) => backup::id_by(db, "slack_accounts", "id", id).await?,
+                None => sqlx::query_scalar(
+                    "SELECT id FROM slack_accounts WHERE team_id = ? LIMIT 1",
+                )
+                .bind(key)
+                .fetch_optional(db)
+                .await
+                .map_err(|e| e.to_string())?,
+            });
+        }
+        "slackCustomers" => {
+            let (team_id, user_id) = key.split_once('/').ok_or("bad customer key")?;
+            let exists: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM slack_customers WHERE team_id = ? AND user_id = ?",
+            )
+            .bind(team_id)
+            .bind(user_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+            return Ok(exists.map(|_| key.to_string()));
+        }
         "slackThreads" => {
             return Ok(match key.strip_prefix("id:") {
                 Some(id) => backup::id_by(db, "slack_threads", "id", id).await?,
@@ -336,12 +361,99 @@ fn deps_of(kind: &str) -> &'static [Dep] {
         "todos" => TODOS,
         "notes" => NOTES,
         "slackThreads" => THREADS,
+        "slackAccounts" => &[],
+        "slackCustomers" => &[],
         _ => &[],
     }
 }
 
+/// Child tables of `projects` that the project's entry carries (re-created by a re-import / an
+/// undo), or sync bookkeeping: not reported as lost when the project is deleted here.
+const PROJECT_ENTRY_TABLES: &[&str] = &[
+    "device_sync_project_map",
+    "project_aws_accounts",
+    "project_azure_accounts",
+    "project_builtin_mcp_disabled",
+    "project_claude_connectors",
+    "project_cloudflare_accounts",
+    "project_github_accounts",
+    "project_gitlab_accounts",
+    "project_mcp_servers",
+    "project_rule_groups",
+    "project_rules",
+    "project_servers",
+    "project_skill_groups",
+    "project_skills",
+    "repos",
+];
+
+/// The impact kind shown for a child table of `projects` (`runs` are the linked sessions).
+fn project_data_kind(table: &str) -> String {
+    match table {
+        "runs" => "sessions".to_string(),
+        t => {
+            // snake_case → camelCase, the UI's impact kind keys.
+            let mut out = String::new();
+            let mut up = false;
+            for ch in t.chars() {
+                if ch == '_' {
+                    up = true;
+                } else if up {
+                    out.extend(ch.to_uppercase());
+                    up = false;
+                } else {
+                    out.push(ch);
+                }
+            }
+            out
+        }
+    }
+}
+
+/// Rows of every table that references project `id` (ON DELETE CASCADE / SET NULL, read from the
+/// schema so a new table is never missed) except what the project's entry restores: one impact
+/// per table, its row count as the name.
+async fn project_data_impact(db: &Db, id: &str) -> Result<Vec<Impact>, String> {
+    let refs: Vec<(String, String)> = sqlx::query_as(
+        "SELECT m.name, f.\"from\" FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f \
+         WHERE m.type = 'table' AND f.\"table\" = 'projects' AND f.on_delete IN ('CASCADE', 'SET NULL') \
+         ORDER BY m.name",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for (table, col) in refs {
+        if PROJECT_ENTRY_TABLES.contains(&table.as_str()) || !is_ident(&table) || !is_ident(&col) {
+            continue;
+        }
+        let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM \"{table}\" WHERE \"{col}\" = ?"))
+            .bind(id)
+            .fetch_one(db)
+            .await
+            .map_err(|e| e.to_string())?;
+        if n > 0 {
+            out.push(Impact { kind: project_data_kind(&table), name: n.to_string() });
+        }
+    }
+    out.sort_by(|a, b| a.kind.cmp(&b.kind));
+    Ok(out)
+}
+
+fn is_ident(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// What deleting item `(kind, key)` here would also change, sorted.
 pub(crate) async fn impact_of(db: &Db, kind: &str, key: &str) -> Result<Vec<Impact>, String> {
+    // A project takes local data with it that an undo cannot bring back (only its settings and
+    // links travel in its entry): listed with a count per table, never captured.
+    if kind == "projects" {
+        let Some(id) = local_id(db, kind, key).await? else {
+            return Ok(Vec::new());
+        };
+        return project_data_impact(db, &id).await;
+    }
     let deps = deps_of(kind);
     if deps.is_empty() {
         return Ok(Vec::new());
@@ -564,6 +676,15 @@ pub(crate) struct WriteCtx {
     created_threads: Vec<String>,
     library_names: BTreeSet<String>,
     kinds_written: BTreeSet<&'static str>,
+    /// Projects this sync created here: source project id → local id (notes / todos / threads
+    /// written after them resolve their reference through it; saved as remembered matches).
+    created_projects: BTreeMap<String, String>,
+    /// An item of this sync failed or was skipped: what it would have brought may still arrive,
+    /// so an item written only partly is retried by the next sync.
+    unsettled: bool,
+    /// The source read its secrets for the bundle (`SyncPayload::secrets_included`): an MCP server
+    /// / VPS server it sends without a secret has none there, so taking it removes the local one.
+    explicit_secrets: bool,
     // ---- Per item (reset before each item's change)
     /// A Keychain / file side effect may have happened: a later failure must keep the journal
     /// row (recovery classifies it), never treat the item as "nothing changed".
@@ -579,18 +700,13 @@ pub(crate) struct WriteCtx {
 /// File cleanup deferred until the item's transaction ended, decided from what the database
 /// then says (so a rolled-back item keeps its files).
 pub(crate) enum Cleanup {
-    /// A managed key this item wrote (`staged`) in place of `replaced`: whichever of the two the
-    /// server row no longer references is removed — only these two paths, never other files
-    /// (another command may have staged its own key meanwhile).
-    VpsKey {
-        server_id: String,
-        staged: Option<String>,
-        replaced: Option<String>,
-    },
     /// Remove the Azure account's config dir if its row is gone.
     AzureDir(String),
     /// Remove the Cloudflare account's dir (wrangler session, refresh token) if its row is gone.
     CloudflareDir(String),
+    /// Rewrite the per-project AWS sandbox of every project linked to this AWS account
+    /// (its region may have changed), from what the database says once committed.
+    AwsSandbox(String),
     /// A deleted skill's / rule's files (library folder → legacy backups, project artifacts):
     /// moved only once its row is really gone, so a rolled-back item keeps working files.
     SkillFiles(String, skills::SkillFiles),
@@ -620,25 +736,6 @@ async fn row_gone(db: &Db, table: &str, id: &str) -> bool {
 pub(crate) async fn run_cleanup(env: &ApplyEnv<'_>, db: &Db, ctx: &mut WriteCtx) {
     for c in std::mem::take(&mut ctx.cleanup) {
         match c {
-            Cleanup::VpsKey { server_id, staged, replaced } => {
-                let Some(root) = env.app_data.as_deref() else { continue };
-                // The row's key now (None: no row, or no key).
-                let referenced: Option<String> =
-                    match sqlx::query_scalar::<_, Option<String>>("SELECT private_key_path FROM servers WHERE id = ?")
-                        .bind(&server_id)
-                        .fetch_optional(db)
-                        .await
-                    {
-                        Ok(r) => r.flatten(),
-                        // Unknown: remove nothing.
-                        Err(_) => continue,
-                    };
-                for path in [staged, replaced].into_iter().flatten() {
-                    if Some(&path) != referenced.as_ref() && vps_servers::is_managed_key_path_in(root, &path) {
-                        let _ = std::fs::remove_file(&path);
-                    }
-                }
-            }
             Cleanup::SkillFiles(id, files) => {
                 if row_gone(db, "skills", &id).await {
                     if let Err(e) = skills::remove_skill_files(&files, true) {
@@ -664,6 +761,20 @@ pub(crate) async fn run_cleanup(env: &ApplyEnv<'_>, db: &Db, ctx: &mut WriteCtx)
                     if let Some(dir) = crate::azure_sandbox::account_dir(root, &id) {
                         crate::azure_sandbox::remove_account_dir(&dir);
                     }
+                }
+            }
+            Cleanup::AwsSandbox(id) => {
+                let Some(root) = env.app_data.as_deref() else { continue };
+                let projects: Vec<String> = sqlx::query_scalar(
+                    "SELECT id FROM projects WHERE aws_account_id = ?1 \
+                     UNION SELECT project_id FROM project_aws_accounts WHERE account_id = ?1",
+                )
+                .bind(&id)
+                .fetch_all(db)
+                .await
+                .unwrap_or_default();
+                for project in projects {
+                    crate::aws_sandbox::write_project_aws_config(db, root, &project).await;
                 }
             }
             Cleanup::CloudflareDir(id) => {
@@ -731,12 +842,24 @@ async fn write_item(
     ctx.kinds_written.insert(kind);
     match kind {
         "settings" => {
-            let value = entry.as_str().ok_or("bad setting value")?;
             let current: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
                 .bind(key)
                 .fetch_optional(db)
                 .await
                 .map_err(|e| e.to_string())?;
+            // Unset on the source: back to the default here (no row).
+            if entry.is_null() {
+                if current.is_none() {
+                    return Ok(Written::Done(Upsert::Unchanged));
+                }
+                sqlx::query("DELETE FROM settings WHERE key = ?")
+                    .bind(key)
+                    .execute(db)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Ok(Written::Done(Upsert::Updated));
+            }
+            let value = entry.as_str().ok_or("bad setting value")?;
             if current.as_deref() == Some(value) {
                 return Ok(Written::Done(Upsert::Unchanged));
             }
@@ -777,40 +900,73 @@ async fn write_item(
         }
         "mcpServers" => {
             let server: mcp::McpServer = de(entry)?;
+            // Its home paths were moved to this machine's in `analyze` (`remap_bundle_paths`).
             let r = mcp::import_backup_mcp(db, &server.id, &server, None).await?;
-            swap_secret(env, db, kind, key, expected, secret, restore, ctx).await?;
+            // Warn when the resolved command is not found on this machine (skip bare
+            // tool names that are looked up via PATH, and remote servers).
+            if server.transport == "stdio" {
+                if let Some(cmd) = server.command.as_deref().filter(|c| !c.is_empty()) {
+                    let bare_tools = ["npx", "node", "npm", "uv", "uvx", "python", "python3", "deno", "bun", "pnpm", "yarn"];
+                    let is_bare = bare_tools.contains(&cmd) || (!cmd.contains('/') && !cmd.contains('\\'));
+                    if !is_bare && !std::path::Path::new(cmd).exists() {
+                        ctx.warnings.push(SyncWarning::new(
+                            "mcp_command_missing",
+                            &[("name", key), ("command", cmd)],
+                        ));
+                    }
+                }
+            }
+            // Warn about remote servers with no stored credentials: they likely need OAuth login.
+            if matches!(server.transport.as_str(), "http" | "sse")
+                && server.env_keys.is_empty()
+                && server.header_keys.is_empty()
+                && r == crate::commands::settings_backup::Upsert::Created
+            {
+                ctx.warnings.push(SyncWarning::new(
+                    "mcp_oauth_login_needed",
+                    &[("name", key)],
+                ));
+            }
+            let exact = restore || ctx.explicit_secrets;
+            swap_secret(env, db, kind, key, expected, secret, exact, ctx).await?;
             Ok(Written::Done(r))
         }
         "vpsServers" => {
             let e: VpsEntry = de(entry)?;
-            // The managed key file goes through the writer; the passphrase by compare-and-swap.
-            let s: Option<ServerSecretEntry> = de_secret::<ServerSecretEntry>(secret)
-                .filter(|_| env.secrets)
-                .map(|s| ServerSecretEntry { passphrase: None, ..s });
-            let app = env.app.ok_or("needs the app")?;
-            // A new managed key is written under a new name; the old one is only removed once
-            // the item's transaction ended and its row no longer references it.
-            let key_path = |db: &Db| {
-                let db = db.clone();
-                let label = e.label.clone();
-                async move {
-                    sqlx::query_scalar::<_, Option<String>>("SELECT private_key_path FROM servers WHERE label = ?")
-                        .bind(label)
-                        .fetch_optional(&db)
-                        .await
-                        .map(Option::flatten)
-                        .map_err(|e| e.to_string())
-                }
-            };
-            let before = key_path(db).await?;
-            let r = backup::import_vps(app, db, &e, s.as_ref(), true).await?;
-            let after = key_path(db).await?;
-            if after != before {
-                if let Some(id) = local_id(db, kind, key).await? {
-                    ctx.cleanup.push(Cleanup::VpsKey { server_id: id, staged: after, replaced: before });
+            // The row here (its public key is derived from the incoming key); the passphrase and
+            // the managed key go into the Keychain by compare-and-swap, never as a file.
+            let s: Option<ServerSecretEntry> = de_secret::<ServerSecretEntry>(secret).filter(|_| env.secrets);
+            let r = backup::import_vps(db, &e, s.as_ref(), false).await?;
+            // LOW: agent-auth servers depend on the user's local ssh-agent; warn on first arrival
+            // so they know to run ssh-add on this machine.
+            if matches!(r, Upsert::Created) && e.auth_method == "agent" {
+                ctx.warnings.push(SyncWarning::new("vps_agent_auth", &[("label", &e.label)]));
+            }
+            if restore {
+                // Undo: the slot exactly as it was.
+                swap_secret(env, db, kind, key, expected, secret, true, ctx).await?;
+            } else {
+                // A pull: the passphrase follows the source (removed only when it explicitly has
+                // none); the private key is replaced only by bytes the source sent, and removed
+                // only when the server no longer uses a key there — never because the source
+                // could not read it.
+                let current = slot_part(kind, expected.and_then(|e| e.secret.as_ref()));
+                let new = vps_slot_write(&e, secret, current.as_ref(), ctx.explicit_secrets);
+                swap_slot(env, db, kind, key, expected, new, ctx).await?;
+            }
+            // A key-auth server whose key is on neither side's path here nor in this Keychain
+            // (an export without secrets, or bytes the source could not read).
+            if e.auth_method == "key" {
+                let in_keychain = match local_id(db, kind, key).await? {
+                    Some(id) => secrets::has_server_key(&id),
+                    None => false,
+                };
+                let file_here = !e.managed_key
+                    && e.private_key_path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file());
+                if !in_keychain && !file_here {
+                    ctx.warnings.push(SyncWarning::new("vps_key_missing", &[("label", &e.label)]));
                 }
             }
-            swap_secret(env, db, kind, key, expected, secret, restore, ctx).await?;
             Ok(Written::Done(r))
         }
         "githubAccounts" => {
@@ -840,16 +996,46 @@ async fn write_item(
         }
         "awsAccounts" => {
             let e: AwsEntry = de(entry)?;
+            // The profile this machine's account pointed at before: Devdy manages it here, so
+            // taking the other machine's copy may rewrite it (key rotation, a changed role).
+            let before: Option<String> =
+                sqlx::query_scalar::<_, Option<String>>("SELECT profile_name FROM aws_accounts WHERE label = ?")
+                    .bind(&e.label)
+                    .fetch_optional(db)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .flatten();
             let r = backup::import_aws(db, &e).await;
             if r.is_ok() && !restore {
+                let wanted = e.profile_name.as_deref().map(str::trim);
+                let alias = crate::commands::aws_sso::default_alias_for(&e.label);
+                let replace = match (before.as_deref().map(str::trim), wanted) {
+                    (Some(b), Some(w)) => b == w || (w == "default" && b == alias),
+                    _ => false,
+                };
                 // The profile in ~/.aws is written now, before the caller reads the item back,
                 // so the fingerprint the history keeps includes it.
-                let keys: BTreeMap<String, crate::commands::aws_sso::AwsStaticKeys> = de_secret(secret)
-                    .filter(|_| env.secrets)
-                    .map(|k| (e.id.clone(), k))
-                    .into_iter()
-                    .collect();
-                ctx.warnings.extend(aws_profile_warnings(backup::ensure_aws_profiles(&[&e], &keys)));
+                let (keys, source_keys) = aws_secret_parts(secret, env.secrets);
+                // Profiles other accounts here use: a rewrite of one is a conflict.
+                let protected: BTreeSet<String> = sqlx::query_scalar::<_, String>(
+                    "SELECT TRIM(profile_name) FROM aws_accounts WHERE label <> ? AND profile_name IS NOT NULL",
+                )
+                .bind(&e.label)
+                .fetch_all(db)
+                .await
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .collect();
+                let input = backup::AwsProfileInput { entry: &e, keys, source_keys, replace, protected };
+                let outcomes = backup::ensure_aws_profiles(&[input]);
+                backup::apply_aws_profile_renames(db, &outcomes).await?;
+                ctx.warnings.extend(aws_profile_warnings(outcomes));
+            }
+            if r.is_ok() {
+                if let Some(id) = local_id(db, kind, key).await? {
+                    // A region change must reach the per-project sandboxes of linked projects.
+                    ctx.cleanup.push(Cleanup::AwsSandbox(id));
+                }
             }
             done(r)
         }
@@ -909,6 +1095,9 @@ async fn write_item(
             match sync_project(db, &e, &disabled, restore).await? {
                 None => Ok(Written::NotHere),
                 Some((outcome, id, links)) => {
+                    if outcome == Upsert::Created && !restore {
+                        ctx.created_projects.insert(e.id.clone(), id.clone());
+                    }
                     for link in links {
                         let project = e.name.as_str();
                         ctx.warnings.push(match &link.error {
@@ -930,9 +1119,14 @@ async fn write_item(
                 }
             }
         }
-        "notes" => write_note_exact(db, &de::<NoteEntry>(entry)?, restore).await.map(Written::Done),
+        "notes" => {
+            let mut e: NoteEntry = de(entry)?;
+            resolve_created(&mut e.project, ctx);
+            write_note_exact(db, &e, restore).await.map(Written::Done)
+        }
         "todos" => {
-            let e: TodoEntry = de(entry)?;
+            let mut e: TodoEntry = de(entry)?;
+            resolve_created(&mut e.project, ctx);
             // The matcher's project. A reference resolved to none here (ambiguous, left for the
             // user) keeps the todo's current project, like notes and threads; no reference at all
             // clears it.
@@ -949,6 +1143,7 @@ async fn write_item(
         }
         "slackThreads" => {
             let mut e: SlackThreadEntry = de(entry)?;
+            resolve_created(&mut e.project, ctx);
             if restore {
                 // A previous local copy: its project by its local name.
                 if let Some(p) = e.project.as_mut() {
@@ -963,6 +1158,25 @@ async fn write_item(
             // The merge above only adds; set the synced fields exactly.
             let exact = write_slack_exact(db, &id, &e, restore).await?;
             Ok(Written::Done(if exact { Upsert::Updated } else { outcome }))
+        }
+        "slackAccounts" => {
+            let e: SlackAccountEntry = de(entry)?;
+            let r = backup::import_slack_account(db, &e, None).await?;
+            swap_secret(env, db, kind, key, expected, secret, restore, ctx).await?;
+            Ok(Written::Done(r))
+        }
+        "slackCustomers" => {
+            let mut e: SlackCustomerEntry = de(entry)?;
+            resolve_created(&mut e.project, ctx);
+            // The matcher's project; a reference not resolved here keeps the local link. An older
+            // source sends only the name.
+            let project_id = match (&e.project, &e.project_name) {
+                (Some(_), _) => local_project(db, &e.project, restore).await?.map(Some),
+                (None, Some(name)) => backup::id_by(db, "projects", "name", name).await?.map(Some),
+                (None, None) => Some(None),
+            };
+            let r = backup::import_slack_customer(db, &e, project_id).await?;
+            Ok(Written::Done(r))
         }
         other => Err(format!("unknown kind {other}")),
     }
@@ -1046,6 +1260,15 @@ async fn write_group_exact(db: &Db, kind: GroupKind, e: &GroupEntry) -> Result<(
         }
     }
     Ok((outcome, failures))
+}
+
+/// A reference to a project this sync created (`create`, set by the matcher) points at it now.
+fn resolve_created(project: &mut Option<backup::ProjectRef>, ctx: &WriteCtx) {
+    if let Some(p) = project.as_mut().filter(|p| p.local_id.is_none()) {
+        if let Some(id) = p.create.as_ref().and_then(|src| ctx.created_projects.get(src)) {
+            p.local_id = Some(id.clone());
+        }
+    }
 }
 
 /// The local project of a synced item's reference: the one the matcher resolved (`local_id`,
@@ -1199,17 +1422,8 @@ async fn delete_item(
         // Rows only: the secrets went by compare-and-swap above (a second, unconditional delete
         // could remove a value saved after it).
         "mcpServers" => mcp::delete_mcp_server_with(db, id, &NoMcpSecrets).await,
-        // The row only: its key files go once the transaction committed (see `Cleanup`); its
-        // passphrase went by compare-and-swap above.
+        // The row only: its passphrase and managed key went by compare-and-swap above.
         "vpsServers" => {
-            let path: Option<String> = sqlx::query_scalar("SELECT private_key_path FROM servers WHERE id = ?")
-                .bind(id)
-                .fetch_optional(db)
-                .await
-                .map_err(|e| e.to_string())?
-                .flatten();
-            // Its key file goes only if the row is gone once the transaction ended.
-            ctx.cleanup.push(Cleanup::VpsKey { server_id: id.to_string(), staged: None, replaced: path });
             sqlx::query("DELETE FROM servers WHERE id = ?")
                 .bind(id)
                 .execute(db)
@@ -1265,8 +1479,39 @@ async fn delete_item(
                 .map(|_| ())
                 .map_err(|e| e.to_string())
         }
+        // Only when the user chose to follow a deletion there (or an undo removes a project the
+        // sync created): the row, its session links and its AWS sandbox config — never its folder.
+        "projects" => {
+            crate::slack_threads::run_links::delete_for_project(db, id).await.map_err(|e| e.to_string())?;
+            crate::item_links::delete_for_project(db, id).await.map_err(|e| e.to_string())?;
+            sqlx::query("DELETE FROM projects WHERE id = ?")
+                .bind(id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(dir) = app_data {
+                crate::aws_sandbox::remove_project_aws_config(dir, id);
+            }
+            Ok(())
+        }
         // Removed by the compare-and-swap above.
         "googleClient" if env.secrets => Ok(()),
+        "slackAccounts" => sqlx::query("DELETE FROM slack_accounts WHERE id = ?")
+            .bind(id)
+            .execute(db)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        "slackCustomers" => {
+            let (team_id, user_id) = id.split_once('/').ok_or("bad customer key")?;
+            sqlx::query("DELETE FROM slack_customers WHERE team_id = ? AND user_id = ?")
+                .bind(team_id)
+                .bind(user_id)
+                .execute(db)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
         other => Err(format!("{other} cannot be deleted by a sync")),
     }
 }
@@ -1296,23 +1541,31 @@ fn slot_of(kind: &str) -> Option<secrets::SecretSlot> {
         "gitlabAccounts" => GitlabPat,
         "googleAccounts" => GoogleToken,
         "mcpServers" => Mcp,
-        "vpsServers" => ServerPassphrase,
+        "vpsServers" => ServerKey,
         "googleClient" => GoogleClient,
+        "slackAccounts" => SlackToken,
         _ => return None,
     })
 }
 
-/// The part of an item's secret its slot holds (a VPS server: only the passphrase).
+/// The part of an item's secret its slot holds: all of it (a VPS server: passphrase + managed
+/// key, in the wire form `{"passphrase", "key_file_name", "key_data"}`).
 fn slot_part(kind: &str, secret: Option<&Value>) -> Option<Value> {
     let s = secret?;
     match kind {
-        "vpsServers" => s.get("passphrase").filter(|p| p.is_string()).cloned(),
+        "vpsServers" => Some(json!({
+            "passphrase": s.get("passphrase").filter(|p| p.is_string()),
+            "key_file_name": s.get("key_data").filter(|d| d.is_string()).and(s.get("key_file_name")).filter(|f| f.is_string()),
+            "key_data": s.get("key_data").filter(|d| d.is_string()),
+        }))
+        .filter(|v| !v["passphrase"].is_null() || !v["key_data"].is_null()),
         _ => Some(s.clone()),
     }
 }
 
 /// Write the item's secret with compare-and-swap against the copy read at the check
-/// (`expected`). `exact` (undo / delete): `secret: None` removes it; else `None` leaves it.
+/// (`expected`). `exact` (undo / delete, or a source that explicitly has none): `secret: None`
+/// (or no slot part, e.g. a VPS server without passphrase) removes it; else `None` leaves it.
 #[allow(clippy::too_many_arguments)]
 async fn swap_secret(
     env: &ApplyEnv<'_>,
@@ -1324,15 +1577,30 @@ async fn swap_secret(
     exact: bool,
     ctx: &mut WriteCtx,
 ) -> Result<(), String> {
+    if slot_of(kind).is_none() || !env.secrets {
+        return Ok(());
+    }
+    let Some(new) = secret_write(kind, secret, exact) else { return Ok(()) };
+    swap_slot(env, db, kind, key, expected, Some(new), ctx).await
+}
+
+/// Compare-and-swap the item's slot to `new` (`None`: leave it, `Some(None)`: remove it) against
+/// the copy read at the check (`expected`).
+async fn swap_slot(
+    env: &ApplyEnv<'_>,
+    db: &Db,
+    kind: &str,
+    key: &str,
+    expected: Option<&Item>,
+    new: Option<Option<Value>>,
+    ctx: &mut WriteCtx,
+) -> Result<(), String> {
     let Some(slot) = slot_of(kind) else { return Ok(()) };
-    if !env.secrets || (secret.is_none() && !exact) {
+    if !env.secrets {
         return Ok(());
     }
-    let new = slot_part(kind, secret);
+    let Some(new) = new else { return Ok(()) };
     let want = slot_part(kind, expected.and_then(|e| e.secret.as_ref()));
-    if new.is_none() && !exact {
-        return Ok(());
-    }
     let id = match slot {
         secrets::SecretSlot::GoogleClient => String::new(),
         _ => local_id(db, kind, key).await?.ok_or("item missing")?,
@@ -1346,6 +1614,42 @@ async fn swap_secret(
         Ok(false) => Err(CHANGED.into()),
         Err(e) => Err(format!("keychain: {e}")),
     }
+}
+
+/// What a write puts in an item's secret slot: `None` leaves it as it is (no secret given and not
+/// `exact`), `Some(None)` removes it, `Some(Some(v))` stores `v`.
+pub(crate) fn secret_write(kind: &str, secret: Option<&Value>, exact: bool) -> Option<Option<Value>> {
+    let new = slot_part(kind, secret);
+    if new.is_none() && !exact {
+        return None;
+    }
+    Some(new)
+}
+
+/// What a pull writes into a VPS server's Keychain slot (passphrase + managed key), merged with
+/// this machine's `current` slot. `explicit`: the source read its secrets (`secrets_included`).
+/// - passphrase: the source's; none there removes it here only when `explicit`;
+/// - key: the bytes the source sent; none sent keeps this machine's unless the server no longer
+///   uses key auth there (explicitly), so a key the source failed to read never removes one here.
+pub(crate) fn vps_slot_write(entry: &VpsEntry, secret: Option<&Value>, current: Option<&Value>, explicit: bool) -> Option<Option<Value>> {
+    let incoming = slot_part("vpsServers", secret);
+    let field = |v: Option<&Value>, k: &str| v.map(|v| v[k].clone()).filter(|x| !x.is_null()).unwrap_or(Value::Null);
+    let passphrase = match field(incoming.as_ref(), "passphrase") {
+        Value::Null if !explicit => field(current, "passphrase"),
+        p => p,
+    };
+    let (file, data) = match field(incoming.as_ref(), "key_data") {
+        Value::Null if entry.auth_method != "key" && explicit => (Value::Null, Value::Null),
+        Value::Null => (field(current, "key_file_name"), field(current, "key_data")),
+        d => (field(incoming.as_ref(), "key_file_name"), d),
+    };
+    let new = (!passphrase.is_null() || !data.is_null())
+        .then(|| json!({ "passphrase": passphrase, "key_file_name": file, "key_data": data }));
+    // Nothing to change: leave the slot alone.
+    if new.as_ref() == current {
+        return None;
+    }
+    Some(new)
 }
 
 /// Read-only check of the item's secret against the copy read at the check, before any side
@@ -1370,17 +1674,41 @@ async fn secret_precheck(env: &ApplyEnv<'_>, db: &Db, kind: &str, key: &str, exp
     }
 }
 
-/// The part of an item's secret a compare-and-swap writes, in the form [`Item::secret`] holds
-/// it (a VPS server: the passphrase within its secret entry; a sealed note: the note).
-fn written_secret(kind: &str, current: Option<&Value>, written: Option<&Value>) -> Option<Value> {
-    match kind {
-        "vpsServers" => {
-            let mut s = current.cloned().unwrap_or_else(|| json!({}));
-            s["passphrase"] = written.cloned().unwrap_or(Value::Null);
-            (!s["passphrase"].is_null() || !s.get("key_data").is_none_or(Value::is_null)).then_some(s)
-        }
-        _ => written.cloned(),
+/// An account written like the source's copy except that it stays this machine's default: the
+/// source's default (a later item) moves it, and a machine without any default there keeps its
+/// own (`import_*_account` never unsets one). Not a partial write.
+fn only_local_default(a: &Item, now: &Item) -> bool {
+    if !matches!(a.kind, "claudeAccounts" | "codexAccounts" | "googleAccounts")
+        || a.proj.get("is_default").is_some()
+        || now.proj.get("is_default") != Some(&Value::Bool(true))
+        || a.secret_tag != now.secret_tag
+    {
+        return false;
     }
+    let mut local = now.proj.clone();
+    if let Some(m) = local.as_object_mut() {
+        m.remove("is_default");
+    }
+    local == a.proj
+}
+
+/// An MCP server from a source without Start modes (no `lazy` in its entry) written like its
+/// copy except that this machine's forced Start mode stayed. Not a partial write.
+fn only_local_start_mode(a: &Item, now: &Item) -> bool {
+    if a.kind != "mcpServers" || a.entry.get("lazy").is_some() || a.secret_tag != now.secret_tag {
+        return false;
+    }
+    let mut local = now.proj.clone();
+    if let Some(m) = local.as_object_mut() {
+        m.remove("lazy");
+    }
+    local == a.proj
+}
+
+/// The part of an item's secret a compare-and-swap writes, in the form [`Item::secret`] holds
+/// it (the slot holds the whole secret: a VPS server's passphrase + key; a sealed note: the note).
+fn written_secret(_kind: &str, _current: Option<&Value>, written: Option<&Value>) -> Option<Value> {
+    written.cloned()
 }
 
 /// The after-state of a skill / rule write: the fingerprint of what the sync WROTE to its files
@@ -1443,10 +1771,7 @@ pub(crate) fn after_fingerprint(kind: &str, read_back: &Item, written: Option<&O
     let Some(written) = written else {
         return (read_back.full.clone(), true);
     };
-    let read = match kind {
-        "vpsServers" => read_back.secret.as_ref().and_then(|s| s.get("passphrase")).filter(|p| !p.is_null()).cloned(),
-        _ => read_back.secret.clone(),
-    };
+    let read = slot_part(kind, read_back.secret.as_ref());
     if read.as_ref() == written.as_ref() {
         return (read_back.full.clone(), true);
     }
@@ -1510,10 +1835,11 @@ async fn set_base(
     local_hash: Option<&str>,
     diverged: bool,
     version: &str,
+    source_id: Option<&str>,
 ) -> Result<(), String> {
     sqlx::query(
-        "INSERT OR REPLACE INTO device_sync_base (source_device_id, kind, key, hash, local_hash, version, diverged) \
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO device_sync_base (source_device_id, kind, key, hash, local_hash, version, diverged, source_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(source)
     .bind(kind)
@@ -1522,10 +1848,23 @@ async fn set_base(
     .bind(local_hash)
     .bind(version)
     .bind(diverged as i64)
+    .bind(source_id)
     .execute(db)
     .await
     .map(|_| ())
     .map_err(|e| e.to_string())
+}
+
+/// Base hash recorded for an item a sync wrote only partially (`<marker><source hash>`): it never
+/// equals a real hash, so the next sync sees the source "changed" and — the local copy still being
+/// what this sync left (`local_hash`) — takes it again automatically (a retry, not a conflict). An
+/// edit here meanwhile makes it a conflict as usual.
+pub(crate) const PARTIAL_BASE: &str = "partial:";
+
+/// Whether a later sync could complete an item written only partly: some category was not synced
+/// this time (its targets may come with it), or an item of this sync failed / was skipped.
+fn retry_may_help(cats: &SyncCategories, ctx: &WriteCtx) -> bool {
+    ctx.unsettled || Category::ALL.iter().any(|c| !c.on(cats))
 }
 
 async fn drop_base(db: &Db, source: &str, kind: &str, key: &str) -> Result<(), String> {
@@ -1694,17 +2033,46 @@ fn warn(code: &str, section: &str, name: &str, error: Option<&str>) -> SyncWarni
     }
 }
 
+/// An AWS item's secret: the profile's own access keys (`accessKeyId` / `secretAccessKey`,
+/// as older versions sent them) and, under `sources`, those of its `source_profile` chain.
+fn aws_secret_parts(
+    secret: Option<&Value>,
+    secrets_on: bool,
+) -> (Option<crate::commands::aws_sso::AwsStaticKeys>, BTreeMap<String, crate::commands::aws_sso::AwsStaticKeys>) {
+    let secret = secret.filter(|_| secrets_on);
+    let keys = de_secret(secret);
+    let sources = de_secret(secret.and_then(|s| s.get("sources"))).unwrap_or_default();
+    (keys, sources)
+}
+
 fn aws_profile_warnings(outcomes: Vec<backup::AwsProfileOutcome>) -> Vec<SyncWarning> {
     let mut out = Vec::new();
     for o in outcomes {
+        let account = o.account.as_str();
+        if o.not_carried {
+            out.push(SyncWarning::new("aws_profile_not_carried", &[("profile", &o.profile), ("account", account)]));
+            continue;
+        }
+        if let (Some(from), true) = (&o.renamed_from, o.result.is_ok()) {
+            out.push(SyncWarning::new(
+                "aws_profile_renamed",
+                &[("profile", &o.profile), ("from", from), ("account", account)],
+            ));
+        }
         out.push(match o.result {
-            Ok(ProfileMerge::Added) if !o.needs_login => {
-                SyncWarning::new("aws_keys_added", &[("profile", &o.profile), ("account", &o.account)])
+            Ok(ProfileMerge::Replaced) => {
+                SyncWarning::new("aws_profile_updated", &[("profile", &o.profile), ("account", account)])
             }
-            Ok(ProfileMerge::Added) => SyncWarning::new(
+            Ok(ProfileMerge::Added) if o.needs_login => SyncWarning::new(
                 "aws_profile_added",
-                &[("profile", &o.profile), ("account", &o.account), ("url", &o.start_url)],
+                &[("profile", &o.login_profile), ("account", account), ("url", &o.start_url)],
             ),
+            Ok(ProfileMerge::Added) if o.has_keys => {
+                SyncWarning::new("aws_keys_added", &[("profile", &o.profile), ("account", account)])
+            }
+            Ok(ProfileMerge::Added) => {
+                SyncWarning::new("aws_profile_ready", &[("profile", &o.profile), ("account", account)])
+            }
             Ok(ProfileMerge::Conflict(section)) => {
                 SyncWarning::new("aws_profile_conflict", &[("profile", &o.profile), ("section", &section)])
             }
@@ -1725,8 +2093,8 @@ enum Outcome {
     Done { exact: bool, changed: bool },
 }
 
-/// Apply `plan` with the user's `choices` (conflict id → side; a conflict without a choice keeps
-/// the local copy). See the module docs for the guarantees.
+/// Apply `plan` with the user's `choices` (conflict id → side; a conflict without a choice takes
+/// its suggested side, see `plan::suggested_side`). See the module docs for the guarantees.
 pub(crate) async fn apply_plan(
     env: &ApplyEnv<'_>,
     db: &Db,
@@ -1737,21 +2105,26 @@ pub(crate) async fn apply_plan(
     store: &UndoSecrets<'_>,
 ) -> Result<SyncReport, String> {
     let mut counts: BTreeMap<String, SyncCounts> = BTreeMap::new();
-    let mut ctx = WriteCtx::default();
+    let mut ctx = WriteCtx { explicit_secrets: plan.payload.secrets_included, ..Default::default() };
     // (index into plan.items, op, resolved side)
     let mut ops: Vec<(usize, Op, Option<Side>)> = Vec::new();
     for (i, item) in plan.items.iter().enumerate() {
         let c = counts.entry(item.kind.to_string()).or_default();
         let (op, resolved) = match item.decision {
-            Decision::Take | Decision::Create => (Some(Op::Write), None),
+            Decision::Take | Decision::Create | Decision::Rename => (Some(Op::Write), None),
             Decision::Delete => (Some(Op::Delete), None),
-            Decision::Conflict(_) => match choices.get(&conflict_id(item.kind, &item.key)) {
-                Some(Side::A) if item.a.is_some() => (Some(Op::Write), Some(Side::A)),
-                Some(Side::A) => (Some(Op::Delete), Some(Side::A)),
-                _ => (Some(Op::Base), Some(Side::B)),
-            },
+            // No choice sent for it: its suggested side (see `suggested_side`).
+            Decision::Conflict(_) => {
+                let side = choices.get(&conflict_id(item.kind, &item.key)).copied().unwrap_or_else(|| suggested_side(item));
+                match side {
+                    Side::A if item.a.is_some() => (Some(Op::Write), Some(Side::A)),
+                    Side::A => (Some(Op::Delete), Some(Side::A)),
+                    Side::B => (Some(Op::Base), Some(Side::B)),
+                }
+            }
             Decision::Keep => {
                 match (&item.a, &item.b) {
+                    (Some(a), None) if is_unset(a) => c.unchanged += 1,
                     (Some(_), None) => c.skipped += 1,
                     (Some(a), Some(b)) if a.hash == b.hash => c.unchanged += 1,
                     (Some(_), Some(_)) => c.kept += 1,
@@ -1776,16 +2149,28 @@ pub(crate) async fn apply_plan(
         }
     });
 
-    // A secret notes vault header the source has and this machine lacks comes first.
-    if env.secrets && ops.iter().any(|(i, op, _)| *op == Op::Write && plan.items[*i].kind == "secretNotes") {
+    let mut vault_replaced = false;
+    // The source's secret notes vault header comes first, whenever secret notes are synced (not only
+    // when a note is written): a vault this machine lacks is taken, and a newer password set there
+    // (its header supersedes this machine's) replaces the local one, so the notes sealed under it
+    // open with the source's password here too. Another vault is only parked (`secret_vault::import`).
+    if env.secrets && plan.cats.secret_notes {
         if let Some(vault) = &plan.payload.secrets.secret_vault {
             let headers = crate::secret_vault::VaultData {
                 header: vault.header.clone(),
                 old_headers: vault.old_headers.clone(),
                 notes: Default::default(),
             };
-            if let Err(e) = secrets::with_vault(true, |local| Ok(crate::secret_vault::import(local, headers))) {
-                ctx.warnings.push(warn("item_failed", "secretNotes", "", Some(&e)));
+            let replaced = secrets::with_vault(true, |local| {
+                let before = local.current_id().map(str::to_string);
+                crate::secret_vault::import(local, headers);
+                Ok(before.is_some() && local.current_id().map(str::to_string) != before)
+            });
+            match replaced {
+                // The source's newer password now opens the notes here; an undo can't revert that.
+                Ok(true) => vault_replaced = true,
+                Ok(false) => {}
+                Err(e) => ctx.warnings.push(warn("item_failed", "secretNotes", "", Some(&e))),
             }
         }
     }
@@ -1823,10 +2208,12 @@ pub(crate) async fn apply_plan(
         match outcome {
             Outcome::Skipped(code) => {
                 c.skipped += 1;
+                ctx.unsettled = true;
                 ctx.warnings.push(warn(code, kind, label, None));
             }
             Outcome::Failed(code, e) => {
                 c.failed += 1;
+                ctx.unsettled = true;
                 ctx.warnings.push(warn(code, kind, label, Some(&e)));
             }
             Outcome::NotHere => c.skipped += 1,
@@ -1858,13 +2245,18 @@ pub(crate) async fn apply_plan(
         let names: BTreeSet<&str> = ctx.library_names.iter().map(String::as_str).collect();
         ctx.touched_projects.extend(projects_using(db, &names).await);
     }
+    // Skills / rules linked while a project's folder was missing land in the folders that exist
+    // now (a project created by this sync whose folder is already there, a clone made since…).
+    if ["projects", "skills", "rules", "skillGroups", "ruleGroups"].iter().any(|k| ctx.kinds_written.contains(k)) {
+        crate::commands::projects::install_pending_links(db).await;
+    }
     if let Some(app) = env.app {
         if let Some(state) = app.try_state::<crate::slack_threads::SlackThreadsState>() {
             for id in &ctx.created_threads {
                 state.enqueue(id, false);
             }
         }
-        emit_changed(app);
+        emit_changed(app, db);
     }
 
     // ---- History summary (or no entry at all when nothing changed)
@@ -1884,8 +2276,13 @@ pub(crate) async fn apply_plan(
                     .map_err(|e| e.to_string())?;
                 None
             } else {
+                let mut summary = serde_json::to_value(totals_of(&counts)).unwrap_or_else(|_| json!({}));
+                if vault_replaced {
+                    // Read by the undo, which can't put the previous vault password back.
+                    summary["vault_replaced"] = json!(true);
+                }
                 sqlx::query("UPDATE device_sync_history SET summary = ? WHERE id = ?")
-                    .bind(serde_json::to_string(&totals_of(&counts)).unwrap_or_else(|_| "{}".into()))
+                    .bind(summary.to_string())
                     .bind(&id)
                     .execute(db)
                     .await
@@ -1895,8 +2292,15 @@ pub(crate) async fn apply_plan(
         }
     };
 
-    // Folder notes first: they explain why nothing landed on disk for those projects.
-    let mut warnings = missing_folders(db, &ctx.touched_projects).await;
+    // What needs attention first: items written only partly or not at all are retried by the next
+    // sync (no base recorded as agreed for them); each one is listed in its own warning below.
+    let totals = totals_of(&counts);
+    let mut warnings = Vec::new();
+    if totals.partial + totals.failed > 0 {
+        warnings.push(SyncWarning::new("retry_next_sync", &[("n", &(totals.partial + totals.failed).to_string())]));
+    }
+    // Folder notes next: they explain why nothing landed on disk for those projects.
+    warnings.extend(missing_folders(db, &ctx.touched_projects).await);
     warnings.extend(ctx.warnings);
     warnings.extend(plain.warnings.into_iter().map(SyncWarning::other));
     let mut deduped: Vec<SyncWarning> = Vec::with_capacity(warnings.len());
@@ -1909,6 +2313,17 @@ pub(crate) async fn apply_plan(
     // Only once the items went through: remember how the source's projects matched (automatic
     // or chosen), for the next syncs. A failed apply persists no pick.
     crate::device_sync::project_match::save_mapping(db, &plan.source_device_id, &plan.projects.to_save()).await?;
+    // …and the projects it created: the next sync applies to them, whatever their name.
+    let created: Vec<(String, String, Option<String>)> = ctx
+        .created_projects
+        .iter()
+        .map(|(src, local)| {
+            let name = plan.payload.bundle.projects.iter().find(|e| &e.id == src);
+            let name = name.map(|e| e.orig_name.clone().unwrap_or_else(|| e.name.clone())).unwrap_or_default();
+            (src.clone(), name, Some(local.clone()))
+        })
+        .collect();
+    crate::device_sync::project_match::save_mapping(db, &plan.source_device_id, &created).await?;
     Ok(SyncReport { counts, warnings: deduped, history_id })
 }
 
@@ -1933,9 +2348,17 @@ async fn base_only(
         match &item.a {
             // A kept local copy that differs from the source's: later changes there are asked.
             Some(a) => {
-                let diverged = resolved == Some(Side::B) && cur.as_ref().map(|c| &c.hash) != Some(&a.hash);
-                let local = cur.as_ref().map(|c| c.hash.as_str());
-                set_base(tx.db(), source, item.kind, &item.key, &a.hash, local, diverged, version).await?;
+                // A setting without a row here reads as "unset" once a sync knew it.
+                let unset_here = cur.is_none() && item.kind == "settings";
+                let local_now = match &cur {
+                    Some(c) => Some(c.hash.clone()),
+                    None if unset_here => Some(crate::device_sync::items::unset_setting(&item.key, hmac).hash),
+                    None => None,
+                };
+                let diverged = resolved == Some(Side::B) && local_now.as_ref() != Some(&a.hash);
+                let sid = source_id(a);
+                set_base(tx.db(), source, item.kind, &item.key, &a.hash, local_now.as_deref(), diverged, version, sid.as_deref())
+                    .await?;
             }
             None => drop_base(tx.db(), source, item.kind, &item.key).await?,
         }
@@ -2046,13 +2469,16 @@ async fn change_item(
     let (kind, key, label) = (item.kind, item.key.as_str(), item.label.as_str());
     let source = plan.source_device_id.as_str();
     let failed = |e: String| Outcome::Failed("item_failed", e);
+    // A rename: the local copy is read under its old key, and the new key must still be free.
+    let renamed_from = item.rename_from.as_deref().filter(|_| op == Op::Write);
+    let read_key = renamed_from.unwrap_or(key);
 
     // ---- 1. Freshness check + pending history row
     let tx = match ItemTx::begin(db).await {
         Ok(t) => t,
         Err(e) => return failed(e),
     };
-    let cur = match current_item(env, tx.db(), kind, key, hmac).await {
+    let cur = match current_item(env, tx.db(), kind, read_key, hmac).await {
         Ok(c) => c,
         Err(e) => {
             tx.rollback().await;
@@ -2063,9 +2489,22 @@ async fn change_item(
         tx.rollback().await;
         return Outcome::Skipped("changed_meanwhile");
     }
+    if renamed_from.is_some() {
+        match current_item(env, tx.db(), kind, key, hmac).await {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                tx.rollback().await;
+                return Outcome::Skipped("changed_meanwhile");
+            }
+            Err(e) => {
+                tx.rollback().await;
+                return failed(e);
+            }
+        }
+    }
     if op == Op::Delete {
         match impact_of(tx.db(), kind, key).await {
-            Ok(now) if now == item.impact => {}
+            Ok(now) if impact_approved(&now, &item.impact) => {}
             Ok(_) => {
                 tx.rollback().await;
                 return Outcome::Skipped("dependencies_changed");
@@ -2091,14 +2530,15 @@ async fn change_item(
         let action = match (op, &cur) {
             (Op::Delete, _) => "deleted",
             (_, None) => "created",
+            _ if renamed_from.is_some() => "renamed",
             _ => "updated",
         };
         // A sealed note goes to the Keychain store only (its secret part).
         let previous = cur.as_ref().map(|c| if kind == "secretNotes" { json!({ "sealed": true }) } else { c.entry.clone() });
         sqlx::query(
             "INSERT INTO device_sync_history_items (id, history_id, seq, kind, key, label, action, version, previous, \
-             has_secret, after_hash, prev_hash, prev_full, links, state, side_prev, side_expected, prev_sql) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 'pending', ?, ?, ?)",
+             has_secret, after_hash, prev_hash, prev_full, links, state, side_prev, side_expected, prev_sql, renamed_from) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 'pending', ?, ?, ?, ?)",
         )
         .bind(&item_id)
         .bind(&hid)
@@ -2115,6 +2555,7 @@ async fn change_item(
         .bind(&side_prev)
         .bind(&side_expected)
         .bind(sql_fp(kind, cur.as_ref()))
+        .bind(renamed_from)
         .execute(tx.db())
         .await
         .map_err(|e| e.to_string())?;
@@ -2159,7 +2600,7 @@ async fn change_item(
         Ok(t) => t,
         Err(e) => return drop_pending(failed(e)).await,
     };
-    let check = current_item(env, tx.db(), kind, key, hmac).await;
+    let check = current_item(env, tx.db(), kind, read_key, hmac).await;
     let fresh = match check {
         Ok(c) if c.as_ref().map(|c| &c.full) == cur.as_ref().map(|c| &c.full) => c,
         Ok(_) => {
@@ -2171,7 +2612,7 @@ async fn change_item(
             return drop_pending(failed(e)).await;
         }
     };
-    if op == Op::Delete && !matches!(impact_of(tx.db(), kind, key).await, Ok(now) if now == item.impact) {
+    if op == Op::Delete && !matches!(impact_of(tx.db(), kind, key).await, Ok(now) if impact_approved(&now, &item.impact)) {
         tx.rollback().await;
         return drop_pending(Outcome::Skipped("dependencies_changed")).await;
     }
@@ -2183,6 +2624,10 @@ async fn change_item(
         let written = match op {
             Op::Write => {
                 let a = item.a.as_ref().expect("a write has a source copy");
+                if let Some(old) = renamed_from {
+                    rename_local(tx.db(), kind, old, key).await?;
+                    drop_base(tx.db(), source, kind, old).await?;
+                }
                 write_item(env, tx.db(), kind, key, &a.entry, a.secret.as_ref(), fresh.as_ref(), false, ctx).await?
             }
             _ => {
@@ -2198,7 +2643,12 @@ async fn change_item(
         // compare-and-swap wrote is fingerprinted as WRITTEN: another command may have saved over
         // it since (the store lock is released after the swap) — then the item is partial and its
         // undo refuses it ("edited since") instead of replacing that newer value.
-        let after = current_item(env, tx.db(), kind, key, hmac).await?;
+        // A matched project takes the source's name (`sync_name`): read back under it.
+        let after_key = match (kind, op, item.a.as_ref()) {
+            ("projects", Op::Write, Some(a)) => a.entry["name"].as_str().unwrap_or(key),
+            _ => key,
+        };
+        let after = current_item(env, tx.db(), kind, after_key, hmac).await?;
         let (after_full, as_written) = match after_files_state(kind, after.as_ref(), ctx.written_files.as_ref()) {
             Some(files) => files,
             None => after_state(kind, after.as_ref(), ctx.written.as_ref(), item.a.as_ref(), hmac),
@@ -2226,15 +2676,41 @@ async fn change_item(
         }
         let exact = as_written
             && match (&item.a, &after) {
-                (Some(a), Some(now)) => a.hash == now.hash,
+                (Some(a), Some(now)) => a.hash == now.hash || only_local_default(a, now) || only_local_start_mode(a, now),
+                // Unset there: no row here is exactly that.
+                (Some(a), None) => is_unset(a),
                 (None, None) => true,
                 _ => false,
             };
-        // Written, but not like the source's copy: the old base stays (the next sync asks).
+        let sid = item.a.as_ref().and_then(source_id);
+        if after_key != key {
+            drop_base(tx.db(), source, kind, key).await?;
+        }
+        let key = after_key;
         if exact {
             match (&item.a, &after) {
-                (Some(a), Some(now)) => set_base(tx.db(), source, kind, key, &a.hash, Some(&now.hash), false, version).await?,
+                (Some(a), Some(now)) => {
+                    set_base(tx.db(), source, kind, key, &a.hash, Some(&now.hash), false, version, sid.as_deref()).await?
+                }
+                (Some(a), None) => set_base(tx.db(), source, kind, key, &a.hash, None, false, version, sid.as_deref()).await?,
                 _ => drop_base(tx.db(), source, kind, key).await?,
+            }
+        } else if let (Some(a), Some(now)) = (&item.a, &after) {
+            if retry_may_help(&plan.cats, ctx) {
+                // Written, but not like the source's copy (a link target missing here, a
+                // merge-only field…) while what is missing may still arrive (a category not synced
+                // this time, an item that failed): remembered as "partial" so the next sync
+                // retries it on its own while this copy is left as it is (an edit here meanwhile
+                // is asked as a conflict).
+                let marker = format!("{PARTIAL_BASE}{}", a.hash);
+                set_base(tx.db(), source, kind, key, &marker, Some(&now.hash), false, version, sid.as_deref()).await?;
+            } else {
+                // Everything this sync could bring was written: a retry would write the same
+                // again forever. Recorded as agreed with this copy (an edit on either side is a
+                // change again) and said once.
+                set_base(tx.db(), source, kind, key, &a.hash, Some(&now.hash), false, version, sid.as_deref()).await?;
+                ctx.warnings.push(warn("item_partial_final", kind, label, None));
+                return Ok(Outcome::Done { exact: true, changed: changed || wrote });
             }
         }
         Ok(Outcome::Done { exact, changed: changed || wrote })
@@ -2288,6 +2764,44 @@ pub(crate) fn keep_journal(changed_meanwhile: bool, side_started: bool) -> bool 
     side_started || !changed_meanwhile
 }
 
+/// Whether a deletion still only takes along what the user approved: the same links, or fewer
+/// (e.g. a group the same sync already updated no longer lists it). Anything new is asked again.
+pub(crate) fn impact_approved(now: &[Impact], approved: &[Impact]) -> bool {
+    now.iter().all(|i| approved.contains(i))
+}
+
+/// Rename an item's local row from key `from` to `to` (same row id, so its Keychain secrets,
+/// links and sessions stay). Only for [`crate::device_sync::items::RENAME_KINDS`] (SQLite only).
+pub(crate) async fn rename_local(db: &Db, kind: &str, from: &str, to: &str) -> Result<(), String> {
+    let (table, col) = match kind {
+        "githubAccounts" => ("github_accounts", "label"),
+        "gitlabAccounts" => ("gitlab_accounts", "label"),
+        "awsAccounts" => ("aws_accounts", "label"),
+        "azureAccounts" => ("azure_accounts", "label"),
+        "cloudflareAccounts" => ("cloudflare_accounts", "label"),
+        "googleAccounts" => ("google_accounts", "label"),
+        "claudeAccounts" => ("claude_accounts", "label"),
+        "codexAccounts" => ("codex_accounts", "label"),
+        "mcpServers" => ("mcp_servers", "name"),
+        "vpsServers" => ("servers", "label"),
+        other => return Err(format!("{other} cannot be renamed by a sync")),
+    };
+    if backup::id_by(db, table, col, to).await?.is_some() {
+        return Err(CHANGED.into());
+    }
+    let n = sqlx::query(&format!("UPDATE {table} SET {col} = ? WHERE {col} = ?"))
+        .bind(to)
+        .bind(from)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+    if n != 1 {
+        return Err(CHANGED.into());
+    }
+    Ok(())
+}
+
 /// The entry an undo of a `side_only` row writes: the item's current SQLite fields with the
 /// previous copy's file fields (skill files, rule content, AWS profile).
 pub(crate) fn side_only_entry(current: &Value, previous: &Value) -> Value {
@@ -2333,20 +2847,36 @@ pub(crate) async fn recover_row(env: &ApplyEnv<'_>, db: &Db, hmac: &[u8; 32], id
     let tx = ItemTx::begin(db).await?;
     let r: Result<Recovered, String> = async {
         #[allow(clippy::type_complexity)]
-        let row: Option<(String, String, String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT state, kind, key, side_prev, side_expected, prev_sql FROM device_sync_history_items WHERE id = ?",
+        let row: Option<(String, String, String, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT state, kind, key, side_prev, side_expected, prev_sql, renamed_from FROM device_sync_history_items WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(tx.db())
         .await
         .map_err(|e| e.to_string())?;
-        let Some((state, kind, key, side_prev, side_expected, prev_sql)) = row else {
+        let Some((state, kind, key, side_prev, side_expected, prev_sql, renamed_from)) = row else {
             return Ok(Recovered::NotPending);
         };
         if state != "pending" {
             return Ok(Recovered::NotPending);
         }
+        // A rename whose SQLite part rolled back leaves nothing under its new key.
+        let rename_rolled_back = match (&renamed_from, kind_info(&kind)) {
+            (Some(_), Some(info)) => current_item(env, tx.db(), info.kind, &key, hmac).await?.is_none(),
+            _ => false,
+        };
         let (to, after) = match (side_expected, kind_info(&kind)) {
+            // A rename whose SQLite part rolled back: the copy is under its old key again. Nothing
+            // happened if its side is as before; anything else is never guessed.
+            (Some(_), Some(info)) if rename_rolled_back => {
+                let old = renamed_from.as_deref().unwrap_or_default();
+                let now = current_item(env, tx.db(), info.kind, old, hmac).await?;
+                if side_fp(info.kind, now.as_ref()) == side_prev {
+                    (Recovered::Dropped, None)
+                } else {
+                    (Recovered::NeedsAttention, None)
+                }
+            }
             (Some(expected), Some(info)) => {
                 let now = current_item(env, tx.db(), info.kind, &key, hmac).await?;
                 let fp = side_fp(info.kind, now.as_ref());
@@ -2443,13 +2973,30 @@ async fn drop_history_item(db: &Db, id: &str) -> Result<(), String> {
 }
 
 /// Every list a sync or an undo may have changed.
-fn emit_changed(app: &tauri::AppHandle) {
+fn emit_changed(app: &tauri::AppHandle, db: &Db) {
     crate::focus::emit_todos_changed(app);
     crate::item_links::emit_changed(app, Some(crate::item_links::ItemKind::Note));
     crate::slack_threads::emit_all_changed(app);
     crate::remote::live_lists::emit_appearance_changed(app);
     // Settings rows are written directly: re-apply Devdy Browser's.
     crate::browser::settings_imported();
+    // Inbox API: apply any `inbox_api_enabled` change.
+    crate::inbox_api::settings_imported(app.clone());
+    // Radar: broadcast the new settings so open windows pick them up.
+    let app_clone = app.clone();
+    let db_clone = db.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(Some(raw)) = sqlx::query_scalar::<_, String>(
+            "SELECT value FROM settings WHERE key = 'radar_settings'",
+        )
+        .fetch_optional(&db_clone)
+        .await
+        {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let _ = app_clone.emit(crate::remote::radar::SETTINGS_CHANGED_EVENT, v);
+            }
+        }
+    });
 }
 
 // ---- History -----------------------------------------------------------------------
@@ -2667,10 +3214,10 @@ pub(crate) async fn undo_sync(
     .into_iter()
     .collect();
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(String, String, String, String, Option<String>, i64, Option<String>, Option<String>, Option<String>, String, i64, Option<String>, Option<String>, Option<String>, Option<String>)> =
+    let rows: Vec<(String, String, String, String, Option<String>, i64, Option<String>, Option<String>, Option<String>, String, i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> =
         sqlx::query_as(
             "SELECT id, kind, key, label, previous, has_secret, after_hash, prev_hash, links, state, side_only, side_prev, undo_state, \
-                    undo_prev_sql, undo_side_expected \
+                    undo_prev_sql, undo_side_expected, renamed_from \
              FROM device_sync_history_items WHERE history_id = ? ORDER BY seq DESC",
         )
         .bind(history_id)
@@ -2678,10 +3225,20 @@ pub(crate) async fn undo_sync(
         .await
         .map_err(err)?;
     let mut report = UndoReport::default();
+    // The sync replaced the secret notes vault header with the source's newer one (its password):
+    // that is not undone (notes sealed under it need it), and the report says so.
+    let summary: Option<String> = sqlx::query_scalar("SELECT summary FROM device_sync_history WHERE id = ?")
+        .bind(history_id)
+        .fetch_optional(db)
+        .await
+        .map_err(err)?;
+    if summary.and_then(|s| serde_json::from_str::<Value>(&s).ok()).is_some_and(|v| v["vault_replaced"] == json!(true)) {
+        report.warnings.push(SyncWarning::new("vault_password_not_undone", &[]));
+    }
     let mut ctx = WriteCtx::default();
     // Undo stamps versions with its own suffix.
     let mut clock = seeded_clock(db, "undo").await;
-    for (item_id, kind, key, label, previous, has_secret, after_full, prev_hash, links, state, side_only, side_prev, undo_state, undo_prev_sql, undo_side_expected) in rows {
+    for (item_id, kind, key, label, previous, has_secret, after_full, prev_hash, links, state, side_only, side_prev, undo_state, undo_prev_sql, undo_side_expected, renamed_from) in rows {
         let Some(info) = kind_info(&kind) else { continue };
         let kind = info.kind;
         // Already undone by an earlier, interrupted run: nothing to do again.
@@ -2708,6 +3265,7 @@ pub(crate) async fn undo_sync(
                 side_restored: undo_state.as_deref() == Some("side_restored"),
                 undo_prev_sql: undo_prev_sql.as_deref(),
                 undo_side_expected: undo_side_expected.as_deref(),
+                renamed_from: renamed_from.as_deref(),
             };
             let version = clock.next(now_ms());
             undo_item(env, db, &row, &source, &version, hmac, store, &mut ctx).await
@@ -2758,7 +3316,7 @@ pub(crate) async fn undo_sync(
     }
     report.warnings.extend(ctx.warnings);
     if let Some(app) = env.app {
-        emit_changed(app);
+        emit_changed(app, db);
     }
     Ok(report)
 }
@@ -2873,6 +3431,8 @@ struct UndoRow<'a> {
     side_restored: bool,
     undo_prev_sql: Option<&'a str>,
     undo_side_expected: Option<&'a str>,
+    /// The sync renamed the item from this key (to `key`): the undo renames it back.
+    renamed_from: Option<&'a str>,
 }
 
 /// What an undo puts back for one item, decided at its check (no side effect yet).
@@ -2920,6 +3480,12 @@ async fn undo_item(
         };
         if !fresh {
             return Ok(Err(Undone::Skipped("undo_edited_since", None)));
+        }
+        // Renaming back needs the old name free.
+        if let Some(old) = row.renamed_from {
+            if current_item(env, tx.db(), kind, old, hmac).await?.is_some() {
+                return Ok(Err(Undone::Skipped("undo_edited_since", None)));
+            }
         }
         let target = match row.previous.map(serde_json::from_str::<Value>) {
             None => {
@@ -3043,6 +3609,14 @@ async fn undo_item(
                 }
             }
             Some(entry) => {
+                // A rename: back under its old key first (same row), then its previous fields.
+                let key = match row.renamed_from {
+                    Some(old) => {
+                        rename_local(tx.db(), kind, key, old).await?;
+                        old
+                    }
+                    None => key,
+                };
                 // Secrets by compare-and-swap against the copy just checked; `Clear` (none before)
                 // removes the one the sync added where this machine can (not AWS keys in ~/.aws).
                 write_item(env, tx.db(), kind, key, entry, target.secret.as_ref(), cur.as_ref(), true, ctx).await?;

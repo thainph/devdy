@@ -4,7 +4,7 @@ import { ref } from 'vue'
 
 export type AuthMethod = 'agent' | 'key'
 
-/** Server summary — mirrors the Rust `VpsServer` (never the passphrase VALUE). */
+/** Server summary — mirrors the Rust `VpsServer` (never a secret VALUE). */
 export interface VpsServer {
   id: string
   label: string
@@ -12,7 +12,18 @@ export interface VpsServer {
   port: number
   username: string
   auth_method: AuthMethod
+  /** The user's own key file (`key_storage === 'file'`); null for a Keychain key. */
   private_key_path: string | null
+  /** Where the private key lives: 'keychain' (Devdy-managed) | 'file' | null (agent auth). */
+  key_storage: 'keychain' | 'file' | null
+  /** The Keychain (or the key file) actually has the key on this machine. */
+  key_present: boolean
+  /** The managed key's original file name (cosmetic). */
+  key_file_name: string | null
+  /** `SHA256:…` of the public key, when known. */
+  key_fingerprint: string | null
+  /** The key itself is passphrase-protected (null: unknown). */
+  key_encrypted: boolean | null
   tags: string | null
   status: 'online' | 'offline' | 'unknown' | null
   last_checked_at: string | null
@@ -85,6 +96,19 @@ export const useServersStore = defineStore('servers', () => {
     await fetchServers()
   }
 
+  /** Move the server's own key file into the Keychain (the file itself is left alone). */
+  async function importKey(id: string): Promise<VpsServer> {
+    const server = await invoke<VpsServer>('import_vps_server_key', { id })
+    await fetchServers()
+    return server
+  }
+
+  /** Write the Keychain-held key to `dest` (0600) after Touch ID / password. Rejects with a
+   * short code: auth_cancelled, auth_failed, auth_unavailable, key_missing, write_failed. */
+  async function exportKey(id: string, dest: string): Promise<void> {
+    await invoke('export_vps_server_key', { id, dest })
+  }
+
   async function testConnection(id: string): Promise<TestConnectionResult> {
     const result = await invoke<TestConnectionResult>('test_vps_connection', { id })
     // Reflect the freshly persisted status/last_checked_at in the list.
@@ -121,6 +145,8 @@ export const useServersStore = defineStore('servers', () => {
     createServer,
     updateServer,
     deleteServer,
+    importKey,
+    exportKey,
     testConnection,
     listForProject,
     mapToProject,

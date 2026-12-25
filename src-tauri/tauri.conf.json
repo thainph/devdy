@@ -80,6 +80,7 @@
       "../sidecar-mcp/main.mjs": "sidecar-mcp/main.mjs",
       "../sidecar-mcp/google.mjs": "sidecar-mcp/google.mjs",
       "../sidecar-mcp/google-main.mjs": "sidecar-mcp/google-main.mjs",
+      "../sidecar-mcp/lazy.mjs": "sidecar-mcp/lazy.mjs",
       "../sidecar-mcp/lib": "sidecar-mcp/lib",
       "../sidecar-mcp/package.json": "sidecar-mcp/package.json"
     }

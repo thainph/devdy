@@ -106,7 +106,9 @@ pub(crate) const KINDS: &[KindInfo] = &[
     KindInfo { kind: "projects", category: Category::Projects, deletes: false },
     KindInfo { kind: "notes", category: Category::Notes, deletes: true },
     KindInfo { kind: "todos", category: Category::Todos, deletes: true },
+    KindInfo { kind: "slackAccounts", category: Category::SlackThreads, deletes: true },
     KindInfo { kind: "slackThreads", category: Category::SlackThreads, deletes: false },
+    KindInfo { kind: "slackCustomers", category: Category::SlackThreads, deletes: true },
 ];
 
 pub(crate) fn kind_info(kind: &str) -> Option<&'static KindInfo> {
@@ -120,10 +122,11 @@ pub(crate) fn kind_order(kind: &str) -> usize {
 
 /// Deletion order: dependents (todos, notes, groups) before what they point at.
 pub(crate) fn delete_order(kind: &str) -> usize {
-    const ORDER: [&str; 15] = [
+    const ORDER: [&str; 17] = [
         "todos",
         "notes",
         "secretNotes",
+        "slackCustomers",
         "skillGroups",
         "ruleGroups",
         "skills",
@@ -136,6 +139,7 @@ pub(crate) fn delete_order(kind: &str) -> usize {
         "azureAccounts",
         "cloudflareAccounts",
         "googleAccounts",
+        "slackAccounts",
     ];
     ORDER.iter().position(|k| *k == kind).unwrap_or(ORDER.len())
 }
@@ -198,6 +202,39 @@ impl Item {
     }
 }
 
+/// A portable setting the source explicitly does not have (at its default there): taking it
+/// removes the local row, so the setting falls back to its default here too.
+pub(crate) fn unset_setting(key: &str, hmac: &[u8; 32]) -> Item {
+    Item::new("settings", key.to_string(), key.to_string(), None, Value::Null, Value::Null, None, hmac)
+}
+
+/// An "unset" setting ([`unset_setting`]).
+pub(crate) fn is_unset(item: &Item) -> bool {
+    item.kind == "settings" && item.entry.is_null()
+}
+
+/// Kinds a rename on the source is applied to as a rename here (the local row keeps its id, so its
+/// Keychain secrets, project links and sessions stay): keyed by a label / name the user can change,
+/// stored in SQLite only.
+pub(crate) const RENAME_KINDS: [&str; 10] = [
+    "githubAccounts",
+    "gitlabAccounts",
+    "awsAccounts",
+    "azureAccounts",
+    "cloudflareAccounts",
+    "googleAccounts",
+    "claudeAccounts",
+    "codexAccounts",
+    "mcpServers",
+    "vpsServers",
+];
+
+/// The source's row id of an item (its bundle entry's `id`), remembered in the base to tell a
+/// rename from a delete + create.
+pub(crate) fn source_id(item: &Item) -> Option<String> {
+    item.entry.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
 /// [`Item::full`] of an entry with its secret part as hashed (a VPS server: `{passphrase, key_data}`).
 fn full_fingerprint(entry: &Value, secret: Option<&Value>, hmac: &[u8; 32]) -> String {
     match secret {
@@ -252,6 +289,14 @@ fn project_by_name(v: &mut Value) {
             .cloned()
             .unwrap_or(Value::Null);
         map.insert("project".to_string(), name);
+    }
+}
+
+/// Mark the default account in a projection. Only when set, so every other account keeps the
+/// hash it had before defaults were compared.
+fn with_default(proj: &mut Value, is_default: bool) {
+    if let (true, Some(map)) = (is_default, proj.as_object_mut()) {
+        map.insert("is_default".to_string(), Value::Bool(true));
     }
 }
 
@@ -311,9 +356,16 @@ pub(crate) fn extract_items(
 
     if cats.mcp_servers {
         for e in &bundle.mcp_servers {
-            let entry = to_value(e);
+            // `lazy_auto` is derived here from the command. The Start mode travels (`null` =
+            // automatic; absent = an older source, whose import keeps this machine's) but is
+            // fingerprinted only when forced, so items hash as they did before it existed.
+            let entry = strip(&to_value(e), &["lazy_auto"]);
             let secret = secrets.mcp.get(&e.id).map(to_value);
-            let proj = strip(&entry, &["id", "created_at"]);
+            let mut drop = vec!["id", "created_at"];
+            if entry.get("lazy").is_some_and(Value::is_null) {
+                drop.push("lazy");
+            }
+            let proj = strip(&entry, &drop);
             push("mcpServers", e.name.clone(), e.name.clone(), None, entry, proj, secret);
         }
     }
@@ -352,7 +404,16 @@ pub(crate) fn extract_items(
         for e in &bundle.aws_accounts {
             let entry = to_value(e);
             let proj = pick(&entry, &["auth_method", "region", "profile_name", "tags", "profile_config"]);
-            let secret = secrets.aws_keys.get(&e.id).map(to_value);
+            // The profile's own keys as older versions sent them, plus its chain's under `sources`.
+            let own = secrets.aws_keys.get(&e.id).map(to_value);
+            let secret = match secrets.aws_source_keys.get(&e.id).filter(|m| !m.is_empty()) {
+                None => own,
+                Some(sources) => {
+                    let mut v = own.unwrap_or_else(|| json!({}));
+                    v["sources"] = to_value(sources);
+                    Some(v)
+                }
+            };
             out.push(Item::new("awsAccounts", e.label.clone(), e.label.clone(), None, entry, proj, secret, hmac));
         }
         for e in &bundle.azure_accounts {
@@ -375,17 +436,23 @@ pub(crate) fn extract_items(
         }
         for e in &bundle.google_accounts {
             let entry = to_value(e);
-            let proj = pick(&entry, &["email", "scope"]);
+            let mut proj = pick(&entry, &["email", "scope"]);
+            with_default(&mut proj, e.is_default);
             let secret = secrets.google_accounts.get(&e.id).map(|t| json!(t));
             out.push(Item::new("googleAccounts", e.label.clone(), e.label.clone(), None, entry, proj, secret, hmac));
         }
         for e in &bundle.claude_accounts {
-            // Metadata only, the label is the whole identity.
-            out.push(Item::new("claudeAccounts", e.label.clone(), e.label.clone(), None, to_value(e), json!({}), None, hmac));
+            // Metadata only, the label is the whole identity, plus which one is the default. The
+            // provider / auth method are this machine's own detection (fill-only), not compared.
+            let mut proj = json!({});
+            with_default(&mut proj, e.is_default);
+            out.push(Item::new("claudeAccounts", e.label.clone(), e.label.clone(), None, to_value(e), proj, None, hmac));
         }
         for e in &bundle.codex_accounts {
-            // Label only — no codex_home, no auth.json.
-            out.push(Item::new("codexAccounts", e.label.clone(), e.label.clone(), None, to_value(e), json!({}), None, hmac));
+            // Label (+ default) only — no codex_home, no auth.json.
+            let mut proj = json!({});
+            with_default(&mut proj, e.is_default);
+            out.push(Item::new("codexAccounts", e.label.clone(), e.label.clone(), None, to_value(e), proj, None, hmac));
         }
     }
 
@@ -417,15 +484,32 @@ pub(crate) fn extract_items(
             let mut disabled = builtin_disabled.get(source_name).cloned().unwrap_or_default();
             disabled.sort();
             entry["builtin_mcp_disabled"] = json!(disabled);
-            // Path, repos, id and order stay per machine (never applied); the match keys are
-            // the matcher's, not synced fields.
-            let proj = strip(
+            // The name the local project takes (a rename there is synced).
+            if let Some(name) = &e.sync_name {
+                entry["name"] = json!(name);
+            }
+            // Path, id and order stay per machine; the match keys are the matcher's, not synced
+            // fields. Repos compare by identity (repo key, else name), never by path; none at all
+            // stays out so the hash of a repo-less project is what older builds recorded.
+            let mut proj = strip(
                 &entry,
-                &["id", "path", "created_at", "position", "repos", "github_reviewer_account", "repo_keys", "local_id"],
+                &[
+                    "id", "path", "created_at", "position", "repos", "github_reviewer_account", "repo_keys",
+                    "local_id", "complete", "create",
+                ],
             );
-            // A source project matched to no local one never pairs with a same-named local
-            // project (`?` can't start the key of a local one: it is its name).
-            let key = if e.unmatched { format!("?{}", e.name) } else { e.name.clone() };
+            let mut repos: Vec<Value> = e
+                .repos
+                .iter()
+                .map(|r| json!({ "key": crate::commands::settings_backup::repo_identity(r), "name": r.name }))
+                .collect();
+            repos.sort_by_key(|r| crate::device_sync::versioning::canonical_json(r));
+            if !repos.is_empty() {
+                proj["repos"] = json!(repos);
+            }
+            // A source project matched to no local one (and not created here) never pairs with a
+            // same-named local project (`?` can't start the key of a local one: it is its name).
+            let key = if e.unmatched && !e.create { format!("?{}", e.name) } else { e.name.clone() };
             out.push(Item::new("projects", key, e.name.clone(), None, entry, proj, None, hmac));
         }
     }
@@ -456,6 +540,14 @@ pub(crate) fn extract_items(
     }
 
     if cats.slack_threads {
+        for e in &bundle.slack_accounts {
+            let entry = to_value(e);
+            let key = e.team_id.as_deref().map(str::to_string)
+                .unwrap_or_else(|| format!("id:{}", e.id));
+            let proj = pick(&entry, &["team_name", "host", "user_name", "is_bot"]);
+            let secret = secrets.slack.get(&e.id).map(|t| json!(t));
+            out.push(Item::new("slackAccounts", key, e.team_name.clone(), None, entry, proj, secret, hmac));
+        }
         for e in &bundle.slack_threads {
             let entry = to_value(e);
             // What a sync changes on an existing thread: project, custom title. Messages stay the
@@ -468,6 +560,17 @@ pub(crate) fn extract_items(
             project_by_name(&mut proj);
             let updated = Some(e.updated_at.clone()).filter(|u| !u.is_empty());
             out.push(Item::new("slackThreads", slack_key(&entry), e.title.clone(), updated, entry, proj, None, hmac));
+        }
+        for e in &bundle.slack_customers {
+            let entry = to_value(e);
+            let key = format!("{}/{}", e.team_id, e.user_id);
+            // The project compares by name: the matched one's local name (`project`), else the
+            // name an older source sent.
+            let mut proj = pick(&entry, &["note", "project_name"]);
+            if let Some(p) = &e.project {
+                proj["project_name"] = json!(p.name);
+            }
+            out.push(Item::new("slackCustomers", key.clone(), key, None, entry, proj, None, hmac));
         }
     }
     out
@@ -572,6 +675,7 @@ mod tests {
             mcp_servers: true,
             vps_servers: true,
             accounts: true,
+            skip_personal_ssh_keys: false,
         }
     }
 
@@ -601,15 +705,25 @@ mod tests {
         // Local ids don't matter where matching is by name.
         let rule = |id: &str| json!({ "rules": [{ "id": id, "name": "git", "description": "d", "target": "both", "content": "c" }] });
         assert_eq!(items(&bundle(rule("r1")), &s)[0].hash, items(&bundle(rule("r9")), &s)[0].hash);
-        // Project: path / repos / id never compared.
+        // Project: paths (its own and its repos') / id never compared; repos by identity.
         let project = |path: &str, repo: &str| json!({ "projects": [{
             "id": path, "name": "shop", "path": path, "default_engine": "claude", "created_at": path,
-            "repos": [{ "name": repo, "path": repo, "created_at": "c" }],
+            "repos": [{ "name": repo, "path": format!("{path}/{repo}"), "github_owner": "acme", "github_repo": "api", "created_at": "c" }],
         }]});
         assert_eq!(
             items(&bundle(project("/a", "x")), &s)[0].hash,
-            items(&bundle(project("/b", "y")), &s)[0].hash
+            items(&bundle(project("/b", "x")), &s)[0].hash
         );
+        assert_ne!(
+            items(&bundle(project("/a", "x")), &s)[0].hash,
+            items(&bundle(project("/a", "y")), &s)[0].hash
+        );
+        // A project without repos / new fields hashes as older builds recorded it.
+        let bare = json!({ "projects": [{ "id": "1", "name": "shop", "path": "/a", "default_engine": "claude", "created_at": "c", "complete": true }] });
+        let proj = &items(&bundle(bare), &s)[0].proj;
+        for k in ["repos", "complete", "codex_account", "worktree_base_branch", "claude_connectors"] {
+            assert!(proj.get(k).is_none(), "{k}");
+        }
     }
 
     #[test]

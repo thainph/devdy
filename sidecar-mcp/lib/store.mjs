@@ -853,10 +853,19 @@ export function getServer(id) {
   if (!id) throw new Error('server id is required');
   return db()
     .prepare(
-      `SELECT id, label, host, port, username, auth_method, private_key_path, tags, status, last_checked_at
+      `SELECT id, label, host, port, username, auth_method, tags, status, last_checked_at
        FROM servers WHERE id = ?`,
     )
     .get(id);
+}
+
+/** Whether server `id` is mapped to the current project (DEVDY_PROJECT_ID). */
+export function isServerMappedToProject(id) {
+  const projectId = process.env.DEVDY_PROJECT_ID || null;
+  if (!projectId || !id) return false;
+  return !!db()
+    .prepare('SELECT 1 FROM project_servers WHERE project_id = ? AND server_id = ? LIMIT 1')
+    .get(projectId, id);
 }
 
 // ---- Skills & Rules library -------------------------------------------------

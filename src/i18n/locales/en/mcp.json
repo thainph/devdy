@@ -120,7 +120,17 @@
     "enabledHintDraft": "Whether the server starts enabled once saved.",
     "test": "Test",
     "testHint": "Checks the server with the settings above — no need to save first.",
-    "saveHint": "Save (⌘/Ctrl+S)"
+    "saveHint": "Save (⌘/Ctrl+S)",
+    "lazy": {
+      "title": "Start",
+      "hint": "On demand: sessions see the tools right away, but the process only starts on the first call (its tool list is cached from an earlier run). Takes effect on the next run.",
+      "auto": "Auto ({mode})",
+      "onShort": "on demand",
+      "offShort": "every run",
+      "on": "On demand",
+      "off": "Every run",
+      "failed": "Couldn't change how it starts: {error}"
+    }
   },
   "connector": {
     "meta": "claude.ai connector, Claude only",

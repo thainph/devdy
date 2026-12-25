@@ -325,7 +325,8 @@ static TEST_MEMORY_STORE: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 pub(crate) fn use_memory_store_for_tests() {
     TEST_MEMORY_STORE.store(true, Ordering::SeqCst);
     let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.is_none() {
+    // A test that read the real Keychain first may have cached an unreadable stand-in.
+    if guard.as_ref().is_none_or(|s| s.unreadable) {
         *guard = Some(SecretStore::default());
     }
 }
@@ -827,37 +828,59 @@ pub fn take_legacy_google() -> Option<GoogleTokens> {
 
 // ---- VPS/server secrets ----------------------------------------------------
 //
-// The SSH private-key passphrase (if any) for a managed VPS lives in the SAME
-// consolidated Keychain item as the PATs/MCP secrets, keyed by server_id.
-// SQLite never holds the passphrase. This table is NEW (no pre-consolidation
-// per-item history), so there is no legacy migration path.
+// A managed VPS's SSH private-key passphrase (if any) and — for a key Devdy
+// manages — the private key itself live in the SAME consolidated Keychain item
+// as the PATs/MCP secrets, keyed by server_id. SQLite never holds either; a
+// managed key is never written to disk (consumers feed it to a throwaway
+// ssh-agent over `ssh-add -`'s stdin).
 
 /// Decrypted secret payload for a single managed server.
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct ServerSecrets {
     #[serde(default)]
     pub passphrase: Option<String>,
+    /// The Devdy-managed private key (absent for agent auth / a user key file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<ManagedKey>,
 }
 
-/// Persist a server's SSH private-key passphrase into the consolidated store.
+impl ServerSecrets {
+    fn is_empty(&self) -> bool {
+        self.passphrase.is_none() && self.key.is_none()
+    }
+}
+
+/// A Devdy-managed SSH private key. No `Debug`: it holds the key bytes.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct ManagedKey {
+    /// The original file name (cosmetic: shown and used as the name of an exported copy).
+    pub file_name: String,
+    /// Base64 (standard) of the private key file's bytes.
+    pub data_b64: String,
+}
+
+impl ManagedKey {
+    /// The private key bytes (wiped from memory on drop).
+    pub fn bytes(&self) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .decode(self.data_b64.as_bytes())
+            .ok()
+            .map(zeroize::Zeroizing::new)
+    }
+}
+
+/// Persist a server's SSH private-key passphrase into the consolidated store
+/// (the server's managed key, if any, is kept).
 pub fn set_server_secret(server_id: &str, passphrase: &str) -> Result<()> {
     update(|store| {
-        store.servers.insert(
-            server_id.to_string(),
-            ServerSecrets {
-                passphrase: Some(passphrase.to_string()),
-            },
-        );
+        store.servers.entry(server_id.to_string()).or_default().passphrase = Some(passphrase.to_string());
     })?;
     Ok(())
 }
 
 /// Read a server's secret payload. Fail-closed: returns an empty payload if the
 /// item is missing or unreadable (never errors the caller).
-///
-/// Foundation API: GĐ1 stores the passphrase; the reader is consumed by the
-/// later AI-deploy phase (GĐ3) that actually opens the SSH session.
-#[allow(dead_code)]
 pub fn get_server_secret(server_id: &str) -> ServerSecrets {
     let mut guard = match lock_loaded() {
         Ok(g) => g,
@@ -867,7 +890,8 @@ pub fn get_server_secret(server_id: &str) -> ServerSecrets {
     store.servers.get(server_id).cloned().unwrap_or_default()
 }
 
-/// Delete a server's secret from the consolidated store (no-op if absent).
+/// Delete a server's secrets (passphrase AND managed key) from the consolidated
+/// store (no-op if absent).
 pub fn delete_server_secret(server_id: &str) -> Result<()> {
     update(|store| {
         store.servers.remove(server_id);
@@ -894,6 +918,52 @@ pub fn has_server_secret(server_id: &str) -> bool {
         .and_then(|store| store.servers.get(server_id))
         .map(|s| s.passphrase.is_some())
         .unwrap_or(false)
+}
+
+/// Store `data` as the server's managed private key (the passphrase is kept).
+/// Fails while the Keychain item is unreadable (it is never overwritten then).
+pub fn set_server_key(server_id: &str, file_name: &str, data: &[u8]) -> Result<()> {
+    use base64::Engine as _;
+    let key = ManagedKey {
+        file_name: file_name.to_string(),
+        data_b64: base64::engine::general_purpose::STANDARD.encode(data),
+    };
+    update(|store| {
+        store.servers.entry(server_id.to_string()).or_default().key = Some(key);
+    })
+}
+
+/// The server's managed private key, if this machine's Keychain holds one.
+pub fn get_server_key(server_id: &str) -> Option<ManagedKey> {
+    let guard = lock_loaded().ok()?;
+    guard.as_ref()?.servers.get(server_id)?.key.clone()
+}
+
+/// Remove the server's managed private key (its passphrase is kept).
+pub fn delete_server_key(server_id: &str) -> Result<()> {
+    update(|store| {
+        if let Some(s) = store.servers.get_mut(server_id) {
+            s.key = None;
+            if s.is_empty() {
+                store.servers.remove(server_id);
+            }
+        }
+    })
+}
+
+/// Whether the Keychain holds a managed key for `server_id` (from the cache, no value read).
+pub fn has_server_key(server_id: &str) -> bool {
+    let Ok(guard) = lock_loaded() else { return false };
+    guard
+        .as_ref()
+        .and_then(|store| store.servers.get(server_id))
+        .is_some_and(|s| s.key.is_some())
+}
+
+/// Whether the consolidated item was read (or does not exist yet) — i.e. it can be written
+/// back without wiping secrets this run could not see. Loads it (the one possible prompt).
+pub fn store_readable() -> bool {
+    lock_loaded().is_ok_and(|g| !store_unreadable(g.as_ref()))
 }
 
 // ---- AWS account secrets ---------------------------------------------------
@@ -1206,10 +1276,14 @@ pub enum SecretSlot {
     GoogleToken,
     /// MCP env / header VALUEs (`{"env": {...}, "headers": {...}}`; empty = none).
     Mcp,
-    /// A VPS server's SSH key passphrase (a string).
-    ServerPassphrase,
+    /// A VPS server's SSH secrets, in the settings-backup / device-sync wire form
+    /// `{"passphrase", "key_file_name", "key_data"}` (`key_data`: base64 of a Devdy-managed
+    /// private key; `null` fields = none).
+    ServerKey,
     /// The Google OAuth client (`{"client_id", "client_secret"}`; `id` unused).
     GoogleClient,
+    /// A Slack workspace token (`xoxp-` / `xoxb-`), keyed by `slack_accounts.id`.
+    SlackToken,
 }
 
 /// The slot's current value as JSON (`None`: no secret).
@@ -1224,8 +1298,15 @@ fn slot_value(store: &SecretStore, slot: SecretSlot, id: &str) -> Option<serde_j
             .get(id)
             .filter(|m| !m.env.is_empty() || !m.headers.is_empty())
             .and_then(|m| serde_json::to_value(m).ok()),
-        SecretSlot::ServerPassphrase => store.servers.get(id).and_then(|s| s.passphrase.clone()).map(|p| json!(p)),
+        SecretSlot::ServerKey => store.servers.get(id).filter(|s| !s.is_empty()).map(|s| {
+            json!({
+                "passphrase": s.passphrase,
+                "key_file_name": s.key.as_ref().map(|k| &k.file_name),
+                "key_data": s.key.as_ref().map(|k| &k.data_b64),
+            })
+        }),
         SecretSlot::GoogleClient => store.google_client.as_ref().and_then(|c| serde_json::to_value(c).ok()),
+        SecretSlot::SlackToken => store.slack.get(id).map(|v| json!(v)),
     }
 }
 
@@ -1269,18 +1350,56 @@ fn cas_in(
         (SecretSlot::Mcp, None) => {
             store.mcp.remove(&id);
         }
-        (SecretSlot::ServerPassphrase, Some(v)) => {
-            store.servers.insert(id, ServerSecrets { passphrase: Some(text(v)?) });
+        (SecretSlot::ServerKey, Some(v)) => {
+            let secrets = server_secrets_from_wire(v)?;
+            if secrets.is_empty() {
+                store.servers.remove(&id);
+            } else {
+                store.servers.insert(id, secrets);
+            }
         }
-        (SecretSlot::ServerPassphrase, None) => {
+        (SecretSlot::ServerKey, None) => {
             store.servers.remove(&id);
         }
         (SecretSlot::GoogleClient, Some(v)) => {
             store.google_client = Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?);
         }
         (SecretSlot::GoogleClient, None) => store.google_client = None,
+        (SecretSlot::SlackToken, Some(v)) => {
+            store.slack.insert(id, text(v)?);
+        }
+        (SecretSlot::SlackToken, None) => {
+            store.slack.remove(&id);
+        }
     }
     Ok(true)
+}
+
+/// [`ServerSecrets`] from the wire form `{"passphrase", "key_file_name", "key_data"}`.
+fn server_secrets_from_wire(v: &serde_json::Value) -> std::result::Result<ServerSecrets, String> {
+    use base64::Engine as _;
+    let field = |k: &str| match v.get(k) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err("bad secret".to_string()),
+    };
+    if !v.is_object() {
+        return Err("bad secret".to_string());
+    }
+    let passphrase = field("passphrase")?.filter(|p| !p.is_empty());
+    let key = match field("key_data")? {
+        Some(data) => {
+            // Keep the value exactly as sent (a later compare-and-swap compares it), but only
+            // if it decodes.
+            base64::engine::general_purpose::STANDARD
+                .decode(data.as_bytes())
+                .map_err(|_| "corrupted private key".to_string())?;
+            let file_name = field("key_file_name")?.filter(|f| !f.is_empty()).unwrap_or_else(|| "id_key".to_string());
+            Some(ManagedKey { file_name, data_b64: data })
+        }
+        None => None,
+    };
+    Ok(ServerSecrets { passphrase, key })
 }
 
 /// Whether the slot's current value is `expected` (a read-only check run before any side effect;
@@ -1451,16 +1570,16 @@ mod tests {
     }
 
     #[test]
-    fn slack_tokens_are_local_and_an_unreadable_store_is_an_error() {
+    fn slack_tokens_travel_sealed_and_an_unreadable_store_is_an_error() {
         let mut store: SecretStore = serde_json::from_str(r#"{"github":{"a":"pat"}}"#).unwrap();
         assert!(slack_tokens_from_store(Some(&store)).unwrap().is_empty());
         store.slack.insert("acc1".into(), "xoxp-local-only".into());
         let local = serde_json::to_string(&store).unwrap();
         let back: SecretStore = serde_json::from_str(&local).unwrap();
         assert_eq!(slack_tokens_from_store(Some(&back)).unwrap()["acc1"], "xoxp-local-only");
-        // Backup and device sync share SecretPayload, never SecretStore.
+        // Device sync carries them in the sealed SecretPayload (`slack`), by account id.
         let exported: crate::commands::settings_backup::SecretPayload = serde_json::from_str(&local).unwrap();
-        assert!(!serde_json::to_string(&exported).unwrap().contains("xoxp"));
+        assert_eq!(exported.slack.get("acc1").map(String::as_str), Some("xoxp-local-only"));
         store.unreadable = true;
         assert!(slack_tokens_from_store(Some(&store)).is_err());
         assert!(store_unreadable(Some(&store)) && store_unreadable(None));
@@ -1484,8 +1603,39 @@ mod tests {
         let v = json!({ "env": { "K": "V" }, "headers": {} });
         assert_eq!(cas_in(&mut store, SecretSlot::Mcp, "m", None, Some(&v)), Ok(true));
         assert_eq!(cas_in(&mut store, SecretSlot::Mcp, "m", None, None), Ok(false));
-        assert_eq!(cas_in(&mut store, SecretSlot::ServerPassphrase, "s", None, Some(&json!("pw"))), Ok(true));
-        assert_eq!(slot_value(&store, SecretSlot::ServerPassphrase, "s"), Some(json!("pw")));
+        let server = json!({ "passphrase": "pw", "key_file_name": null, "key_data": null });
+        assert_eq!(cas_in(&mut store, SecretSlot::ServerKey, "s", None, Some(&server)), Ok(true));
+        assert_eq!(slot_value(&store, SecretSlot::ServerKey, "s"), Some(server.clone()));
+    }
+
+    #[test]
+    fn server_key_slot_carries_passphrase_and_key_in_the_backup_wire_form() {
+        use serde_json::json;
+        let mut store = SecretStore::default();
+        // The wire form a settings backup / device sync bundle carries (old peers too).
+        let with_key = json!({ "passphrase": "pw", "key_file_name": "id_ed25519", "key_data": "a2V5LWJ5dGVz" });
+        assert_eq!(cas_in(&mut store, SecretSlot::ServerKey, "s", None, Some(&with_key)), Ok(true));
+        let s = store.servers.get("s").unwrap();
+        assert_eq!(s.passphrase.as_deref(), Some("pw"));
+        let key = s.key.as_ref().unwrap();
+        assert_eq!(key.file_name, "id_ed25519");
+        assert_eq!(key.bytes().unwrap().as_slice(), b"key-bytes");
+        // Read back exactly as written, so a later compare-and-swap of the same copy matches.
+        assert_eq!(slot_value(&store, SecretSlot::ServerKey, "s"), Some(with_key.clone()));
+        // A stale expectation changes nothing.
+        let other = json!({ "passphrase": null, "key_file_name": "k", "key_data": "b3RoZXI=" });
+        assert_eq!(cas_in(&mut store, SecretSlot::ServerKey, "s", None, Some(&other)), Ok(false));
+        assert_eq!(cas_in(&mut store, SecretSlot::ServerKey, "s", Some(&with_key), Some(&other)), Ok(true));
+        assert!(store.servers.get("s").unwrap().passphrase.is_none());
+        // Removing it removes passphrase and key; a corrupted key is refused.
+        assert_eq!(cas_in(&mut store, SecretSlot::ServerKey, "s", Some(&other), None), Ok(true));
+        assert!(!store.servers.contains_key("s"));
+        let bad = json!({ "passphrase": null, "key_file_name": "k", "key_data": "%%%" });
+        assert!(cas_in(&mut store, SecretSlot::ServerKey, "s", None, Some(&bad)).is_err());
+        // An old store without `key` still parses; a passphrase-only entry serializes without it.
+        let old: ServerSecrets = serde_json::from_str(r#"{"passphrase":"x"}"#).unwrap();
+        assert!(old.key.is_none());
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"passphrase":"x"}"#);
     }
 
     #[test]

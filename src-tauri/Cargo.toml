@@ -79,15 +79,23 @@ tar = "0.4"
 # Streams preview-server responses instead of buffering whole files.
 tokio-util = { version = "0.7", features = ["io"] }
 drag = "2.1.1"
+# Managed SSH keys live in the Keychain: derive the public key / fingerprint and
+# whether the key is passphrase-protected in-process (no key file, no ssh-keygen).
+ssh-key = { version = "0.6", default-features = false, features = ["std", "ecdsa"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Secret notes: copy to the pasteboard (concealed, this Mac only) and clear it later.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard", "NSRunningApplication", "libc"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSUserNotification"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSUserNotification", "NSError"] }
 # Secret notes: lock the vault while the screen is locked. Web Push: only
 # notify the phone while the user is away from the Mac (input idle time).
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGSession", "CGEventSource", "CGEventTypes"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFString"] }
+# Servers: re-authenticate the user (Touch ID / device password) before a
+# Keychain-held SSH key is exported to a file.
+objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "block2", "LAContext"] }
+block2 = "0.6"
+objc2 = "0.6"
 
 [target.'cfg(unix)'.dependencies]
 # Process-group SIGKILL on app exit / cancel, so sidecar + CLI children don't

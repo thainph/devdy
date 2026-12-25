@@ -12,7 +12,7 @@
     "testTitle": "Kiểm tra kết nối",
     "confirmDelete": {
       "title": "Xóa server",
-      "message": "Xóa server \"{label}\"? Thao tác này cũng xóa passphrase đã lưu. Không thể hoàn tác."
+      "message": "Xóa server \"{label}\"? Thao tác này cũng xóa passphrase đã lưu và private key trong Keychain. Không thể hoàn tác."
     },
     "toast": {
       "deleted": "Đã xóa",
@@ -43,16 +43,16 @@
     "tags": "Thẻ",
     "authentication": "Xác thực",
     "authOptionAgent": "agent (ssh-agent)",
-    "authOptionKey": "key (private key file)",
+    "authOptionKey": "key (private key)",
     "agentHint": "Dùng ssh-agent đang chạy; không cần đường dẫn khóa.",
-    "privateKeyFile": "File khóa riêng",
+    "privateKeyFile": "Private key",
     "selectedKeyFile": "File khóa đã chọn",
     "storedKeyFile": "File khóa đã lưu",
     "noPrivateKey": "Chưa chọn khóa riêng",
     "change": "Đổi",
     "choose": "Chọn",
     "clearSelectedKey": "Xóa khóa đã chọn",
-    "keyCopiedHint": "Khóa đã chọn sẽ được sao chép vào dữ liệu ứng dụng Devdy khi lưu.",
+    "keyCopiedHint": "Khi lưu, key đã chọn được cất vào Keychain của macOS — Devdy không giữ bản nào trên ổ đĩa.",
     "passphrase": "Passphrase",
     "passphraseUnchanged": "•••••• (giữ nguyên)",
     "passphraseOptional": "tùy chọn",
@@ -70,8 +70,16 @@
     },
     "saveFirstThenTest": "Lưu server trước, sau đó kiểm tra kết nối.",
     "toast": {
-      "saved": "Đã lưu"
-    }
+      "saved": "Đã lưu",
+      "keyImported": "Đã import key vào Keychain"
+    },
+    "keyInKeychain": "Lưu trong Keychain",
+    "keyMissingInKeychain": "Không có trong Keychain của máy này",
+    "externalKeyFile": "File ngoài",
+    "externalKeyHint": "Server này dùng file key trên ổ đĩa. Import vào Keychain để Devdy không cần file nữa (file gốc vẫn giữ nguyên).",
+    "importKey": "Import vào Keychain",
+    "saveBeforeImport": "Hãy lưu hoặc bỏ thay đổi trước.",
+    "noPassphraseWarning": "Key này không có passphrase. Trong Keychain thì an toàn, nhưng ai có bản đã xuất (hoặc gói device-sync / backup kèm mật khẩu) đều dùng được ngay."
   },
   "detail": {
     "newTitle": "Server mới",
@@ -79,8 +87,6 @@
     "checked": "kiểm tra {age}",
     "test": "Kiểm tra",
     "moreActions": "Thao tác khác",
-    "copySsh": "Sao chép lệnh SSH",
-    "sshCopied": "Đã sao chép lệnh SSH",
     "duplicate": "Nhân bản",
     "copyLabel": "{label} bản sao",
     "tagsHint": "Thẻ đầu tiên dùng để nhóm server ở thanh bên.",
@@ -94,12 +100,21 @@
     "authKey": "Private key",
     "testingHint": "Đang thử kết nối SSH…",
     "neverChecked": "Chưa kiểm tra lần nào",
-    "sshCommand": "Lệnh SSH",
-    "copy": "Sao chép"
+    "exportKey": "Xuất key…",
+    "exportKeyDialog": "Xuất SSH private key",
+    "toast": {
+      "keyExported": "Đã xuất key (chỉ bạn đọc được)"
+    },
+    "exportError": {
+      "auth_failed": "Xác thực thất bại — key chưa được xuất.",
+      "auth_unavailable": "Máy này không xác thực được bạn (không có Touch ID hay mật khẩu), nên key chưa được xuất.",
+      "key_missing": "Keychain của máy này không có key của server này.",
+      "write_failed": "Không ghi được file key."
+    }
   },
   "testError": {
-    "key_missing": "Không có file private key trên máy này. Hãy chọn lại key (server đồng bộ từ máy khác cần đồng bộ cả key, hoặc key phải nằm đúng đường dẫn đó).",
-    "key_unreadable": "Không dùng được file private key (sai định dạng hoặc quyền file quá rộng).",
+    "key_missing": "Private key không có trên máy này. Chọn lại key (server đồng bộ từ máy khác cần đồng bộ cả key).",
+    "key_unreadable": "Không dùng được private key (sai định dạng).",
     "passphrase_needed": "Private key có passphrase nhưng máy này chưa lưu passphrase. Hãy nhập passphrase trong cấu hình server.",
     "passphrase_rejected": "Passphrase đã lưu không mở được private key. Hãy nhập lại.",
     "askpass_unavailable": "Devdy không mở khoá được private key (thiếu helper). Khởi động lại Devdy rồi thử lại.",
@@ -111,6 +126,7 @@
     "unreachable": "Không tới được host hoặc quá thời gian chờ.",
     "timeout": "Không tới được host hoặc quá thời gian chờ.",
     "ssh_unavailable": "Không chạy được ssh trên máy này.",
-    "failed": "Kết nối thất bại."
+    "failed": "Kết nối thất bại.",
+    "agent_unavailable": "Devdy không khởi động được ssh-agent để nạp private key. Thử lại."
   }
 }

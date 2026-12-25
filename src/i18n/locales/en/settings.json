@@ -542,7 +542,9 @@
       "passwordMismatch": "The passwords do not match.",
       "noSecretsHint": "Without secrets, accounts must be re-authenticated after import. The file still contains your notes — keep it private.",
       "button": "Export…",
-      "done": "Settings exported"
+      "done": "Settings exported",
+      "carrySshKeys": "Carry personal SSH keys (~/.ssh) of VPS servers",
+      "carrySshKeysHint": "Off: only the key path is exported; import elsewhere keeps that machine’s own key."
     },
     "import": {
       "title": "Import",

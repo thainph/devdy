@@ -2,7 +2,7 @@
 // Servers screen, laid out like the Notes window: the sidebar lists the VPS
 // servers (search; tag filter, sort and folders by first tag in the search
 // menu; status chips under the search box; Test all in the header; each row's
-// status dot and last check, with Test / Copy SSH on hover) and the right pane
+// status dot and last check, with Test on hover) and the right pane
 // edits the selected one inline (ServerDetail). The selection lives
 // in the URL query — `?id=<id>` a server, `?new=1` a blank draft — so a
 // reload reopens it.
@@ -11,7 +11,7 @@ import { byNewest, byText, splitTags, type ListSort } from '@/lib/listGroups'
 import type { ListFilterDef, ListFilterValues } from '@/lib/listSidebarView'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { Activity, Copy, HardDrive, Loader2, Plug } from 'lucide-vue-next'
+import { Activity, HardDrive, Loader2, Plug } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 import { provideListPane } from '@/composables/useListPane'
 import ListDetailSidebar from '@/components/listDetail/ListDetailSidebar.vue'
@@ -28,7 +28,6 @@ import {
   groupServers,
   serverStatus,
   serverTarget,
-  sshCommand,
   summarizeTests,
   type ServerStatus,
 } from '@/lib/serverRows'
@@ -267,15 +266,6 @@ async function testRow(server: VpsServer) {
   }
 }
 
-async function copySsh(server: VpsServer) {
-  try {
-    await navigator.clipboard.writeText(sshCommand(server))
-    toast.success(t('servers.detail.sshCopied'))
-  } catch (e) {
-    toast.error(String(e))
-  }
-}
-
 /** A row's right-hand note: when it was last checked. */
 function checkedLabel(server: VpsServer): string {
   if (testingIds.has(server.id)) return t('servers.editor.testing')
@@ -425,15 +415,6 @@ async function handleDelete(server: VpsServer) {
           @click="testRow(row)"
         >
           <Plug class="h-3 w-3" :stroke-width="1.75" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          :title="t('servers.detail.copySsh')"
-          :aria-label="t('servers.detail.copySsh')"
-          @click="copySsh(row)"
-        >
-          <Copy class="h-3 w-3" :stroke-width="1.75" />
         </Button>
       </template>
     </ListDetailSidebar>

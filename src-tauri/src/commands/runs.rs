@@ -1040,15 +1040,24 @@ async fn assemble_run_mcp(
         project_id: project_id.to_string(),
         run_id: run_id.to_string(),
         browser: crate::browser::endpoint_for_run(db, run_id).await,
+        lazy_script: Some(crate::runs::sidecar::resolve_mcp_script(app, "lazy.mjs")),
     };
     let (map, skipped) = mcp::resolve_project_mcp_servers(db, project_id, engine, &launch).await;
     let map = if mcp::builtin_mcp_enabled(db, "devdy", project_id).await {
+        // The run's ssh config + agent (written by `prepare_ssh_access` when the
+        // project maps servers; `vps_run` reports a missing config itself).
+        let ssh = app
+            .path()
+            .app_data_dir()
+            .ok()
+            .map(|dir| crate::runs::ssh_access::run_paths(&dir, run_id));
         mcp::with_builtin_devdy(
             map,
             &launch,
             &crate::runs::sidecar::resolve_mcp_sidecar_script(app),
             &crate::runs::sidecar::resolve_db_path(app),
             project_path,
+            ssh.as_ref().map(|(_, config, sock)| (config.as_path(), sock.as_path())),
         )
     } else {
         map
@@ -1312,6 +1321,7 @@ fn warm_key_of(i: &WarmInputs<'_>, broker_env: String, context: String) -> crate
         .with("cwd", i.run_cwd)
         .with("node", i.node_bin)
         .with("sidecar", i.sidecar_script.to_string_lossy())
+        .with("node_flags", crate::runs::sidecar::sidecar_node_flags(i.engine).join(" "))
         .with("engine_path", i.engine_path)
         .with("mcp", i.mcp.to_string())
         .with_opt("framing", i.framing)

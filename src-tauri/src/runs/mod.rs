@@ -2,6 +2,7 @@ pub mod active;
 pub mod broker;
 pub mod context_limit;
 pub mod liveness;
+pub mod mem_pressure;
 pub mod model_usage;
 pub mod permission;
 pub mod pricing;

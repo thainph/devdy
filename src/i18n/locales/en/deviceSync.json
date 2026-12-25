@@ -24,7 +24,9 @@
     "password": "Master password of",
     "passwordHint": "The master password set on {name} (Settings → Devices). Data is encrypted end to end.",
     "failed": "Sync from {name} failed — nothing was changed.",
-    "keepLocal": "Items only on this machine are never deleted. An item deleted on {name} is deleted here only if it is unchanged here."
+    "keepLocal": "Items only on this machine are never deleted. An item deleted on {name} is deleted here only if it is unchanged here.",
+    "carrySshKeys": "Carry personal SSH keys (~/.ssh) for VPS servers",
+    "carrySshKeysHint": "Off: only the key path is sent; this machine keeps its own key file and Keychain key for those servers."
   },
   "sections": {
     "todos": "Todos",
@@ -56,7 +58,7 @@
     "secretNotes": "Note by note, still sealed with their vault password.",
     "slackThreads": "Threads, messages and translations; attachments are downloaded again.",
     "skillsRules": "Matched by name, with their groups and files.",
-    "projects": "Only projects with the same name as one here; their settings, not their files.",
+    "projects": "Matched by repo, then name; a project not here is created (its folder isn't cloned). Settings, repos and links follow the other machine.",
     "settings": "Theme, language, models, saved prompts, translation…",
     "mcpServers": "Full settings, secret env and headers included.",
     "vpsServers": "Full settings, passphrases and Devdy-managed keys included.",
@@ -153,7 +155,7 @@
     "leftAlone": "Left alone ({n})"
   },
   "warnings": {
-    "project_folder_missing": "Project '{project}': folder {path} is not on this machine — settings saved, skills and rules not copied into the folder yet.",
+    "project_folder_missing": "Project '{project}': folder {path} is not on this machine — the project and its settings are saved; clone or create the folder there and its skills and rules are installed.",
     "link_target_missing": "Project '{project}': {kind} '{name}' is not on this machine, so it was not linked.",
     "link_failed": "Project '{project}': could not switch on '{name}': {error}",
     "project_failed": "Project '{project}': {error}",
@@ -167,12 +169,19 @@
     "cloudflare_login_needed": "Cloudflare account '{account}' was added and is signed out on this machine.",
     "claude_login_needed": "Claude account '{account}' was added and is signed out on this machine.",
     "codex_login_needed": "Codex account '{account}' was added and is signed out on this machine.",
+    "vps_agent_auth": "VPS server '{label}' uses agent auth — load your SSH key into this machine's ssh-agent (run ssh-add) before connecting.",
+    "vps_key_missing": "VPS server '{label}': the private key file is not on this machine. Open the server settings and pick the key file.",
     "aws_keys_added": "AWS profile '{profile}' (account '{account}') was added to ~/.aws with its access keys. Ready to use.",
+    "aws_profile_ready": "AWS profile '{profile}' (account '{account}') was added to ~/.aws/config. It gets its credentials through a role, a command or a token file, which must also work on this machine.",
+    "aws_profile_updated": "AWS profile '{profile}' (account '{account}') in ~/.aws was updated to the other machine's copy (the previous files are kept as ~/.aws/config.devdy.bak and credentials.devdy.bak; the 5 older copies before that keep a timestamp suffix). Sign in again if it asks.",
+    "aws_profile_renamed": "AWS profile '{from}' of account '{account}' was added here as '{profile}', so this machine keeps its own default profile. The account now uses '{profile}'.",
+    "aws_profile_not_carried": "AWS profile '{profile}' (account '{account}') was not carried and is not in ~/.aws on this machine: set it up here (sync with secrets to carry access keys).",
     "other": "{message}",
+    "retry_next_sync": "{n} item(s) need attention: written only partly or not at all (listed below). The next sync retries them automatically.",
     "changed_meanwhile": "{section} '{name}': edited here during the sync, left as it is.",
     "undo_edited_since": "{section} '{name}': edited after the sync, not undone.",
     "undo_later_sync": "{section} '{name}': changed again by a later sync, not undone.",
-    "item_partial": "{section} '{name}': written, but not exactly like the other machine's copy (something it refers to is not on this machine, or a merge-only field). The next sync will ask again.",
+    "item_partial": "{section} '{name}': written, but not exactly like the other machine's copy (something it refers to is not on this machine, or a merge-only field). The next sync retries it automatically.",
     "history_failed": "{section} '{name}': could not save the undo copy ({error}), so it was not changed.",
     "undo_partial": "{section} '{name}': put back, but not exactly as before.",
     "undo_secret_missing": "{section} '{name}': its previous secret is no longer kept, not undone.",
@@ -186,7 +195,11 @@
     "undo_needs_attention": "{section} '{name}': interrupted during the sync and found in an unexpected state, not undone automatically.",
     "changed_after_write": "{section} '{name}': changed by something else right after the sync wrote it; that newer value is kept, and the undo will not replace it.",
     "undo_incomplete": "{n} item(s) could not be undone yet (interrupted). Run “Undo this sync” again to finish.",
-    "delete_files_failed": "{section} '{name}': deleted, but its files could not be moved to the backups: {error}"
+    "delete_files_failed": "{section} '{name}': deleted, but its files could not be moved to the backups: {error}",
+    "mcp_command_missing": "MCP server '{name}': command '{command}' was not found on this machine. Update the server's command path in Settings → MCP Servers.",
+    "mcp_oauth_login_needed": "MCP server '{name}' uses remote OAuth: run 'claude mcp add' or log in through the CLI on this machine.",
+    "item_partial_final": "{section} '{name}': saved without some of its links — what it points to is not on the other machine, so it will not be retried.",
+    "vault_password_not_undone": "The secret notes password from the other machine was kept: notes sealed since then need it. Change it in Settings if needed."
   },
   "linkKinds": {
     "mcpServer": "MCP server",
@@ -199,7 +212,8 @@
     "skillGroup": "skill group",
     "ruleGroup": "rule group",
     "skill": "skill",
-    "rule": "rule"
+    "rule": "rule",
+    "claudeConnector": "claude.ai connector"
   },
   "stepOf": "Step {n}/{total}",
   "groups": {
@@ -213,7 +227,7 @@
     "secretNotes": "Still locked by the vault password",
     "slackThreads": "With translations; files reloaded",
     "skillsRules": "By name, with groups and files",
-    "projects": "Same-name projects; no files",
+    "projects": "Matched or created; no files",
     "settings": "Theme, language, models, prompts…",
     "mcpServers": "Secret env and headers included",
     "vpsServers": "Passphrases and keys included",
@@ -254,14 +268,14 @@
       "take": "Update",
       "delete": "Delete",
       "keep": "Keep local",
-      "stayDeleted": "Stay deleted",
+      "stayDeleted": "Kept deleted",
       "conflicts": "Conflicts"
     },
     "nothing": "Already in sync — nothing to change.",
     "notSent": "{name} did not send {list}: nothing of it changes here. Update Devdy on {name} to sync it."
   },
   "conflicts": {
-    "title": "{n} items changed on both machines",
+    "title": "{n} items need your choice",
     "help": "Choose which copy to keep for each. Nothing is written until you apply; cancel writes nothing.",
     "there": "On {name}",
     "here": "This machine",
@@ -273,7 +287,9 @@
       "both_changed": "Changed on both machines",
       "deleted_there": "Deleted on {name}, changed here",
       "deleted_here": "Deleted here, changed on {name}",
-      "first_sync": "Different on the two machines"
+      "first_sync": "Different on the two machines",
+      "breaks_local": "Taking it would sign out accounts only on this machine",
+      "missing_here": "Deleted here, unchanged on {name}: brought back unless you keep it deleted"
     },
     "deleted": "Deleted",
     "notHere": "Not on this machine",
@@ -288,12 +304,25 @@
     "secretNote": "Secret note {id}",
     "suggested": "Suggested",
     "impact": "Deleting it here also changes:",
+    "impactReplace": "Using {name}'s copy also signs out (they need to sign in again):",
     "impactKinds": {
       "project": "projects",
       "skillGroup": "skill groups",
       "ruleGroup": "rule groups",
-      "sessions": "linked sessions"
-    }
+      "sessions": "linked sessions",
+      "googleAccount": "Google accounts only on this machine",
+      "worktrees": "worktrees",
+      "conductorSessions": "conductor sessions",
+      "radarSnapshots": "radar snapshots",
+      "syncConflicts": "sync conflicts",
+      "ruleSyncConflicts": "rule sync conflicts",
+      "slackCustomers": "Slack customers",
+      "notes": "notes",
+      "todos": "todos",
+      "slackThreads": "Slack threads",
+      "repos": "repositories"
+    },
+    "impactOther": "{name} (other local data)"
   },
   "history": {
     "title": "Recent syncs",
@@ -332,11 +361,13 @@
       "ambiguous": "Several projects here share its repo",
       "nameConflict": "“{project}” here has the same name but other repos",
       "duplicate": "Another project from {name} also matches “{project}”",
-      "unmatched": "No matching project here"
+      "unmatched": "No matching project here",
+      "create": "Not on this machine yet — will be created"
     },
     "unresolvedTitle": "{n} project not matched | {n} projects not matched",
     "unresolvedMessage": "No project on this machine was chosen for: {list}.\nTheir notes, todos and Slack threads from {name} keep their current project here, and their project settings are not applied. You can choose them at the next sync.",
     "applyAnyway": "Apply anyway",
-    "goBack": "Choose projects"
+    "goBack": "Choose projects",
+    "create": "Create on this machine"
   }
 }

@@ -9,12 +9,13 @@
 //! the wrangler refresh token, never enters the bundle).
 //!
 //! The puller compares it item by item with its own data and the last sync's base, then writes
-//! only what changed (`device_sync::plan`). Projects are never created: only a project the
-//! matcher found here (`device_sync::project_match`: remembered mapping, shared repo, then name)
-//! gets the source's settings and links, its path and repos stay untouched.
+//! only what changed (`device_sync::plan`). A project the matcher found here
+//! (`device_sync::project_match`: remembered mapping, shared repo, then name) gets exactly the
+//! source's name, settings, links and repos (keeping its own path); one found nowhere is created
+//! at the source's path moved under this machine's home (no folder is created, nothing cloned).
 
 use crate::commands::settings_backup::{
-    self as backup, Bundle, LinkWarning, ProjectEntry, SecretPayload, Upsert,
+    self as backup, Bundle, LinkWarning, ProjectApply, ProjectEntry, SecretPayload, Upsert,
 };
 use crate::commands::mcp;
 use crate::db::Db;
@@ -55,6 +56,9 @@ pub struct SyncCategories {
     pub mcp_servers: bool,
     pub vps_servers: bool,
     pub accounts: bool,
+    /// Not a category: leave the user's own SSH key files (`~/.ssh`…) of VPS servers out of the
+    /// bundle (only their path travels). Default `false`: carried, as older pullers expect.
+    pub skip_personal_ssh_keys: bool,
 }
 
 /// One line of the sync report, as a stable `code` + `params` the UI translates:
@@ -111,6 +115,16 @@ pub(crate) struct SyncPayload {
     /// Built-in MCP servers switched off per project, keyed by the source's project NAME.
     #[serde(default)]
     pub(crate) builtin_mcp_disabled: BTreeMap<String, Vec<String>>,
+    /// The portable setting keys the source knows (sent with the settings): one of them missing from
+    /// `bundle.settings` is at its default there, and taking that resets it here. `None` (an older
+    /// source): nothing is inferred from a missing key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) settings_keys: Option<Vec<String>>,
+    /// The source read its secrets (Keychain) for this bundle: an item without a secret then has
+    /// none there (an MCP server's values / a VPS passphrase removed), and taking it removes it here.
+    /// False for an older source: a missing secret is never taken as a removal.
+    #[serde(default)]
+    pub(crate) secrets_included: bool,
 }
 
 // ---- Build -------------------------------------------------------------------
@@ -123,9 +137,10 @@ pub async fn build_sync_bundle(
     cats: &SyncCategories,
     key: &[u8; 32],
 ) -> Result<Vec<u8>, String> {
-    let (mut bundle, secrets) = backup::collect_sections(app, db, true, sections_of(cats)).await?;
-    // Project paths are never applied: don't ship this machine's layout.
-    bundle.home_dir = None;
+    let sections = backup::Sections { carry_user_ssh_keys: !cats.skip_personal_ssh_keys, ..sections_of(cats) };
+    let (mut bundle, secrets) = backup::collect_sections(app, db, true, sections).await?;
+    // `home_dir` stays: a project created on the puller moves under its home (the bundle is
+    // sealed end to end, only the user's own devices open it).
     // Source project ids + repo keys, for the puller's project matcher.
     crate::device_sync::project_match::enrich_bundle(db, &mut bundle).await?;
     let builtin_mcp_disabled = if cats.projects {
@@ -140,11 +155,26 @@ pub async fn build_sync_bundle(
         bundle,
         secrets,
         builtin_mcp_disabled,
+        settings_keys: cats.settings.then(sync_setting_keys),
+        // Only when the Keychain store was actually read: an unreadable one yields no secrets,
+        // and the puller must not take that as "removed there".
+        secrets_included: crate::secrets::store_readable(),
     };
     let key = *key;
     tokio::task::spawn_blocking(move || seal_payload(&payload, &key))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Every setting key a device sync carries ([`is_sync_setting`]).
+///
+/// [`is_sync_setting`]: crate::commands::settings::is_sync_setting
+pub(crate) fn sync_setting_keys() -> Vec<String> {
+    crate::commands::settings::PORTABLE_SETTING_KEYS
+        .iter()
+        .filter(|k| crate::commands::settings::is_sync_setting(k))
+        .map(|k| k.to_string())
+        .collect()
 }
 
 pub(crate) async fn collect_builtin_disabled(db: &Db) -> Result<BTreeMap<String, Vec<String>>, String> {
@@ -280,11 +310,13 @@ pub(crate) async fn missing_folders(db: &Db, ids: &BTreeSet<String>) -> Vec<Sync
 }
 
 /// Apply a source project to the local project the matcher resolved (`entry.local_id`; an undo
-/// restoring a previous LOCAL copy, `restore`, finds it by its exact name): its settings, links
-/// (added, never removed) and built-in MCP switches. `None` when there is no such project —
-/// nothing is created and no path or repo is touched; whether its folder exists here doesn't
-/// matter (links are settings, written to disk only when the folder is there). Returns the local
-/// id and the links that could not be switched on.
+/// restoring a previous LOCAL copy, `restore`, finds it by its exact name): exactly its name,
+/// settings, repos (matched by repo key; a local repo keeps its path), links and built-in MCP
+/// switches. A project the matcher found nowhere here (`entry.create`) — or one an undo brings
+/// back — is created at the source's path moved under this machine's home; its folder is never
+/// created (links are settings, written to disk once the folder is there). `None` when there is
+/// no such project and nothing to create. Returns the outcome (`Created` for a new project), the
+/// local id and the links that could not be switched on.
 pub(crate) async fn sync_project(
     db: &Db,
     entry: &ProjectEntry,
@@ -296,12 +328,15 @@ pub(crate) async fn sync_project(
         (None, true) => backup::id_by(db, "projects", "name", &entry.name).await?,
         (None, false) => None,
     };
-    let Some(id) = found else {
-        return Ok(None);
+    let (id, created) = match found {
+        Some(id) => (id, false),
+        None if entry.create || restore => (backup::insert_project_row(db, entry, &entry.path).await?, true),
+        None => return Ok(None),
     };
     let mut warnings = Vec::new();
-    let mut changed = backup::update_project_row(db, &id, entry).await?;
-    changed |= backup::apply_project_links(db, &id, entry, &mut warnings).await?;
+    let mut changed = backup::update_project_row(db, &id, entry, ProjectApply::Exact).await?;
+    changed |= backup::apply_project_repos(db, &id, entry, ProjectApply::Exact).await?;
+    changed |= backup::apply_project_links(db, &id, entry, ProjectApply::Exact, &mut warnings).await?;
     for name in mcp::BUILTIN_MCP_NAMES {
         let want_off = builtin_disabled.iter().any(|d| d == name);
         let is_off = sqlx::query_scalar::<_, i64>(
@@ -318,10 +353,10 @@ pub(crate) async fn sync_project(
             changed = true;
         }
     }
-    let outcome = if changed {
-        Upsert::Updated
-    } else {
-        Upsert::Unchanged
+    let outcome = match (created, changed) {
+        (true, _) => Upsert::Created,
+        (false, true) => Upsert::Updated,
+        (false, false) => Upsert::Unchanged,
     };
     Ok(Some((outcome, id, warnings)))
 }

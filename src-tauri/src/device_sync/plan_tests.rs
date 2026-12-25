@@ -235,18 +235,20 @@ async fn second_sync_follows_every_row_of_the_decision_table() {
         ("both_diff", Decision::Conflict(BothChanged)),
         ("a_del", Decision::Delete),
         ("a_del_b_changed", Decision::Conflict(DeletedThere)),
-        ("b_del", Decision::Keep),
+        ("b_del", Decision::Conflict(MissingHere)),
         ("both_del", Decision::Forget),
     ];
     for (id, d) in expect {
         assert_eq!(decision_of(&plan, &format!("notes/{id}")), d, "{id}");
     }
     let c = plan.summary().categories[0].clone();
-    assert_eq!((c.take, c.keep, c.delete, c.stay_deleted, c.conflicts), (1, 1, 1, 1, 2));
+    assert_eq!((c.take, c.keep, c.delete, c.stay_deleted, c.conflicts), (1, 1, 1, 0, 3));
 
-    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    // Every conflict kept local (the user's explicit choice).
+    let choices = all(&plan, Side::B);
+    let report = apply(&db, &dir, plan, choices).await;
     let n = counts(&report, "notes");
-    assert_eq!((n.updated, n.deleted, n.kept, n.skipped, n.resolved_b), (1, 1, 1, 1, 2));
+    assert_eq!((n.updated, n.deleted, n.kept, n.skipped, n.resolved_b), (1, 1, 1, 0, 3));
     let content = |id: &'static str| {
         let db = db.clone();
         async move { text(&db, &format!("SELECT content FROM notes WHERE id = '{id}'")).await }
@@ -256,7 +258,7 @@ async fn second_sync_follows_every_row_of_the_decision_table() {
     assert_eq!(content("both_diff").await.as_deref(), Some("local"));
     assert_eq!(content("a_del").await, None);
     assert_eq!(content("a_del_b_changed").await.as_deref(), Some("local"));
-    // Deleted here, unchanged there: not re-created.
+    // Deleted here, unchanged there, kept deleted: not re-created.
     assert_eq!(content("b_del").await, None);
 
     // Same source data again: nothing left to do, the kept conflicts don't come back.
@@ -499,11 +501,12 @@ async fn todos_resolve_projects_by_name_and_local_only_todos_stay() {
     ]});
     let report = sync(&db, &dir, payload(cats.clone(), todos), &cats, Side::A).await;
     let c = counts(&report, "todos");
-    // t1's project isn't here: written with its local project kept, reported as partial, no
-    // base recorded.
+    // t1's project isn't here: written with its local project kept, reported as partial, never
+    // recorded as agreed (a "partial" base: the next sync retries it).
     assert_eq!((c.created, c.partial, c.deleted), (1, 1, 0));
     assert!(report.warnings.contains(&SyncWarning::new("item_partial", &[("section", "todos"), ("name", "new")])));
-    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'todos' AND key = 't1'").await, 0);
+    let t1_base = text(&db, "SELECT hash FROM device_sync_base WHERE kind = 'todos' AND key = 't1'").await;
+    assert!(t1_base.is_some_and(|h| h.starts_with(PARTIAL_BASE)));
     assert_eq!(count(&db, "SELECT COUNT(*) FROM todos WHERE id = 't-local'").await, 1);
     let t1: (String, Option<String>, Option<String>, String) =
         sqlx::query_as("SELECT text, project_id, due_time, due_date FROM todos WHERE id = 't1'")
@@ -550,7 +553,7 @@ async fn notes_and_slack_threads_resolve_projects_by_name_only() {
 }
 
 #[tokio::test]
-async fn projects_apply_only_to_an_existing_name() {
+async fn projects_apply_to_the_matched_one_and_a_missing_one_is_created() {
     let db = test_db().await;
     let dir = temp_dir();
     let missing = dir.join("not-created");
@@ -579,9 +582,9 @@ async fn projects_apply_only_to_an_existing_name() {
     let report = sync(&db, &dir, p, &cats, Side::A).await;
 
     let c = counts(&report, "projects");
-    // 'shop' links a VPS that isn't here: partial; 'ghost' isn't here at all: skipped.
-    assert_eq!((c.created, c.partial, c.skipped, c.deleted), (0, 1, 1, 0));
-    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects").await, 1);
+    // 'shop' links a VPS that isn't here: partial; 'ghost' isn't here at all: created.
+    assert_eq!((c.created, c.partial, c.skipped, c.deleted), (1, 1, 0, 0), "{report:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects").await, 2);
     let (path, engine, board): (String, String, Option<String>) = sqlx::query_as(
         "SELECT p.path, p.default_engine, b.url FROM projects p \
          LEFT JOIN github_boards b ON b.id = p.github_board_id WHERE p.id = 'p-shop'",
@@ -589,10 +592,10 @@ async fn projects_apply_only_to_an_existing_name() {
     .fetch_one(&db)
     .await
     .unwrap();
-    // Path untouched, no repo added, no folder created.
+    // Path untouched, the source's repo added (no key: by name), no folder created.
     assert_eq!(path, "/nowhere/b/shop");
     assert_eq!((engine.as_str(), board.as_deref()), ("codex", Some("https://board")));
-    assert_eq!(count(&db, "SELECT COUNT(*) FROM repos").await, 0);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM repos WHERE project_id = 'p-shop' AND name = 'api'").await, 1);
     assert!(!missing.exists());
     assert_eq!(count(&db, "SELECT COUNT(*) FROM project_mcp_servers WHERE project_id = 'p-shop' AND server_id = 'm1'").await, 1);
     let off: Vec<String> = sqlx::query_scalar(
@@ -607,8 +610,11 @@ async fn projects_apply_only_to_an_existing_name() {
         &[("project", "shop"), ("kind", "vpsServer"), ("name", "prod")],
     );
     assert!(report.warnings.contains(&vps_missing), "{:?}", report.warnings);
-    // The ghost project gets no base: still "new" next time, still not created.
-    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'projects' AND key = 'ghost'").await, 0);
+    // The ghost project is created at its path (folder left alone) and reported as missing there.
+    let ghost = missing.join("ghost").to_string_lossy().into_owned();
+    assert_eq!(text(&db, "SELECT path FROM projects WHERE name = 'ghost'").await.as_deref(), Some(ghost.as_str()));
+    assert!(report.warnings.contains(&SyncWarning::new("project_folder_missing", &[("project", "ghost"), ("path", &ghost)])));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'projects' AND key = 'ghost'").await, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -716,11 +722,13 @@ async fn p1_kept_local_copy_is_never_taken_or_deleted_later() {
     exec(&db, &["UPDATE notes SET content = 'mine' WHERE id = 'n'"]).await;
     let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "a1", "u"), other.clone()] })), &cats).await;
     assert_eq!(decision_of(&plan, "notes/n"), Decision::Conflict(BothChanged));
-    // Keep local (no choice = keep).
-    apply(&db, &dir, plan, HashMap::new()).await;
+    // Keep local (explicit choice).
+    let choices = all(&plan, Side::B);
+    apply(&db, &dir, plan, choices).await;
     assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'n'").await.as_deref(), Some("mine"));
 
-    // The source edits again: asked, suggested keep local — never an automatic take.
+    // The source edits again: asked, suggested keep local — never an automatic take (applying
+    // without a choice takes that suggestion).
     let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "a2", "u"), other.clone()] })), &cats).await;
     assert_eq!(decision_of(&plan, "notes/n"), Decision::Conflict(BothChanged));
     assert_eq!(plan.summary().conflicts[0].suggested, Side::B);
@@ -800,12 +808,13 @@ async fn p1_deleting_a_linked_group_or_grouped_rule_asks_and_undo_restores_links
     let summary = plan.summary();
     let core = summary.conflicts.iter().find(|c| c.id == "skillGroups/core").unwrap();
     assert_eq!(core.impact, vec![Impact { kind: "project".into(), name: "shop".into() }]);
-    assert_eq!(core.suggested, Side::B);
+    // The source deleted it: its copy suggested, the links it takes along shown.
+    assert_eq!(core.suggested, Side::A);
     let git = summary.conflicts.iter().find(|c| c.id == "rules/git").unwrap();
     assert_eq!(git.impact, vec![Impact { kind: "ruleGroup".into(), name: "Common".into() }]);
 
     // Delete the group anyway; the undo brings back the group AND its project link.
-    let choices = HashMap::from([("skillGroups/core".to_string(), Side::A)]);
+    let choices = HashMap::from([("skillGroups/core".to_string(), Side::A), ("rules/git".to_string(), Side::B)]);
     let report = apply(&db, &dir, plan, choices).await;
     assert_eq!(count(&db, "SELECT COUNT(*) FROM skill_groups WHERE name = 'core'").await, 0);
     assert_eq!(count(&db, "SELECT COUNT(*) FROM project_skill_groups").await, 0);
@@ -898,11 +907,11 @@ async fn p2_groups_replace_members_and_lossy_writes_are_partial() {
         .unwrap();
     assert_eq!(members, vec!["s1".to_string()]);
     assert_eq!(counts(&report, "skillGroups").updated, 1);
-    // Its project isn't here: partial, the old base stays.
+    // Its project isn't here: partial, not recorded as agreed (retried by the next sync).
     assert_eq!(counts(&report, "notes").partial, 1);
     let local_base = text(&db, "SELECT local_hash FROM device_sync_base WHERE key = 'n'").await;
     let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "c", "u")], "skill_groups": [group(json!(["a"]))] })), &cats).await;
-    assert_eq!(decision_of(&plan, "notes/n"), Decision::Keep);
+    assert_eq!(decision_of(&plan, "notes/n"), Decision::Take);
     assert!(local_base.is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1383,48 +1392,107 @@ async fn r4_rule_file_edited_after_the_check_is_kept() {
 
 // ---- Review round 5 ----
 
-/// #1 (round 5) + B (round 6): VPS key files. The sync's new key is staged next to the old one;
-/// once the item's transaction ended, only the paths THIS sync staged / replaced are removed,
-/// and only if the server row no longer references them — a key another command staged in the
-/// same folder (K2) is never touched.
+/// VPS keys go through the Keychain: a bundle in the unchanged wire format (old peers included:
+/// `managed_key` + `{passphrase, key_file_name, key_data}`) lands in the server's Keychain entry
+/// by the `ServerKey` compare-and-swap — never a file under `server-keys/` — the row points at
+/// the Keychain with the key's public half, and an undo puts the previous key back.
 #[tokio::test]
-async fn r6_vps_cleanup_removes_only_the_paths_this_sync_staged_or_replaced() {
+async fn vps_sync_writes_the_managed_key_to_the_keychain_and_undo_restores_it() {
+    use base64::Engine as _;
+    crate::secrets::use_memory_store_for_tests();
     let db = test_db().await;
     let dir = temp_dir();
-    let keys = dir.join("server-keys").join("s1");
-    std::fs::create_dir_all(&keys).unwrap();
-    let path = |n: &str| keys.join(n).to_string_lossy().into_owned();
-    let (k0, k1, k2) = (path("k0-id"), path("k1-id"), path("k2-id"));
-    for k in [&k0, &k1, &k2] {
-        std::fs::write(k, "key").unwrap();
-    }
-    let insert = format!(
-        "INSERT INTO servers (id, label, host, username, auth_method, private_key_path, created_at) \
-         VALUES ('s1', 'prod', 'h', 'u', 'key', '{k0}', 'c')"
+    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true };
+    let store = UndoSecrets { save: &keep_mem, get: &kept_mem, forget: &forget_none };
+    // Unique ids / labels: the secret store is global to the test binary.
+    let (id, label) = (format!("s-{}", uuid::Uuid::new_v4()), format!("prod-{}", uuid::Uuid::new_v4()));
+    exec(&db, &[format!(
+        "INSERT INTO servers (id, label, host, port, username, auth_method, created_at, key_storage) \
+         VALUES ('{id}', '{label}', 'h', 22, 'u', 'key', 'c', 'keychain')"
+    )
+    .as_str()])
+    .await;
+    crate::secrets::set_server_key(&id, "id_old", b"old-key-bytes").unwrap();
+    crate::secrets::set_server_secret(&id, "old-pass").unwrap();
+
+    let keys = crate::ssh_keys::tests::temp_dir("sync");
+    let (private, public) = crate::ssh_keys::tests::keygen(&keys, "k", "ed25519", None, "new-pass", &[]);
+    let cats = cats_of(&["vpsServers"]);
+    let mut p = payload(cats.clone(), json!({ "vps_servers": [{
+        "id": "src", "label": label, "host": "h", "port": 22, "username": "u",
+        "auth_method": "key", "private_key_path": null, "managed_key": true, "tags": null
+    }] }));
+    p.secrets.servers.insert(
+        "src".into(),
+        backup::ServerSecretEntry {
+            passphrase: Some("new-pass".into()),
+            key_file_name: Some("id_new".into()),
+            key_data: Some(base64::engine::general_purpose::STANDARD.encode(&private)),
+        },
     );
-    exec(&db, &[insert.as_str()]).await;
-    let e = env(&dir);
-    let mut ctx = WriteCtx::default();
-    let staged = |ctx: &mut WriteCtx| {
-        ctx.cleanup.push(Cleanup::VpsKey { server_id: "s1".into(), staged: Some(k1.clone()), replaced: Some(k0.clone()) })
-    };
-    // Rolled back (the row still points at K0): the staged K1 goes; K0 and the unrelated K2 stay.
-    staged(&mut ctx);
-    run_cleanup(&e, &db, &mut ctx).await;
-    assert!(std::path::Path::new(&k0).exists() && !std::path::Path::new(&k1).exists());
-    assert!(std::path::Path::new(&k2).exists(), "never a file this sync didn't write or replace");
-    // Committed (the row points at K1): only the replaced K0 goes.
-    std::fs::write(&k1, "key").unwrap();
-    exec(&db, &[format!("UPDATE servers SET private_key_path = '{k1}' WHERE id = 's1'").as_str()]).await;
-    staged(&mut ctx);
-    run_cleanup(&e, &db, &mut ctx).await;
-    assert!(!std::path::Path::new(&k0).exists() && std::path::Path::new(&k1).exists() && std::path::Path::new(&k2).exists());
-    // A committed delete removes the key the row used — only that one.
-    exec(&db, &["DELETE FROM servers WHERE id = 's1'"]).await;
-    ctx.cleanup.push(Cleanup::VpsKey { server_id: "s1".into(), staged: None, replaced: Some(k1.clone()) });
-    run_cleanup(&e, &db, &mut ctx).await;
-    assert!(!std::path::Path::new(&k1).exists() && std::path::Path::new(&k2).exists());
+    let local = local_items(&e, &db, &effective(&cats, &p.categories), &K).await.unwrap();
+    let base = load_base(&db, SRC).await.unwrap();
+    let plan = build_plan(p, &cats, SRC, "mac-a", local, &base, &K);
+    let choices = all(&plan, Side::A);
+    let r = apply_plan(&e, &db, plan, &choices, "dev-b", &K, &store).await.unwrap();
+    assert!(r.warnings.is_empty() && r.history_id.is_some(), "{:?}", r.warnings);
+
+    let key = crate::secrets::get_server_key(&id).expect("key in the Keychain");
+    assert_eq!(key.file_name, "id_new");
+    assert_eq!(key.bytes().unwrap().as_slice(), private.as_slice());
+    assert_eq!(crate::secrets::get_server_secret(&id).passphrase.as_deref(), Some("new-pass"));
+    let q = |col: &str| format!("SELECT {col} FROM servers WHERE id = '{id}'");
+    assert_eq!(text(&db, &q("key_storage")).await.as_deref(), Some("keychain"));
+    assert_eq!(count(&db, &format!("SELECT COUNT(*) FROM servers WHERE id = '{id}' AND private_key_path IS NULL")).await, 1);
+    assert_eq!(text(&db, &q("public_key")).await, crate::ssh_keys::normalize_public_key(&public));
+    assert!(!dir.join("server-keys").exists(), "no key file is written");
+
+    // Undo: the previous key and passphrase come back.
+    let undo = undo_sync(&e, &db, &r.history_id.unwrap(), &K, &store).await.unwrap();
+    assert_eq!(undo.restored, 1, "{:?}", undo.warnings);
+    let key = crate::secrets::get_server_key(&id).unwrap();
+    assert_eq!((key.file_name.as_str(), key.bytes().unwrap().as_slice()), ("id_old", b"old-key-bytes".as_slice()));
+    assert_eq!(crate::secrets::get_server_secret(&id).passphrase.as_deref(), Some("old-pass"));
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&keys);
+}
+
+/// A settings backup file written by an older Devdy (managed key as `key_data` in the sealed
+/// secrets) restores the key into the Keychain, not into a file.
+#[tokio::test]
+async fn an_old_backup_restores_the_managed_key_into_the_keychain() {
+    use base64::Engine as _;
+    crate::secrets::use_memory_store_for_tests();
+    let db = test_db().await;
+    let label = format!("old-backup-{}", uuid::Uuid::new_v4());
+    let entry: backup::VpsEntry = serde_json::from_value(json!({
+        "id": "src-id", "label": label, "host": "h", "port": 2222, "username": "root",
+        "auth_method": "key", "managed_key": true
+    }))
+    .unwrap();
+    // The old format exactly as an older build wrote it.
+    let secret: backup::ServerSecretEntry = serde_json::from_value(json!({
+        "passphrase": null, "key_file_name": "id_rsa", "key_data": base64::engine::general_purpose::STANDARD.encode(b"legacy-key")
+    }))
+    .unwrap();
+    let r = backup::import_vps(&db, &entry, Some(&secret), true).await.unwrap();
+    assert_eq!(r, backup::Upsert::Created);
+    let id = text(&db, &format!("SELECT id FROM servers WHERE label = '{label}'")).await.unwrap();
+    let key = crate::secrets::get_server_key(&id).unwrap();
+    assert_eq!((key.file_name.as_str(), key.bytes().unwrap().as_slice()), ("id_rsa", b"legacy-key".as_slice()));
+    assert_eq!(text(&db, &format!("SELECT key_storage FROM servers WHERE id = '{id}'")).await.as_deref(), Some("keychain"));
+    assert_eq!(count(&db, &format!("SELECT COUNT(*) FROM servers WHERE id = '{id}' AND private_key_path IS NULL")).await, 1);
+    // Importing the same backup again changes nothing.
+    assert_eq!(backup::import_vps(&db, &entry, Some(&secret), true).await.unwrap(), backup::Upsert::Unchanged);
+    // A user key file stays a path.
+    let user: backup::VpsEntry = serde_json::from_value(json!({
+        "id": "u", "label": format!("{label}-user"), "host": "h", "port": 22, "username": "u",
+        "auth_method": "key", "private_key_path": "/Users/u/.ssh/id_ed25519"
+    }))
+    .unwrap();
+    backup::import_vps(&db, &user, None, true).await.unwrap();
+    let q = format!("SELECT key_storage || ':' || private_key_path FROM servers WHERE label = '{label}-user'");
+    assert_eq!(text(&db, &q).await.as_deref(), Some("file:/Users/u/.ssh/id_ed25519"));
 }
 
 /// #1: after a side effect may have happened, a failure — even a compare-and-swap mismatch —
@@ -1516,8 +1584,9 @@ fn r5_after_fingerprint_is_what_the_swap_wrote() {
     let (full, ok) = after_fingerprint("githubAccounts", &find(&wrote, "githubAccounts"), Some(&Some(json!("A1"))), &K);
     assert!(ok);
     assert_eq!(full, find(&wrote, "githubAccounts").full);
-    // VPS passphrase (the slot is only the passphrase within its secret entry).
-    let (full, ok) = after_fingerprint("vpsServers", &find(&saved_over, "vpsServers"), Some(&Some(json!("P1"))), &K);
+    // VPS server: the slot is its whole secret (passphrase + managed key).
+    let written = json!({ "passphrase": "P1", "key_file_name": null, "key_data": null });
+    let (full, ok) = after_fingerprint("vpsServers", &find(&saved_over, "vpsServers"), Some(&Some(written)), &K);
     assert!(!ok);
     assert_eq!(full, find(&wrote, "vpsServers").full);
 }
@@ -2107,7 +2176,8 @@ async fn project_settings_follow_the_matched_project_not_the_name() {
     let c = counts(&report, "projects");
     assert_eq!((c.resolved_a, c.skipped), (1, 1), "{report:?}");
     assert_eq!(text(&db, "SELECT default_engine FROM projects WHERE id = 'p-api'").await.as_deref(), Some("codex"));
-    assert_eq!(text(&db, "SELECT name FROM projects WHERE id = 'p-api'").await.as_deref(), Some("backend"));
+    // Matched by repo: renamed like there.
+    assert_eq!(text(&db, "SELECT name FROM projects WHERE id = 'p-api'").await.as_deref(), Some("API"));
     assert_eq!(text(&db, "SELECT default_engine FROM projects WHERE id = 'p-web'").await.as_deref(), Some("claude"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2277,4 +2347,1125 @@ async fn deleting_a_linked_cloudflare_account_names_its_project() {
     let impact = impact_of(&db, "cloudflareAccounts", "edge").await.unwrap();
     assert!(!impact.is_empty(), "{impact:?}");
     assert!(format!("{impact:?}").contains("shop"), "{impact:?}");
+}
+
+#[tokio::test]
+async fn slack_accounts_sync_creates_and_deletes() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["slackThreads"]);
+
+    // Source has one verified account.
+    let account = json!({
+        "id": "src-acct-1",
+        "team_id": "T123",
+        "team_name": "Acme",
+        "host": "acme.slack.com",
+        "user_name": "alice",
+        "is_bot": false,
+    });
+    let p = payload(cats.clone(), json!({ "slack_accounts": [account] }));
+    let report = sync(&db, &dir, p, &cats, Side::A).await;
+    assert_eq!(counts(&report, "slackAccounts").created, 1, "{report:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_accounts").await, 1);
+    assert_eq!(
+        text(&db, "SELECT team_name FROM slack_accounts WHERE team_id = 'T123'").await.as_deref(),
+        Some("Acme"),
+    );
+
+    // Second sync with same data: unchanged.
+    let account2 = account.clone();
+    let p2 = payload(cats.clone(), json!({ "slack_accounts": [account2] }));
+    let report2 = sync(&db, &dir, p2, &cats, Side::A).await;
+    assert_eq!(counts(&report2, "slackAccounts").unchanged, 1, "{report2:?}");
+
+    // Source removes the account: asked, deleted here when its side is taken.
+    let p3 = payload(cats.clone(), json!({ "slack_accounts": [] }));
+    let report3 = sync(&db, &dir, p3, &cats, Side::A).await;
+    // The kind sent empty is asked (more likely a problem there); taking the source's deletes it.
+    assert_eq!(counts(&report3, "slackAccounts").resolved_a, 1, "{report3:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_accounts").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn slack_accounts_unverified_matched_by_id() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["slackThreads"]);
+
+    // Unverified account (no team_id).
+    let account = json!({
+        "id": "unv-1",
+        "team_name": "Pending",
+        "host": "",
+        "is_bot": false,
+    });
+    let p = payload(cats.clone(), json!({ "slack_accounts": [account] }));
+    let report = sync(&db, &dir, p, &cats, Side::A).await;
+    assert_eq!(counts(&report, "slackAccounts").created, 1, "{report:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_accounts WHERE team_id IS NULL").await, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn slack_customers_sync_creates_and_deletes() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'acme', '/tmp/acme', 'c')",
+    ]).await;
+    let cats = cats_of(&["slackThreads"]);
+
+    let customer = json!({
+        "team_id": "T123",
+        "user_id": "U456",
+        "project_name": "acme",
+        "note": "VIP customer",
+        "created_at": "2026-01-01T00:00:00Z",
+    });
+    let p = payload(cats.clone(), json!({ "slack_customers": [customer] }));
+    let report = sync(&db, &dir, p, &cats, Side::A).await;
+    assert_eq!(counts(&report, "slackCustomers").created, 1, "{report:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_customers").await, 1);
+    assert_eq!(
+        text(&db, "SELECT project_id FROM slack_customers WHERE team_id = 'T123' AND user_id = 'U456'").await.as_deref(),
+        Some("p1"),
+    );
+
+    // Second sync unchanged.
+    let customer2 = json!({
+        "team_id": "T123",
+        "user_id": "U456",
+        "project_name": "acme",
+        "note": "VIP customer",
+        "created_at": "2026-01-01T00:00:00Z",
+    });
+    let p2 = payload(cats.clone(), json!({ "slack_customers": [customer2] }));
+    let report2 = sync(&db, &dir, p2, &cats, Side::A).await;
+    assert_eq!(counts(&report2, "slackCustomers").unchanged, 1, "{report2:?}");
+
+    // Note changed on source: updated here.
+    let updated = json!({
+        "team_id": "T123",
+        "user_id": "U456",
+        "project_name": "acme",
+        "note": "Super VIP",
+        "created_at": "2026-01-01T00:00:00Z",
+    });
+    let p3 = payload(cats.clone(), json!({ "slack_customers": [updated] }));
+    let report3 = sync(&db, &dir, p3, &cats, Side::A).await;
+    assert_eq!(counts(&report3, "slackCustomers").updated, 1, "{report3:?}");
+    assert_eq!(
+        text(&db, "SELECT note FROM slack_customers WHERE team_id = 'T123' AND user_id = 'U456'").await.as_deref(),
+        Some("Super VIP"),
+    );
+
+    // Source removes customer: asked, deleted here when its side is taken.
+    let p4 = payload(cats.clone(), json!({ "slack_customers": [] }));
+    let report4 = sync(&db, &dir, p4, &cats, Side::A).await;
+    // The kind sent empty is asked (more likely a problem there); taking the source's deletes it.
+    assert_eq!(counts(&report4, "slackCustomers").resolved_a, 1, "{report4:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_customers").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Accounts: "two machines as one" ----
+
+fn sso_account(label: &str, profile: &str, role: &str, region: &str) -> Value {
+    json!({
+        "id": "a1", "label": label, "auth_method": "profile", "region": region, "profile_name": profile,
+        "profile_config": {
+            "profile": { "sso_session": "corp", "sso_account_id": "111122223333", "sso_role_name": role },
+            "ssoSession": { "sso_start_url": "https://corp.awsapps.com/start", "sso_region": "eu-west-1" },
+        },
+    })
+}
+
+/// A profile change on the other machine reaches the profile this machine's account already
+/// uses (rewritten in place, backed up), and the linked project's sandbox follows the new region.
+#[tokio::test]
+async fn aws_profile_change_on_a_reaches_b() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let aws = dir.join("aws");
+    std::fs::create_dir_all(&aws).unwrap();
+    crate::commands::aws_sso::set_test_aws_dir(Some(aws.clone()));
+    let mine = "[profile unrelated]\nregion = us-east-1\n\
+                [profile prod-admin]\nsso_session = corp\nsso_account_id = 111122223333\nsso_role_name = OldRole\n\
+                [sso-session corp]\nsso_start_url = https://corp.awsapps.com/start\nsso_region = eu-west-1\n";
+    std::fs::write(aws.join("config"), mine).unwrap();
+    exec(&db, &[
+        "INSERT INTO aws_accounts (id, label, auth_method, region, profile_name, created_at) \
+         VALUES ('b1', 'prod', 'profile', 'us-east-1', 'prod-admin', 'c')",
+        "INSERT INTO projects (id, name, path, created_at, aws_account_id) VALUES ('p1', 'shop', '/nowhere/shop', 'c', 'b1')",
+    ]).await;
+    crate::aws_sandbox::write_project_aws_config(&db, &dir, "p1").await;
+    let sandbox = crate::aws_sandbox::project_aws_dir(&dir, "p1").join("config");
+    assert!(std::fs::read_to_string(&sandbox).unwrap().contains("us-east-1"));
+
+    let cats = cats_of(&["accounts"]);
+    let p = payload(cats.clone(), json!({ "aws_accounts": [sso_account("prod", "prod-admin", "Admin", "eu-west-1")] }));
+    let plan = analyze(&db, &dir, p, &cats).await;
+    assert_eq!(decision_of(&plan, "awsAccounts/prod"), Decision::Conflict(FirstSync));
+    let report = apply(&db, &dir, plan, HashMap::from([("awsAccounts/prod".to_string(), Side::A)])).await;
+    assert!(
+        report.warnings.contains(&SyncWarning::new("aws_profile_updated", &[("profile", "prod-admin"), ("account", "prod")])),
+        "{:?}",
+        report.warnings
+    );
+    let config = std::fs::read_to_string(aws.join("config")).unwrap();
+    assert!(config.starts_with("[profile unrelated]\nregion = us-east-1\n[profile prod-admin]\n"), "{config}");
+    assert!(config.contains("sso_role_name = Admin") && !config.contains("OldRole"), "{config}");
+    assert_eq!(std::fs::read_to_string(aws.join("config.devdy.bak")).unwrap(), mine);
+    // Read back like the other machine's copy: not partial, nothing asked next time.
+    assert!(!report.warnings.iter().any(|w| w.code == "item_partial"), "{:?}", report.warnings);
+    let again = analyze(&db, &dir, payload(cats.clone(), json!({ "aws_accounts": [sso_account("prod", "prod-admin", "Admin", "eu-west-1")] })), &cats).await;
+    assert_eq!(decision_of(&again, "awsAccounts/prod"), Decision::Keep);
+    // #7: the sandbox of the linked project follows the new region.
+    assert!(std::fs::read_to_string(&sandbox).unwrap().contains("region = eu-west-1"));
+    crate::commands::aws_sso::set_test_aws_dir(None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An account whose profile could not be carried (a kind that is not synced, keys not sent)
+/// and that this machine lacks is reported, never skipped silently.
+#[tokio::test]
+async fn aws_profile_not_carried_is_reported() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let aws = dir.join("aws");
+    std::fs::create_dir_all(&aws).unwrap();
+    crate::commands::aws_sso::set_test_aws_dir(Some(aws.clone()));
+    let cats = cats_of(&["accounts"]);
+    let account = json!({ "id": "a1", "label": "ops", "auth_method": "profile", "region": "eu-west-1", "profile_name": "ops-role" });
+    let report = sync(&db, &dir, payload(cats.clone(), json!({ "aws_accounts": [account] })), &cats, Side::A).await;
+    crate::commands::aws_sso::set_test_aws_dir(None);
+    assert!(
+        report.warnings.contains(&SyncWarning::new("aws_profile_not_carried", &[("profile", "ops-role"), ("account", "ops")])),
+        "{:?}",
+        report.warnings
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Another machine's `default` profile lands under a Devdy name and the account follows it.
+#[tokio::test]
+async fn aws_default_profile_is_renamed_here() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let aws = dir.join("aws");
+    std::fs::create_dir_all(&aws).unwrap();
+    std::fs::write(aws.join("config"), "[default]\nregion = us-east-1\n").unwrap();
+    crate::commands::aws_sso::set_test_aws_dir(Some(aws.clone()));
+    let cats = cats_of(&["accounts"]);
+    let p = payload(cats.clone(), json!({ "aws_accounts": [sso_account("Main", "default", "Admin", "eu-west-1")] }));
+    let report = sync(&db, &dir, p, &cats, Side::A).await;
+    assert!(!report.warnings.iter().any(|w| w.code == "item_partial"), "{:?}", report.warnings);
+    // The alias is a local detail: it reads back as the other machine's copy, nothing to ask again.
+    let again = analyze(&db, &dir, payload(cats.clone(), json!({ "aws_accounts": [sso_account("Main", "default", "Admin", "eu-west-1")] })), &cats).await;
+    assert_eq!(decision_of(&again, "awsAccounts/Main"), Decision::Keep);
+    crate::commands::aws_sso::set_test_aws_dir(None);
+    assert_eq!(text(&db, "SELECT profile_name FROM aws_accounts WHERE label = 'Main'").await.as_deref(), Some("devdy-main"));
+    assert!(
+        report.warnings.contains(&SyncWarning::new(
+            "aws_profile_renamed",
+            &[("profile", "devdy-main"), ("from", "default"), ("account", "Main")]
+        )),
+        "{:?}",
+        report.warnings
+    );
+    let config = std::fs::read_to_string(aws.join("config")).unwrap();
+    assert!(config.starts_with("[default]\nregion = us-east-1\n") && config.contains("[profile devdy-main]"), "{config}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The default Claude / Codex account follows the other machine's when its copy is taken.
+#[tokio::test]
+async fn default_claude_and_codex_accounts_follow_the_source() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let (work, home) = ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222");
+    exec(&db, &[
+        "INSERT INTO claude_accounts (id, label, config_dir, is_default, created_at) VALUES ('11111111-1111-4111-8111-111111111111', 'work', '/x/work', 0, 'c')",
+        "INSERT INTO claude_accounts (id, label, config_dir, is_default, created_at) VALUES ('22222222-2222-4222-8222-222222222222', 'home', '/x/home', 1, 'c')",
+    ]).await;
+    let cats = cats_of(&["accounts"]);
+    let p = payload(cats.clone(), json!({
+        "claude_accounts": [
+            { "id": work, "label": "work", "is_default": true, "api_provider": "firstParty" },
+            { "id": home, "label": "home" },
+        ],
+        "codex_accounts": [{ "id": "33333333-3333-4333-8333-333333333333", "label": "cx", "is_default": true }],
+    }));
+    let plan = analyze(&db, &dir, p, &cats).await;
+    // Only the accounts whose default differs need a choice; take the other machine's.
+    assert_eq!(decision_of(&plan, "claudeAccounts/work"), Decision::Conflict(FirstSync));
+    let report = apply(&db, &dir, plan, all_a()).await;
+    let _ = report;
+    assert_eq!(text(&db, "SELECT label FROM claude_accounts WHERE is_default = 1").await.as_deref(), Some("work"));
+    assert_eq!(text(&db, "SELECT api_provider FROM claude_accounts WHERE label = 'work'").await.as_deref(), Some("firstParty"));
+    // A new Codex account that was the default there becomes it here (none yet).
+    assert_eq!(text(&db, "SELECT label FROM codex_accounts WHERE is_default = 1").await.as_deref(), Some("cx"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn all_a() -> HashMap<String, Side> {
+    ["claudeAccounts/work", "claudeAccounts/home", "codexAccounts/cx"]
+        .into_iter()
+        .map(|k| (k.to_string(), Side::A))
+        .collect()
+}
+
+/// Replacing the Google OAuth client would sign out the Google accounts only this machine has:
+/// asked (keep local suggested, those accounts listed), never taken silently.
+#[test]
+fn replacing_the_google_client_is_asked_when_local_only_accounts_use_it() {
+    let cats = cats_of(&["accounts"]);
+    let client = |id: &str| -> crate::secrets::GoogleClientCreds {
+        serde_json::from_value(json!({ "client_id": id, "client_secret": "s" })).unwrap()
+    };
+    let local_bundle = |accounts: Value| -> backup::Bundle {
+        serde_json::from_value(json!({ "format": "devdy-settings-backup", "version": 1, "exported_at": "", "google_accounts": accounts })).unwrap()
+    };
+    let local_secret = backup::SecretPayload { google_client: Some(client("mine")), ..Default::default() };
+    let source = || {
+        let mut p = payload(cats.clone(), json!({ "google_accounts": [{ "id": "g1", "label": "shared", "email": "s@example.com" }] }));
+        p.secrets.google_client = Some(client("theirs"));
+        p
+    };
+    let plan_with = |local_accounts: Value| {
+        let local = extract_items(&local_bundle(local_accounts), &local_secret, &BTreeMap::new(), &cats, &K);
+        let b_client = local.iter().find(|i| i.kind == "googleClient").unwrap().hash.clone();
+        let base = HashMap::from([(
+            ikey("googleClient", "client"),
+            BaseRow { hash: "old-source".into(), local_hash: Some(b_client), diverged: false, source_id: None },
+        )]);
+        build_plan(source(), &cats, SRC, "mac-a", index(local), &base, &K)
+    };
+    // No account only here: the new client is simply taken.
+    let plan = plan_with(json!([{ "id": "g1", "label": "shared", "email": "s@example.com" }]));
+    assert_eq!(decision_of(&plan, "googleClient/client"), Decision::Take);
+    // An account only here would break: asked, keep local suggested, the account listed.
+    let plan = plan_with(json!([
+        { "id": "g1", "label": "shared", "email": "s@example.com" },
+        { "id": "g9", "label": "personal", "email": "me@example.com" },
+    ]));
+    assert_eq!(decision_of(&plan, "googleClient/client"), Decision::Conflict(BreaksLocal));
+    let view = plan.summary().conflicts.into_iter().find(|c| c.kind == "googleClient").unwrap();
+    assert_eq!(view.suggested, Side::B);
+    assert_eq!(view.impact, vec![Impact { kind: "googleAccount".into(), name: "personal".into() }]);
+}
+
+/// A Google account's default flag is a synced field.
+#[test]
+fn google_default_is_part_of_the_fingerprint() {
+    let cats = cats_of(&["accounts"]);
+    let items = |is_default: bool| {
+        let b: backup::Bundle = serde_json::from_value(json!({
+            "format": "devdy-settings-backup", "version": 1, "exported_at": "",
+            "google_accounts": [{ "id": "g1", "label": "me", "email": "me@example.com", "is_default": is_default }],
+        }))
+        .unwrap();
+        extract_items(&b, &backup::SecretPayload::default(), &BTreeMap::new(), &cats, &K)
+    };
+    assert_ne!(items(true)[0].hash, items(false)[0].hash);
+}
+
+// ---- Projects: created, exact, renamed, deleted ----
+
+fn shop_project(home: &str) -> Value {
+    json!({
+        "id": "src-shop", "name": "shop", "path": format!("{home}/code/shop"), "default_engine": "codex",
+        "created_at": "c", "complete": true,
+        "worktree_base_branch": "develop", "worktree_setup_cmd": "pnpm i",
+        "repos": [{ "name": "api", "path": format!("{home}/code/shop/api"), "github_owner": "acme", "github_repo": "shop-api", "provider": "github", "created_at": "c" }],
+        "mcp_servers": ["slack"],
+        "servers": [{ "server": "prod", "role": "production" }],
+    })
+}
+
+#[tokio::test]
+async fn a_project_missing_here_is_created_under_this_home_and_its_items_attach_to_it() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO mcp_servers (id, name, transport, created_at) VALUES ('m1', 'slack', 'stdio', 'c')",
+        "INSERT INTO servers (id, label, host, port, username, auth_method, created_at) VALUES ('v1', 'prod', 'h', 22, 'u', 'agent', 'c')",
+    ]).await;
+    let cats = cats_of(&["projects", "notes", "todos"]);
+    let mk = || {
+        let r = json!({ "name": "shop", "path": "/Users/elsewhere/code/shop", "id": "src-shop", "repo_keys": ["github:acme/shop-api"] });
+        let mut t = todo("t1", "ship it", None);
+        t["project"] = r.clone();
+        let mut p = payload(cats.clone(), json!({
+            "projects": [shop_project("/Users/elsewhere")],
+            "notes": [note_in("n1", r)],
+            "todos": [t],
+        }));
+        p.bundle.home_dir = Some("/Users/elsewhere".into());
+        p
+    };
+    let plan = analyze(&db, &dir, mk(), &cats).await;
+    let s = plan.summary();
+    let v = serde_json::to_value(&s.projects[0]).unwrap();
+    assert_eq!((v["status"].as_str(), v["canCreate"].as_bool()), (Some("create"), Some(true)));
+    assert!(s.conflicts.is_empty(), "{:?}", s.conflicts);
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(counts(&report, "projects").created, 1, "{report:?}");
+    assert_eq!((counts(&report, "notes").created, counts(&report, "todos").created), (1, 1), "{report:?}");
+
+    let home = std::env::var("HOME").unwrap();
+    let (id, path, engine, branch, cmd): (String, String, String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT id, path, default_engine, worktree_base_branch, worktree_setup_cmd FROM projects WHERE name = 'shop'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    // Same id as there when free; path moved under this home; folder not created.
+    assert_eq!(id, "src-shop");
+    assert_eq!(path, format!("{home}/code/shop"));
+    assert!(!std::path::Path::new(&path).exists() || std::path::Path::new(&path).is_dir());
+    assert_eq!((engine.as_str(), branch.as_deref(), cmd.as_deref()), ("codex", Some("develop"), Some("pnpm i")));
+    assert_eq!(text(&db, "SELECT path FROM repos WHERE project_id = 'src-shop'").await, Some(format!("{home}/code/shop/api")));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM project_mcp_servers WHERE project_id = 'src-shop'").await, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM project_servers WHERE project_id = 'src-shop' AND role = 'production'").await, 1);
+    assert_eq!(text(&db, "SELECT project_id FROM notes WHERE id = 'n1'").await.as_deref(), Some("src-shop"));
+    assert_eq!(text(&db, "SELECT project_id FROM todos WHERE id = 't1'").await.as_deref(), Some("src-shop"));
+    if !std::path::Path::new(&path).is_dir() {
+        assert!(report.warnings.contains(&SyncWarning::new("project_folder_missing", &[("project", "shop"), ("path", &path)])));
+    }
+    assert_eq!(
+        text(&db, "SELECT local_project_id FROM device_sync_project_map WHERE source_project_key = 'src-shop'").await.as_deref(),
+        Some("src-shop")
+    );
+
+    // Next sync, same data: remembered, nothing to do.
+    let plan = analyze(&db, &dir, mk(), &cats).await;
+    let v = serde_json::to_value(&plan.summary().projects[0]).unwrap();
+    assert_eq!(v["status"], "mapped");
+    for (id, d) in decisions(&plan) {
+        assert_eq!(d, Decision::Keep, "{id}");
+    }
+
+    // Undo removes the created project (and what the sync put in it).
+    let history = list_history(&db).await.unwrap();
+    let undo = undo_sync(&env(&dir), &db, &history[0].id, &K, &no_store()).await.unwrap();
+    assert!(undo.warnings.is_empty(), "{:?}", undo.warnings);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_skipped_or_ambiguous_project_is_not_created_but_can_be_chosen_for_creation() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &["INSERT INTO projects (id, name, path, created_at, github_owner, github_repo) VALUES ('p1', 'shop', '/b/shop', 'c', 'acme', 'old')"]).await;
+    let cats = cats_of(&["projects"]);
+    let mk = || payload(cats.clone(), json!({ "projects": [
+        { "id": "s1", "name": "shop", "path": "/a/shop", "default_engine": "claude", "created_at": "c", "github_owner": "acme", "github_repo": "new" },
+        { "id": "s2", "name": "blog", "path": "/a/blog", "default_engine": "claude", "created_at": "c" },
+    ]}));
+    // s1: same name, other repo (asked, not created); s2 skipped by the user.
+    let overrides = BTreeMap::from([("s2".to_string(), None)]);
+    let plan = prepare_plan(&env(&dir), &db, mk(), &cats, SRC, "mac-a", &K, &overrides).await.unwrap();
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects").await, 1);
+    // Chosen "create": a second "shop" arrives under a free name.
+    let overrides = BTreeMap::from([("s1".to_string(), Some(project_match::CREATE_CHOICE.to_string()))]);
+    let plan = prepare_plan(&env(&dir), &db, mk(), &cats, SRC, "mac-a", &K, &overrides).await.unwrap();
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(counts(&report, "projects").created, 1, "{report:?}");
+    assert_eq!(text(&db, "SELECT name FROM projects WHERE path = '/a/shop'").await.as_deref(), Some("shop (2)"));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects WHERE name = 'blog'").await, 0);
+    // Remembered: the next sync applies to it without asking or renaming it onto the other one.
+    let plan = analyze(&db, &dir, mk(), &cats).await;
+    assert_eq!(decision_of(&plan, "projects/shop (2)"), Decision::Keep);
+    assert!(plan.summary().projects.iter().all(|v| !v.outcome.needs_choice()), "{:?}", plan.summary().projects);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_matched_project_takes_exactly_the_sources_settings_links_repos_and_name() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        // Renamed here, same repo.
+        "INSERT INTO projects (id, name, path, created_at, default_engine) VALUES ('p1', 'backend', '/b/shop', 'c', 'claude')",
+        "INSERT INTO repos (id, project_id, name, path, github_owner, github_repo, provider, created_at) \
+         VALUES ('r1', 'p1', 'api', '/b/shop/api', 'acme', 'shop-api', 'github', 'c')",
+        "INSERT INTO repos (id, project_id, name, path, provider, created_at) VALUES ('r2', 'p1', 'old', '/b/shop/old', 'github', 'c')",
+        "INSERT INTO mcp_servers (id, name, transport, created_at) VALUES ('m1', 'slack', 'stdio', 'c')",
+        "INSERT INTO mcp_servers (id, name, transport, created_at) VALUES ('m2', 'jira', 'stdio', 'c')",
+        "INSERT INTO project_mcp_servers (project_id, server_id, enabled_at) VALUES ('p1', 'm2', 'c')",
+        "INSERT INTO servers (id, label, host, port, username, auth_method, created_at) VALUES ('v1', 'prod', 'h', 22, 'u', 'agent', 'c')",
+        "INSERT INTO project_servers (project_id, server_id, role, created_at) VALUES ('p1', 'v1', 'staging', 'c')",
+        "INSERT INTO github_accounts (id, label, created_at) VALUES ('gh1', 'work', 'c')",
+        "INSERT INTO project_github_accounts (project_id, account_id, created_at) VALUES ('p1', 'gh1', 'c')",
+        "UPDATE projects SET github_account_id = 'gh1' WHERE id = 'p1'",
+        "INSERT INTO codex_accounts (id, label, codex_home, created_at) VALUES ('cx1', 'team', '/x', 'c')",
+        "INSERT INTO claude_connectors (id, name, url, access, updated_at) VALUES ('mcpsrv_1', 'Drive', 'u', 'off', 'c')",
+        "INSERT INTO claude_connectors (id, name, url, access, updated_at) VALUES ('mcpsrv_2', 'Gmail', 'u', 'off', 'c')",
+        "INSERT INTO project_claude_connectors (project_id, connector_id, access) VALUES ('p1', 'mcpsrv_2', 'full')",
+    ]).await;
+    let cats = cats_of(&["projects"]);
+    let mut shop = shop_project("/a");
+    shop["name"] = json!("Shop");
+    shop["repos"] = json!([
+        { "name": "backend-api", "path": "/a/code/shop/api", "github_owner": "Acme", "github_repo": "shop-api", "provider": "github", "created_at": "c" },
+        { "name": "web", "path": "/a/code/shop/web", "github_owner": "acme", "github_repo": "web", "provider": "github", "created_at": "c" },
+    ]);
+    shop["codex_account"] = json!("team");
+    shop["claude_connectors"] = json!([{ "id": "mcpsrv_1", "name": "Drive", "access": "read" }]);
+    let report = sync(&db, &dir, payload(cats.clone(), json!({ "projects": [shop] })), &cats, Side::A).await;
+    assert_eq!(counts(&report, "projects").resolved_a, 1, "{report:?}");
+    let row: (String, Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT name, github_account_id, codex_account_id, worktree_base_branch FROM projects WHERE id = 'p1'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    // Renamed like there; the GitHub default cleared there is cleared here (no account enabled).
+    assert_eq!(row, ("Shop".into(), None, Some("cx1".into()), Some("develop".into())));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM project_github_accounts WHERE project_id = 'p1'").await, 0);
+    let repos: Vec<(String, String)> = sqlx::query_as("SELECT name, path FROM repos WHERE project_id = 'p1' ORDER BY name")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    // Matched by repo key (keeps this machine's path), the new one added, the extra one removed.
+    assert_eq!(repos, vec![("backend-api".into(), "/b/shop/api".into()), ("web".into(), "/a/code/shop/web".into())]);
+    let mcp: Vec<String> = sqlx::query_scalar("SELECT server_id FROM project_mcp_servers WHERE project_id = 'p1'").fetch_all(&db).await.unwrap();
+    assert_eq!(mcp, vec!["m1".to_string()]);
+    let roles: Vec<String> = sqlx::query_scalar("SELECT role FROM project_servers WHERE project_id = 'p1'").fetch_all(&db).await.unwrap();
+    assert_eq!(roles, vec!["production".to_string()]);
+    let conn: Vec<(String, String)> = sqlx::query_as("SELECT connector_id, access FROM project_claude_connectors WHERE project_id = 'p1'")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(conn, vec![("mcpsrv_1".into(), "read".into())]);
+    // Exact read-back: the base is recorded, the next sync has nothing to do.
+    let mut again = shop_project("/a");
+    again["name"] = json!("Shop");
+    // Other paths there: repos compare by identity only.
+    again["repos"] = json!([
+        { "name": "backend-api", "path": "/x", "github_owner": "acme", "github_repo": "shop-api", "provider": "github", "created_at": "c" },
+        { "name": "web", "path": "/y", "github_owner": "acme", "github_repo": "web", "provider": "github", "created_at": "c" },
+    ]);
+    again["codex_account"] = json!("team");
+    again["claude_connectors"] = json!([{ "id": "mcpsrv_1", "name": "Drive", "access": "read" }]);
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "projects": [again] })), &cats).await;
+    assert_eq!(decisions(&plan), vec![("projects/Shop".to_string(), Decision::Keep)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_project_deleted_there_is_asked_keep_suggested_and_deleted_only_when_chosen() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/b/shop', 'c')",
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p2', 'blog', '/b/blog', 'c')",
+        "INSERT INTO runs (id, project_id, type, created_at) VALUES ('run1', 'p2', 'free', 'c')",
+    ]).await;
+    let cats = cats_of(&["projects"]);
+    let entry = |id: &str, name: &str| json!({ "id": id, "name": name, "path": format!("/a/{name}"), "default_engine": "claude", "created_at": "c" });
+    sync(&db, &dir, payload(cats.clone(), json!({ "projects": [entry("s1", "shop"), entry("s2", "blog")] })), &cats, Side::A).await;
+    // Deleted there.
+    let only_shop = || payload(cats.clone(), json!({ "projects": [entry("s1", "shop")] }));
+    let plan = analyze(&db, &dir, only_shop(), &cats).await;
+    assert_eq!(decision_of(&plan, "projects/blog"), Decision::Conflict(DeletedThere));
+    let c = plan.summary().conflicts.into_iter().find(|c| c.id == "projects/blog").unwrap();
+    assert_eq!(c.suggested, Side::B);
+    assert_eq!(c.impact, vec![Impact { kind: "sessions".into(), name: "1".into() }]);
+    // Kept: stays, and isn't asked again.
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects WHERE id = 'p2'").await, 1);
+    let plan = analyze(&db, &dir, only_shop(), &cats).await;
+    assert_eq!(decision_of(&plan, "projects/blog"), Decision::Keep);
+    // A project that is merely unmatched (name conflict, not picked) is not taken for deleted.
+    exec(&db, &["DELETE FROM device_sync_project_map"]).await;
+    sync(&db, &dir, payload(cats.clone(), json!({ "projects": [entry("s1", "shop"), entry("s2", "blog")] })), &cats, Side::A).await;
+    let mut odd = entry("s2", "blog");
+    odd["github_owner"] = json!("x");
+    odd["github_repo"] = json!("y");
+    exec(&db, &["UPDATE projects SET github_owner = 'q', github_repo = 'z' WHERE id = 'p2'", "DELETE FROM device_sync_project_map WHERE source_project_key = 's2'"]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "projects": [entry("s1", "shop"), odd] })), &cats).await;
+    assert!(!matches!(decision_of(&plan, "projects/blog"), Decision::Conflict(DeletedThere)));
+    // Chosen to follow the deletion: gone (with its sessions).
+    exec(&db, &["UPDATE projects SET github_owner = NULL, github_repo = NULL WHERE id = 'p2'"]).await;
+    sync(&db, &dir, payload(cats.clone(), json!({ "projects": [entry("s1", "shop"), entry("s2", "blog")] })), &cats, Side::A).await;
+    let plan = analyze(&db, &dir, only_shop(), &cats).await;
+    let choices = HashMap::from([("projects/blog".to_string(), Side::A)]);
+    let report = apply(&db, &dir, plan, choices).await;
+    assert_eq!(counts(&report, "projects").resolved_a, 1, "{report:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects WHERE id = 'p2'").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_item_that_arrived_without_its_project_is_relinked_once_the_project_exists() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    let r = json!({ "name": "ghost", "path": "/a/ghost", "id": "s-ghost" });
+    let mk = || payload(cats.clone(), json!({ "notes": [note_in("n1", r.clone())] }));
+    // Projects not synced: the note arrives without a project (partial, no base).
+    let report = sync(&db, &dir, mk(), &cats, Side::A).await;
+    assert_eq!(counts(&report, "notes").partial, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM notes WHERE id = 'n1' AND project_id IS NULL").await, 1);
+    // The project shows up here (made by hand, or by a later sync): taken, not asked.
+    exec(&db, &["INSERT INTO projects (id, name, path, created_at) VALUES ('p-ghost', 'ghost', '/b/ghost', 'c')"]).await;
+    let plan = analyze(&db, &dir, mk(), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n1"), Decision::Take);
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(counts(&report, "notes").updated, 1, "{report:?}");
+    assert_eq!(text(&db, "SELECT project_id FROM notes WHERE id = 'n1'").await.as_deref(), Some("p-ghost"));
+    // …while a different content is still asked.
+    exec(&db, &["UPDATE notes SET project_id = NULL, content = 'mine' WHERE id = 'n1'", "DELETE FROM device_sync_base"]).await;
+    let plan = analyze(&db, &dir, mk(), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n1"), Decision::Conflict(FirstSync));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Engine semantics: B becomes like A, never silently losing B's data ----------------
+
+fn mcp(id: &str, name: &str, command: &str) -> Value {
+    json!({
+        "id": id, "name": name, "description": "", "transport": "stdio", "command": command, "args": [],
+        "url": null, "env_keys": [], "header_keys": [], "enabled": true, "created_at": "c",
+    })
+}
+
+fn settings_payload(cats: &SyncCategories, settings: Value) -> SyncPayload {
+    let mut p = payload(cats.clone(), json!({ "settings": settings }));
+    p.settings_keys = Some(crate::device_sync::bundle::sync_setting_keys());
+    p
+}
+
+/// #1: a conflict on an item without `updated_at` suggests the source's copy, and applying
+/// without a choice takes that suggestion; an explicit choice and a copy kept before win.
+#[tokio::test]
+async fn conflicts_without_dates_default_to_the_source_and_explicit_choices_stay() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["settings", "mcpServers"]);
+    exec(&db, &[
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('language', 'en')",
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('translate_style', 'casual')",
+        "INSERT INTO mcp_servers (id, name, transport, command, created_at) VALUES ('m1', 'slack', 'stdio', 'mine', 'c')",
+    ]).await;
+    let p = || payload(cats.clone(), json!({
+        "settings": { "language": "vi", "translate_style": "formal" },
+        "mcp_servers": [mcp("src-m1", "slack", "theirs")],
+    }));
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    let summary = plan.summary();
+    assert_eq!(summary.conflicts.len(), 3);
+    assert!(summary.conflicts.iter().all(|c| c.suggested == Side::A), "{:?}", summary.conflicts.iter().map(|c| (&c.id, c.suggested)).collect::<Vec<_>>());
+    // No choice sent for 'language' / the MCP server: their suggestion (A); explicit B kept.
+    let choices = HashMap::from([("settings/translate_style".to_string(), Side::B)]);
+    let report = apply(&db, &dir, plan, choices).await;
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await.as_deref(), Some("vi"));
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'translate_style'").await.as_deref(), Some("casual"));
+    assert_eq!(text(&db, "SELECT command FROM mcp_servers WHERE name = 'slack'").await.as_deref(), Some("theirs"));
+    assert_eq!((counts(&report, "settings").resolved_a, counts(&report, "settings").resolved_b), (1, 1));
+
+    // Both changed later, no dates: A suggested — except the one kept here on purpose.
+    exec(&db, &[
+        "UPDATE settings SET value = 'ja' WHERE key = 'language'",
+        "UPDATE settings SET value = 'terse' WHERE key = 'translate_style'",
+    ]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({
+        "settings": { "language": "fr", "translate_style": "polite" },
+        "mcp_servers": [mcp("src-m1", "slack", "theirs")],
+    })), &cats).await;
+    let s = plan.summary();
+    let side = |id: &str| s.conflicts.iter().find(|c| c.id == id).unwrap().suggested;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Conflict(BothChanged));
+    assert_eq!(side("settings/language"), Side::A);
+    assert_eq!(side("settings/translate_style"), Side::B);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #2: an item deleted here but unchanged on the source is listed "missing here" and brought
+/// back by default; kept deleted on request, it is not asked again.
+#[tokio::test]
+async fn an_item_deleted_here_only_is_brought_back_unless_kept_deleted() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    let p = || payload(cats.clone(), json!({ "notes": [note("back", "v0", "u0"), note("gone", "v0", "u0")] }));
+    sync(&db, &dir, p(), &cats, Side::A).await;
+    exec(&db, &["DELETE FROM notes"]).await;
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/back"), Decision::Conflict(MissingHere));
+    let s = plan.summary();
+    assert!(s.conflicts.iter().all(|c| c.suggested == Side::A && c.b.is_none() && c.reason == MissingHere));
+    assert_eq!((s.categories[0].conflicts, s.categories[0].stay_deleted), (2, 0));
+    // 'gone' unticked (kept deleted), 'back' on its default.
+    let report = apply(&db, &dir, plan, HashMap::from([("notes/gone".to_string(), Side::B)])).await;
+    let n = counts(&report, "notes");
+    assert_eq!((n.resolved_a, n.resolved_b), (1, 1));
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'back'").await.as_deref(), Some("v0"));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM notes WHERE id = 'gone'").await, 0);
+    // Next sync: nothing asked; 'gone' counts as kept deleted.
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/gone"), Decision::Keep);
+    assert_eq!(decision_of(&plan, "notes/back"), Decision::Keep);
+    assert_eq!(plan.summary().categories[0].stay_deleted, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #3: a rename on the source renames the local copy (same row: secrets, links and sessions stay)
+/// instead of leaving both; its undo renames it back. Detected by the source id the base
+/// remembers (MCP: the name is part of the hash) or equal content (accounts).
+#[tokio::test]
+async fn a_rename_there_renames_here_and_undo_renames_back() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["mcpServers", "accounts", "projects"]);
+    exec(&db, &["INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/here/shop', 'c')"]).await;
+    sync(&db, &dir, payload(cats.clone(), json!({
+        "mcp_servers": [mcp("src-m1", "slack", "x")],
+        "github_accounts": [{ "id": "src-g1", "label": "work", "username": "me" }],
+    })), &cats, Side::A).await;
+    let mcp_id = text(&db, "SELECT id FROM mcp_servers WHERE name = 'slack'").await.unwrap();
+    let gh_id = text(&db, "SELECT id FROM github_accounts WHERE label = 'work'").await.unwrap();
+    let link = format!("INSERT INTO project_mcp_servers (project_id, server_id, enabled_at) VALUES ('p1', '{mcp_id}', 'c')");
+    exec(&db, &[link.as_str()]).await;
+    assert!(text(&db, "SELECT source_id FROM device_sync_base WHERE kind = 'mcpServers' AND key = 'slack'").await.is_some());
+
+    // The account's base predates source ids: matched by its content (same id or not).
+    exec(&db, &["UPDATE device_sync_base SET source_id = NULL WHERE kind = 'githubAccounts'"]).await;
+    let renamed = payload(cats.clone(), json!({
+        "mcp_servers": [mcp("src-m1", "slack-work", "x")],
+        "github_accounts": [{ "id": "other", "label": "job", "username": "me" }],
+    }));
+    let plan = analyze(&db, &dir, renamed, &cats).await;
+    assert_eq!(decision_of(&plan, "mcpServers/slack-work"), Decision::Rename);
+    assert_eq!(decision_of(&plan, "githubAccounts/job"), Decision::Rename);
+    assert!(plan.items.iter().all(|i| i.key != "slack" && i.key != "work"), "{:?}", decisions(&plan));
+    assert!(plan.summary().conflicts.is_empty());
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(counts(&report, "mcpServers").updated, 1, "{report:?}");
+    // One row each, same ids, new names; the project link kept.
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM mcp_servers").await, 1);
+    assert_eq!(text(&db, "SELECT id FROM mcp_servers WHERE name = 'slack-work'").await, Some(mcp_id.clone()));
+    assert_eq!(text(&db, "SELECT id FROM github_accounts WHERE label = 'job'").await, Some(gh_id.clone()));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM github_accounts").await, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM project_mcp_servers WHERE project_id = 'p1'").await, 1);
+    // The base follows the new name.
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'mcpServers' AND key = 'slack'").await, 0);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'mcpServers' AND key = 'slack-work'").await, 1);
+
+    let undo = undo_sync(&env(&dir), &db, &report.history_id.unwrap(), &K, &no_store()).await.unwrap();
+    assert_eq!((undo.restored, undo.skipped), (2, 0), "{:?}", undo.warnings);
+    assert_eq!(text(&db, "SELECT id FROM mcp_servers WHERE name = 'slack'").await, Some(mcp_id));
+    assert_eq!(text(&db, "SELECT id FROM github_accounts WHERE label = 'work'").await, Some(gh_id));
+    // After the undo the next sync doesn't silently rename again or re-create the new name.
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({
+        "mcp_servers": [mcp("src-m1", "slack-work", "x")],
+        "github_accounts": [{ "id": "other", "label": "job", "username": "me" }],
+    })), &cats).await;
+    assert_eq!(decision_of(&plan, "mcpServers/slack-work"), Decision::Keep);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #3: a rename whose local copy was edited meanwhile stays a delete + create (asked); a
+/// deletion there of a copy edited here suggests the source's (deleting it).
+#[tokio::test]
+async fn a_rename_of_an_edited_copy_is_asked_and_deleted_there_suggests_the_source() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["mcpServers"]);
+    sync(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [mcp("s1", "slack", "x"), mcp("s2", "jira", "x")] })), &cats, Side::A).await;
+    exec(&db, &["UPDATE mcp_servers SET command = 'edited'"]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [mcp("s1", "slack-2", "x")] })), &cats).await;
+    assert_eq!(decision_of(&plan, "mcpServers/slack-2"), Decision::Create);
+    // Another server created there under a new name with another id is no rename either.
+    exec(&db, &["UPDATE mcp_servers SET command = 'x'"]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [mcp("s1", "slack", "x"), mcp("s9", "linear", "x")] })), &cats).await;
+    assert_eq!(decision_of(&plan, "mcpServers/linear"), Decision::Create);
+    assert_eq!(decision_of(&plan, "mcpServers/jira"), Decision::Delete);
+    // Deleted there, edited here: asked, the source's (deleting it) suggested.
+    exec(&db, &["UPDATE mcp_servers SET command = 'edited' WHERE name = 'jira'"]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [mcp("s1", "slack", "x"), mcp("s9", "linear", "x")] })), &cats).await;
+    assert_eq!(decision_of(&plan, "mcpServers/jira"), Decision::Conflict(DeletedThere));
+    let conflicts = plan.summary().conflicts;
+    assert_eq!(conflicts.len(), 1);
+    assert!(conflicts.iter().all(|c| c.suggested == Side::A));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #4: a portable setting reset to its default on the source (no row there) is reset here too;
+/// an older source (no key list) never resets anything; a later value there is taken again.
+#[tokio::test]
+async fn a_setting_reset_there_is_reset_here() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["settings"]);
+    sync(&db, &dir, settings_payload(&cats, json!({ "language": "vi", "translate_style": "formal" })), &cats, Side::A).await;
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await.as_deref(), Some("vi"));
+
+    // An older source without the key list: a missing key means nothing.
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "settings": { "translate_style": "formal" } })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Keep);
+
+    // 'language' reset there.
+    let plan = analyze(&db, &dir, settings_payload(&cats, json!({ "translate_style": "formal" })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Take);
+    // Keys unset on both sides are unchanged, never written.
+    assert!(plan.items.iter().filter(|i| i.key != "language").all(|i| matches!(i.decision, Decision::RecordBase | Decision::Keep)));
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(counts(&report, "settings").updated, 1, "{report:?}");
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await, None);
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'translate_style'").await.as_deref(), Some("formal"));
+    // In sync now; then set again there: taken, not a conflict.
+    let plan = analyze(&db, &dir, settings_payload(&cats, json!({ "translate_style": "formal" })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Keep);
+    let plan = analyze(&db, &dir, settings_payload(&cats, json!({ "language": "ja", "translate_style": "formal" })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Take);
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await.as_deref(), Some("ja"));
+
+    // Reset there while changed here: asked (A suggested); undo puts the local value back.
+    exec(&db, &["UPDATE settings SET value = 'de' WHERE key = 'language'"]).await;
+    let plan = analyze(&db, &dir, settings_payload(&cats, json!({ "translate_style": "formal" })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Conflict(BothChanged));
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await, None);
+    let undo = undo_sync(&env(&dir), &db, &report.history_id.unwrap(), &K, &no_store()).await.unwrap();
+    assert_eq!(undo.restored, 1, "{:?}", undo.warnings);
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await.as_deref(), Some("de"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #4: first sync, a custom value here while the source has the default: asked, source suggested.
+#[tokio::test]
+async fn first_sync_custom_setting_against_a_default_there_is_asked() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["settings"]);
+    // Only 'language' differs (the migrations seed a few defaults as rows; a source sends them too).
+    exec(&db, &["DELETE FROM settings", "INSERT OR REPLACE INTO settings (key, value) VALUES ('language', 'en')"]).await;
+    let plan = analyze(&db, &dir, settings_payload(&cats, json!({})), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Conflict(FirstSync));
+    let s = plan.summary();
+    assert_eq!(s.conflicts.len(), 1, "{:?}", s.conflicts.iter().map(|c| &c.id).collect::<Vec<_>>());
+    assert_eq!(s.conflicts[0].suggested, Side::A);
+    // Creating a setting new to this machine is still a plain create.
+    let plan = analyze(&db, &dir, settings_payload(&cats, json!({ "language": "en", "translate_style": "formal" })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/translate_style"), Decision::Create);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #7: an item written only partly (here: its project link target missing) is retried by the
+/// next sync on its own — not asked as a conflict — and the report says what needs attention.
+#[tokio::test]
+async fn a_partial_item_is_retried_next_sync() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["projects"]);
+    exec(&db, &["INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/nowhere/shop', 'c')"]).await;
+    let p = || payload(cats.clone(), json!({ "projects": [{
+        "id": "src", "name": "shop", "path": "/a/shop", "default_engine": "codex", "created_at": "c",
+        "mcp_servers": ["slack"],
+    }]}));
+    let report = sync(&db, &dir, p(), &cats, Side::A).await;
+    assert_eq!(counts(&report, "projects").partial, 1, "{report:?}");
+    assert_eq!(report.warnings[0], SyncWarning::new("retry_next_sync", &[("n", "1")]));
+    assert!(report.warnings.contains(&SyncWarning::new("item_partial", &[("section", "projects"), ("name", "shop")])));
+    // Never recorded as agreed.
+    let base = text(&db, "SELECT hash FROM device_sync_base WHERE kind = 'projects'").await.unwrap();
+    assert!(base.starts_with(PARTIAL_BASE));
+    // The missing MCP server appears; the same source data again: taken again, not a conflict.
+    exec(&db, &["INSERT INTO mcp_servers (id, name, transport, created_at) VALUES ('m1', 'slack', 'stdio', 'c')"]).await;
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "projects/shop"), Decision::Take);
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(counts(&report, "projects").updated, 1, "{report:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM project_mcp_servers WHERE project_id = 'p1'").await, 1);
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "projects/shop"), Decision::Keep);
+    // A local edit after a partial write is asked, never overwritten silently.
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #3: a deletion that also unlinks something is not refused when the same sync already removed
+/// some of those links (e.g. a group it updated): fewer links than approved is fine.
+#[test]
+fn a_deletion_may_take_along_fewer_links_than_approved() {
+    let imp = |kind: &str, name: &str| Impact { kind: kind.into(), name: name.into() };
+    let approved = vec![imp("skillGroup", "core"), imp("project", "shop")];
+    assert!(impact_approved(&[imp("project", "shop")], &approved));
+    assert!(impact_approved(&[], &approved));
+    assert!(!impact_approved(&[imp("project", "other")], &approved));
+}
+
+/// #5: a secret the source explicitly doesn't have (it read its secrets) is removed here when its
+/// copy is taken; a source that didn't say so leaves the local one.
+#[test]
+fn a_secret_removed_there_is_removed_here_only_when_explicit() {
+    // MCP server without values there.
+    assert_eq!(secret_write("mcpServers", None, true), Some(None));
+    assert_eq!(secret_write("mcpServers", None, false), None);
+    // VPS server: passphrase + managed key are one Keychain slot. Without either there, the local
+    // one is removed only when explicit; a key without a passphrase replaces both.
+    assert_eq!(secret_write("vpsServers", None, true), Some(None));
+    assert_eq!(secret_write("vpsServers", Some(&json!({ "passphrase": null })), false), None);
+    let key_only = json!({ "passphrase": null, "key_file_name": "id", "key_data": "a2V5" });
+    let slot = json!({ "passphrase": null, "key_file_name": "id", "key_data": "a2V5" });
+    assert_eq!(secret_write("vpsServers", Some(&key_only), true), Some(Some(slot.clone())));
+    assert_eq!(secret_write("vpsServers", Some(&key_only), false), Some(Some(slot)));
+    let with = json!({ "passphrase": "p" });
+    assert_eq!(
+        secret_write("vpsServers", Some(&with), false),
+        Some(Some(json!({ "passphrase": "p", "key_file_name": null, "key_data": null })))
+    );
+    // The bundle flag the writer follows: set by a current source, absent from an older one.
+    let old: SyncPayload = serde_json::from_value(json!({
+        "format": "devdy-device-sync", "version": 1, "categories": SyncCategories::default(),
+        "bundle": { "format": "devdy-settings-backup", "version": 1, "exported_at": "" },
+    })).unwrap();
+    assert!(!old.secrets_included && old.settings_keys.is_none());
+}
+
+// ---- Review round 6 ----
+
+fn vps(auth: &str) -> backup::VpsEntry {
+    serde_json::from_value(json!({
+        "id": "v", "label": "prod", "host": "h", "port": 22, "username": "u", "auth_method": auth, "managed_key": auth == "key"
+    }))
+    .unwrap()
+}
+
+/// Finding 1: a VPS key is replaced only by bytes the source sent; a missing `key_data` removes
+/// the key here only when the source explicitly read its secrets and no longer uses key auth.
+#[test]
+fn r6_vps_slot_write_never_drops_a_key_the_source_could_not_read() {
+    let current = json!({ "passphrase": "p", "key_file_name": "id_b", "key_data": "Ym9i" });
+    let pass_only = json!({ "passphrase": "p2", "key_file_name": null, "key_data": null });
+    // Store unreadable there (not explicit): nothing sent, nothing changes.
+    assert_eq!(vps_slot_write(&vps("key"), None, Some(&current), false), None);
+    // Store read there, the key file was not: the passphrase follows, the key stays.
+    let new = vps_slot_write(&vps("key"), Some(&pass_only), Some(&current), true).unwrap().unwrap();
+    assert_eq!((new["passphrase"].as_str(), new["key_data"].as_str()), (Some("p2"), Some("Ym9i")));
+    // Explicitly no key needed any more there (agent auth): removed.
+    assert_eq!(vps_slot_write(&vps("agent"), None, Some(&current), true), Some(None));
+    // …but not on an unreadable store.
+    assert_eq!(vps_slot_write(&vps("agent"), None, Some(&current), false), None);
+    // New bytes replace.
+    let key = json!({ "passphrase": null, "key_file_name": "id_a", "key_data": "YWxpY2U=" });
+    let new = vps_slot_write(&vps("key"), Some(&key), Some(&current), true).unwrap().unwrap();
+    assert_eq!(new["key_data"].as_str(), Some("YWxpY2U="));
+}
+
+async fn vps_pull(db: &Db, e: &ApplyEnv<'_>, entries: Value, secrets_included: bool, store: &UndoSecrets<'_>) -> SyncReport {
+    let cats = cats_of(&["vpsServers"]);
+    let mut p = payload(cats.clone(), json!({ "vps_servers": entries }));
+    p.secrets_included = secrets_included;
+    let local = local_items(e, db, &effective(&cats, &p.categories), &K).await.unwrap();
+    let base = load_base(db, SRC).await.unwrap();
+    let plan = build_plan(p, &cats, SRC, "mac-a", local, &base, &K);
+    let choices = all(&plan, Side::A);
+    apply_plan(e, db, plan, &choices, "dev-b", &K, store).await.unwrap()
+}
+
+/// Finding 1 + `vps_key_missing`: a managed key that arrives without bytes (store unreadable
+/// there, or its file unreadable) never removes or downgrades the Keychain key here; a server
+/// with no key on either side warns once.
+#[tokio::test]
+async fn r6_a_key_the_source_could_not_read_keeps_the_keychain_key_here() {
+    crate::secrets::use_memory_store_for_tests();
+    let db = test_db().await;
+    let dir = temp_dir();
+    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true };
+    let store = UndoSecrets { save: &keep_mem, get: &kept_mem, forget: &forget_none };
+    let (id, label) = (format!("s-{}", uuid::Uuid::new_v4()), format!("kept-{}", uuid::Uuid::new_v4()));
+    exec(&db, &[format!(
+        "INSERT INTO servers (id, label, host, port, username, auth_method, created_at, key_storage) \
+         VALUES ('{id}', '{label}', 'h', 22, 'u', 'key', 'c', 'keychain')"
+    )
+    .as_str()])
+    .await;
+    crate::secrets::set_server_key(&id, "id_mine", b"my-key").unwrap();
+    let fresh = format!("fresh-{}", uuid::Uuid::new_v4());
+    let entry = |label: &str, host: &str| json!({
+        "id": format!("src-{label}"), "label": label, "host": host, "port": 22, "username": "u",
+        "auth_method": "key", "private_key_path": null, "managed_key": true, "tags": null
+    });
+    for (round, explicit) in [(0, false), (1, true)] {
+        let host = format!("h{round}");
+        let r = vps_pull(&db, &e, json!([entry(&label, &host), entry(&fresh, "x")]), explicit, &store).await;
+        let key = crate::secrets::get_server_key(&id).expect("key kept");
+        assert_eq!(key.bytes().unwrap().as_slice(), b"my-key");
+        assert_eq!(text(&db, &format!("SELECT key_storage FROM servers WHERE id = '{id}'")).await.as_deref(), Some("keychain"));
+        assert_eq!(text(&db, &format!("SELECT host FROM servers WHERE id = '{id}'")).await, Some(host));
+        let missing: Vec<_> = r.warnings.iter().filter(|w| w.code == "vps_key_missing").collect();
+        assert!(
+            missing.iter().all(|w| w.params.get("label") == Some(&fresh)) && (round > 0 || missing.len() == 1),
+            "{:?}",
+            r.warnings
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 2: the source with no setting row at all (only explicit unsets) after a sync that
+/// had some asks instead of resetting this machine's settings, keeping them suggested.
+#[tokio::test]
+async fn r6_settings_reset_there_entirely_ask_and_suggest_this_machine() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["settings"]);
+    let with = |settings: Value| {
+        let mut p = payload(cats.clone(), json!({ "settings": settings }));
+        p.settings_keys = Some(vec!["language".into(), "theme".into()]);
+        p
+    };
+    sync(&db, &dir, with(json!({ "language": "vi", "theme": "dark" })), &cats, Side::A).await;
+    let plan = analyze(&db, &dir, with(json!({})), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Conflict(DeletedThere));
+    let c = plan.summary().conflicts.into_iter().find(|c| c.id == "settings/language").unwrap();
+    assert_eq!(c.suggested, Side::B);
+    // One row still there: the other unset is a normal reset.
+    let plan = analyze(&db, &dir, with(json!({ "theme": "dark" })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Take);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 3: deleting a project lists every table that loses rows with it (read from the
+/// schema), and keeping it is suggested.
+#[tokio::test]
+async fn r6_a_project_deletion_lists_all_cascaded_data() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/b/shop', 'c')",
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p2', 'blog', '/b/blog', 'c')",
+    ]).await;
+    let cats = cats_of(&["projects"]);
+    let entry = |id: &str, name: &str| json!({ "id": id, "name": name, "path": format!("/a/{name}"), "default_engine": "claude", "created_at": "c" });
+    sync(&db, &dir, payload(cats.clone(), json!({ "projects": [entry("s1", "shop"), entry("s2", "blog")] })), &cats, Side::A).await;
+    exec(&db, &[
+        "INSERT INTO runs (id, project_id, type, created_at) VALUES ('run1', 'p2', 'free', 'c')",
+        "INSERT INTO runs (id, project_id, type, created_at) VALUES ('run2', 'p2', 'free', 'c')",
+        "INSERT INTO worktrees (id, project_id, path, branch, base_ref, created_at) VALUES ('w1', 'p2', '/b/blog/.devdy/worktrees/x', 'devdy/x', 'main', 'c')",
+    ]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "projects": [entry("s1", "shop")] })), &cats).await;
+    let c = plan.summary().conflicts.into_iter().find(|c| c.id == "projects/blog").unwrap();
+    assert_eq!(c.suggested, Side::B);
+    assert_eq!(c.impact, vec![
+        Impact { kind: "sessions".into(), name: "2".into() },
+        Impact { kind: "worktrees".into(), name: "1".into() },
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 7: a partial write whose missing target cannot arrive any more (every category was
+/// pulled and nothing was left unsettled) is recorded as agreed, with one warning — not retried.
+#[tokio::test]
+async fn r6_a_partial_write_that_cannot_complete_is_recorded_once() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&Category::ALL.iter().map(|c| c.key()).collect::<Vec<_>>());
+    let mut moved = note("n", "c", "u");
+    moved["project"] = json!({ "name": "ghost", "path": "/x" });
+    let p = || payload(cats.clone(), json!({ "notes": [moved.clone()] }));
+    let report = sync(&db, &dir, p(), &cats, Side::A).await;
+    assert!(report.warnings.iter().any(|w| w.code == "item_partial_final"), "{:?}", report.warnings);
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n"), Decision::Keep);
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert!(!report.warnings.iter().any(|w| w.code == "item_partial_final"), "warned once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 8: a project synced before and deleted here since shows as skipped, not re-created.
+#[tokio::test]
+async fn r6_a_project_deleted_here_is_skipped_not_recreated() {
+    use crate::device_sync::project_match::{resolve_against, MatchOutcome};
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["projects", "notes"]);
+    let entry = json!({ "id": "s2", "name": "blog", "path": "/a/blog", "default_engine": "claude", "created_at": "c" });
+    let mut n = note("n", "c", "u");
+    n["project"] = json!({ "name": "blog", "path": "/a/blog" });
+    let p = || payload(cats.clone(), json!({ "projects": [entry.clone()], "notes": [n.clone()] }));
+    sync(&db, &dir, p(), &cats, Side::A).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects WHERE name = 'blog'").await, 1);
+    exec(&db, &["DELETE FROM projects WHERE name = 'blog'"]).await;
+    let mut again = p();
+    let r = resolve_against(&db, SRC, &mut again, &BTreeMap::new()).await.unwrap();
+    assert_eq!(r.outcomes.get("s2"), Some(&MatchOutcome::Skipped));
+    assert!(!again.bundle.projects[0].create);
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "projects/blog"), Decision::Keep);
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects WHERE name = 'blog'").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 9: a sync that replaced the secret notes password says so on undo (the password is
+/// not put back: notes sealed under it since would no longer open).
+#[tokio::test]
+async fn r6_undo_reports_a_vault_password_it_cannot_revert() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    let report = sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "c", "u")] })), &cats, Side::A).await;
+    let id = report.history_id.unwrap();
+    let summary = text(&db, &format!("SELECT summary FROM device_sync_history WHERE id = '{id}'")).await.unwrap();
+    let mut summary: Value = serde_json::from_str(&summary).unwrap();
+    assert!(summary.get("vault_replaced").is_none());
+    summary["vault_replaced"] = json!(true);
+    sqlx::query("UPDATE device_sync_history SET summary = ? WHERE id = ?").bind(summary.to_string()).bind(&id).execute(&db).await.unwrap();
+    let undo = undo_sync(&env(&dir), &db, &id, &K, &no_store()).await.unwrap();
+    assert!(undo.warnings.contains(&SyncWarning::new("vault_password_not_undone", &[])), "{:?}", undo.warnings);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An MCP server's Start mode (lazy override) travels (`null` = automatic); fingerprinted only
+/// when forced, so items hash as they did before the field existed; an entry without it (older
+/// source) keeps this machine's and is not a partial write.
+#[tokio::test]
+async fn mcp_start_mode_syncs_and_automatic_hashes_as_before() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["mcpServers"]);
+    let server = |lazy: Option<Value>, desc: &str| {
+        let mut s = json!({
+            "id": "m1", "name": "fs", "description": desc, "transport": "stdio", "command": "npx",
+            "args": ["pkg"], "url": null, "env_keys": [], "header_keys": [], "enabled": true, "created_at": "c"
+        });
+        if let Some(l) = lazy {
+            s["lazy"] = l;
+        }
+        s
+    };
+    let lazy = || async { sqlx::query_scalar::<_, Option<i64>>("SELECT lazy FROM mcp_servers WHERE name = 'fs'").fetch_one(&db).await.unwrap() };
+    let pull = |s: Value| payload(cats.clone(), json!({ "mcp_servers": [s] }));
+    sync(&db, &dir, pull(server(Some(json!(true)), "")), &cats, Side::A).await;
+    assert_eq!(lazy().await, Some(1));
+    sync(&db, &dir, pull(server(Some(json!(false)), "")), &cats, Side::A).await;
+    assert_eq!(lazy().await, Some(0));
+    sync(&db, &dir, pull(server(Some(Value::Null), "")), &cats, Side::A).await;
+    assert_eq!(lazy().await, None);
+    // Automatic: sent as null, left out of the fingerprint; the derived `lazy_auto` never travels.
+    let p = pull(server(Some(Value::Null), ""));
+    let local = local_items(&env(&dir), &db, &effective(&cats, &p.categories), &K).await.unwrap();
+    let item = local.values().find(|i| i.kind == "mcpServers").unwrap();
+    assert_eq!(item.entry.get("lazy"), Some(&Value::Null));
+    assert!(item.proj.get("lazy").is_none() && item.entry.get("lazy_auto").is_none(), "{:?}", item.entry);
+    let plan = analyze(&db, &dir, p, &cats).await;
+    assert_eq!(decision_of(&plan, "mcpServers/fs"), Decision::Keep);
+    // An older source (no field) changes the server: this machine's forced mode stays, and the
+    // write is complete (not retried).
+    exec(&db, &["UPDATE mcp_servers SET lazy = 1"]).await;
+    let report = sync(&db, &dir, pull(server(None, "changed")), &cats, Side::A).await;
+    assert_eq!(lazy().await, Some(1));
+    assert_eq!(text(&db, "SELECT description FROM mcp_servers WHERE name = 'fs'").await.as_deref(), Some("changed"));
+    assert_eq!(counts(&report, "mcpServers").partial, 0, "{report:?}");
+    let marker = text(&db, "SELECT hash FROM device_sync_base WHERE kind = 'mcpServers'").await.unwrap_or_default();
+    assert!(!marker.starts_with("partial:"), "{marker}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

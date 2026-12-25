@@ -56,7 +56,9 @@ export interface SyncReport {
  * `undo_partial` / `item_partial` / `dependencies_changed` / `undo_aws_profile_left` / `undo_secret_left` /
  * `undo_not_exact` {section, name}, `undo_link_kept_newer` {section, name, error}, `history_failed` / `undo_link_failed` {section, name, error}, `aws_profile_added` {profile, account, url},
  * `aws_keys_added` {profile, account}, `aws_profile_conflict` {profile, section}, `aws_profile_failed` {profile, error},
- * `azure_login_needed` / `claude_login_needed` {account, id}, `cloudflare_login_needed` {account, id}, `other` {message}.
+ * `aws_profile_ready` / `aws_profile_updated` / `aws_profile_not_carried` {profile, account}, `aws_profile_renamed` {profile, from, account},
+ * `azure_login_needed` / `claude_login_needed` {account, id}, `cloudflare_login_needed` {account, id},
+ * `item_partial_final` {section, name}, `vault_password_not_undone` {}, `vps_key_missing` {label}, `other` {message}.
  */
 export interface SyncWarning {
   code: string
@@ -68,6 +70,9 @@ export type SyncWarningGroup = 'folders' | 'links' | 'leftAlone' | 'problems' | 
 const WARNING_GROUP: Record<string, SyncWarningGroup> = {
   aws_profile_added: 'login',
   aws_keys_added: 'ready',
+  aws_profile_ready: 'ready',
+  aws_profile_updated: 'ready',
+  aws_profile_renamed: 'ready',
   azure_login_needed: 'login',
   cloudflare_login_needed: 'login',
   claude_login_needed: 'login',
@@ -82,6 +87,7 @@ const WARNING_GROUP: Record<string, SyncWarningGroup> = {
   dependencies_changed: 'leftAlone',
   undo_needs_attention: 'leftAlone',
   changed_after_write: 'leftAlone',
+  vault_password_not_undone: 'leftAlone',
 }
 
 const WARNING_GROUP_ORDER: SyncWarningGroup[] = ['problems', 'login', 'ready', 'folders', 'links', 'leftAlone']
@@ -158,6 +164,11 @@ export const SYNC_PHASES: SyncPhase[] = ['connecting', 'auth', 'downloading', 'a
 /** Every category ticked: the dialog's starting state. */
 export function defaultCategories(): SyncCategories {
   return Object.fromEntries(SYNC_CATEGORY_KEYS.map(k => [k, true])) as SyncCategories
+}
+
+/** Machine-local "carry personal SSH keys (~/.ssh) of VPS servers" choice; on unless set to "false". */
+export function carrySshKeysFrom(settings: { device_sync_carry_ssh_keys?: string } | null | undefined): boolean {
+  return settings?.device_sync_carry_ssh_keys !== 'false'
 }
 
 export function selectedCategories(c: SyncCategories): SyncCategory[] {
@@ -315,7 +326,13 @@ export function reportTotals(report: SyncReport): SyncCounts {
 /** Which copy a conflict keeps: `a` the other machine's, `b` this machine's. */
 export type SyncSide = 'a' | 'b'
 
-export type ConflictReason = 'both_changed' | 'deleted_there' | 'deleted_here' | 'first_sync'
+export type ConflictReason =
+  | 'both_changed'
+  | 'deleted_there'
+  | 'deleted_here'
+  | 'first_sync'
+  | 'breaks_local'
+  | 'missing_here'
 
 /** What the analysis plans for one category (`device_sync_analyze`). */
 export interface CategoryPlan {
@@ -326,7 +343,7 @@ export interface CategoryPlan {
   /** Changed only here: kept. */
   keep: number
   unchanged: number
-  /** Deleted here, unchanged there: not re-created. */
+  /** Deleted here, unchanged there, and kept deleted at an earlier sync: not re-created. */
   stayDeleted: number
   conflicts: number
 }
@@ -363,6 +380,11 @@ export interface SyncImpact {
 }
 
 /** Impacts grouped by kind, names sorted: `[{ kind: 'project', names: ['pms', 'shop'] }]`. */
+/** An impact kind without its own label (a table added later): its words, e.g. `deployPlaybooks` → "deploy playbooks". */
+export function impactKindWords(kind: string): string {
+  return kind.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ').toLowerCase()
+}
+
 export function impactGroups(impact: SyncImpact[] | undefined): { kind: string, names: string[] }[] {
   const map = new Map<string, string[]>()
   for (const i of impact ?? []) map.set(i.kind, [...(map.get(i.kind) ?? []), i.name])
@@ -391,6 +413,8 @@ export interface PlanSummary {
 export type ProjectMatchStatus =
   | 'mapped' | 'repo' | 'name' | 'skipped'
   | 'ambiguous' | 'nameConflict' | 'duplicate' | 'unmatched'
+  /** Not on this machine (or chosen so): the sync creates it here. */
+  | 'create'
 
 export interface LocalProjectRef {
   id: string
@@ -412,10 +436,15 @@ export interface ProjectMatch {
   remembered: boolean
   /** Notes / todos / Slack threads of the sync in that project. */
   items: number
+  /** The other machine sent the project itself: it can be created here (older Devdy: absent). */
+  canCreate?: boolean
 }
 
 /** `device_sync_match_project`'s value for "don't apply to any project". */
 export const PROJECT_SKIP = ''
+
+/** `device_sync_match_project`'s value for "create it on this machine". */
+export const PROJECT_CREATE = '__create__'
 
 /** The source project needs the user's pick before its items attach to a project. */
 export function projectNeedsChoice(m: Pick<ProjectMatch, 'status'>): boolean {
@@ -432,7 +461,9 @@ export function projectGroups(plan: Pick<PlanSummary, 'projects' | 'categories'>
   const ask: ProjectMatch[] = []
   const matched: ProjectMatch[] = []
   for (const m of plan.projects ?? []) {
-    if (!projectNeedsChoice(m)) matched.push(m)
+    // Created here: listed with the ones to look at, but never forces the review step.
+    if (m.status === 'create') ask.push(m)
+    else if (!projectNeedsChoice(m)) matched.push(m)
     else if (m.status !== 'unmatched' || m.items > 0 || projectsSynced) ask.push(m)
   }
   return { ask, matched }
@@ -448,34 +479,45 @@ export function unresolvedProjects(plan: Pick<PlanSummary, 'projects'>): Project
 
 /** The review step is needed: conflicts, or a project to pick. */
 export function needsReview(plan: Pick<PlanSummary, 'conflicts' | 'projects' | 'categories'>): boolean {
-  return plan.conflicts.length > 0 || projectGroups(plan).ask.some(m => m.status !== 'unmatched')
+  return plan.conflicts.length > 0 || projectGroups(plan).ask.some(m => m.status !== 'unmatched' && m.status !== 'create')
 }
 
-/** The select's value for a project: the local id it applies to, or skip. */
+/** The select's value for a project: the local id it applies to, create, or skip. */
 export function projectChoiceValue(m: Pick<ProjectMatch, 'status' | 'id'>): string {
+  if (m.status === 'create') return PROJECT_CREATE
   return m.status === 'mapped' || m.status === 'repo' || m.status === 'name' ? m.id ?? PROJECT_SKIP : PROJECT_SKIP
 }
 
 /**
- * Options of a project's select: its candidates first, then every other local project (by
- * name); `skip` is the first option's label.
+ * Options of a project's select: skip, "create here" (`create` label, when the other machine sent
+ * the project), its candidates, then every other local project (by name).
  */
 export function projectChoiceOptions(
-  m: Pick<ProjectMatch, 'candidates'>,
+  m: Pick<ProjectMatch, 'candidates' | 'canCreate'>,
   locals: LocalProjectRef[],
   skip: string,
+  create?: string,
 ): { value: string, label: string }[] {
   const first = new Set(m.candidates.map(c => c.id))
   return [
     { value: PROJECT_SKIP, label: skip },
+    ...(m.canCreate && create ? [{ value: PROJECT_CREATE, label: create }] : []),
     ...m.candidates.map(c => ({ value: c.id, label: c.name })),
     ...locals.filter(l => !first.has(l.id)).map(l => ({ value: l.id, label: l.name })),
   ]
 }
 
+/**
+ * The side a conflict takes when nothing was chosen: its suggestion, else the other machine's
+ * copy (a pull makes this machine like the source; what it replaces stays undoable).
+ */
+export function defaultSide(c: Pick<SyncConflict, 'suggested'>): SyncSide {
+  return c.suggested === 'b' ? 'b' : 'a'
+}
+
 /** Conflict choices kept across a re-analysis: only ids still in conflict, new ones suggested. */
 export function carryChoices(prev: Record<string, SyncSide>, conflicts: SyncConflict[]): Record<string, SyncSide> {
-  return Object.fromEntries(conflicts.map(c => [c.id, prev[c.id] ?? c.suggested]))
+  return Object.fromEntries(conflicts.map(c => [c.id, prev[c.id] ?? defaultSide(c)]))
 }
 
 /** One applied sync that can be undone (`device_sync_history`). */
@@ -515,7 +557,7 @@ export function planTotals(plan: Pick<PlanSummary, 'categories'>): Record<PlanCo
 
 /** Every conflict on its suggested side: the conflict step's starting state. */
 export function initialChoices(conflicts: SyncConflict[]): Record<string, SyncSide> {
-  return Object.fromEntries(conflicts.map(c => [c.id, c.suggested]))
+  return Object.fromEntries(conflicts.map(c => [c.id, defaultSide(c)]))
 }
 
 /** `choices` with every conflict of `category` set to `side`. */
@@ -530,10 +572,10 @@ export function chooseCategory(
   return next
 }
 
-/** How many conflicts take each side; a conflict without a choice keeps this machine's. */
+/** How many conflicts take each side; a conflict without a choice takes its default side. */
 export function choiceCounts(choices: Record<string, SyncSide>, conflicts: SyncConflict[]): Record<SyncSide, number> {
   const out = { a: 0, b: 0 }
-  for (const c of conflicts) out[choices[c.id] === 'a' ? 'a' : 'b']++
+  for (const c of conflicts) out[choices[c.id] ?? defaultSide(c)]++
   return out
 }
 

@@ -24,7 +24,9 @@
     "password": "Mật khẩu chính của",
     "passwordHint": "Mật khẩu chính đặt ở {name} (Cài đặt → Thiết bị). Dữ liệu được mã hoá đầu cuối.",
     "failed": "Đồng bộ từ {name} thất bại — chưa có gì bị thay đổi.",
-    "keepLocal": "Mục chỉ có ở máy này không bao giờ bị xoá. Mục đã xoá trên {name} chỉ bị xoá ở đây nếu ở đây chưa sửa."
+    "keepLocal": "Mục chỉ có ở máy này không bao giờ bị xoá. Mục đã xoá trên {name} chỉ bị xoá ở đây nếu ở đây chưa sửa.",
+    "carrySshKeys": "Mang theo SSH key cá nhân (~/.ssh) của VPS server",
+    "carrySshKeysHint": "Tắt: chỉ gửi đường dẫn key; máy này giữ nguyên file key và key trong Keychain của các server đó."
   },
   "sections": {
     "todos": "Todo",
@@ -56,7 +58,7 @@
     "secretNotes": "Theo từng note, vẫn khoá bằng vault password.",
     "slackThreads": "Thread, tin nhắn và bản dịch; file đính kèm sẽ tự tải lại.",
     "skillsRules": "Khớp theo tên, kèm nhóm và file.",
-    "projects": "Chỉ project trùng tên với project ở máy này; đồng bộ cài đặt, không chép file.",
+    "projects": "Khớp theo repo rồi theo tên; project chưa có ở máy này sẽ được tạo (không clone thư mục). Cài đặt, repo và liên kết theo máy kia.",
     "settings": "Theme, ngôn ngữ, model, prompt đã lưu, dịch…",
     "mcpServers": "Đầy đủ cài đặt, gồm env và header bí mật.",
     "vpsServers": "Đầy đủ cài đặt, gồm passphrase và key do Devdy quản lý.",
@@ -153,7 +155,7 @@
     "leftAlone": "Để nguyên ({n})"
   },
   "warnings": {
-    "project_folder_missing": "Project '{project}': thư mục {path} không có trên máy này — đã lưu cài đặt, chưa chép skill/rule vào thư mục.",
+    "project_folder_missing": "Project '{project}': thư mục {path} không có trên máy này — đã lưu project và cài đặt; clone hoặc tạo thư mục ở đó thì skill/rule sẽ được cài vào.",
     "link_target_missing": "Project '{project}': {kind} '{name}' không có trên máy này nên chưa được liên kết.",
     "link_failed": "Project '{project}': không bật được '{name}': {error}",
     "project_failed": "Project '{project}': {error}",
@@ -167,12 +169,19 @@
     "cloudflare_login_needed": "Đã thêm Cloudflare account '{account}', máy này chưa đăng nhập.",
     "claude_login_needed": "Đã thêm Claude account '{account}', máy này chưa đăng nhập.",
     "codex_login_needed": "Đã thêm tài khoản Codex '{account}', máy này chưa đăng nhập.",
+    "vps_agent_auth": "VPS server '{label}' dùng xác thực qua agent — hãy tải SSH key vào ssh-agent của máy này (chạy ssh-add) trước khi kết nối.",
+    "vps_key_missing": "VPS server '{label}': không tìm thấy file private key trên máy này. Mở cài đặt server và chọn lại file key.",
     "aws_keys_added": "Đã thêm AWS profile '{profile}' (account '{account}') kèm access key vào ~/.aws. Dùng được ngay.",
+    "aws_profile_ready": "Đã thêm AWS profile '{profile}' (account '{account}') vào ~/.aws/config. Profile lấy credential qua role, lệnh hoặc token file — những thứ đó cũng phải dùng được trên máy này.",
+    "aws_profile_updated": "AWS profile '{profile}' (account '{account}') trong ~/.aws đã được cập nhật theo bản của máy kia (file cũ được giữ ở ~/.aws/config.devdy.bak và credentials.devdy.bak; 5 bản cũ hơn nữa giữ hậu tố thời gian). Đăng nhập lại nếu được hỏi.",
+    "aws_profile_renamed": "AWS profile '{from}' của account '{account}' được thêm ở đây với tên '{profile}' để máy này giữ default profile của riêng nó. Account giờ dùng '{profile}'.",
+    "aws_profile_not_carried": "AWS profile '{profile}' (account '{account}') không được mang sang và chưa có trong ~/.aws trên máy này: hãy cấu hình ở đây (sync kèm secret để mang access key).",
     "other": "{message}",
+    "retry_next_sync": "{n} mục cần chú ý: chỉ ghi được một phần hoặc không ghi được (xem bên dưới). Lần đồng bộ sau sẽ tự thử lại.",
     "changed_meanwhile": "{section} '{name}': vừa được sửa ở đây trong lúc đồng bộ, giữ nguyên.",
     "undo_edited_since": "{section} '{name}': đã sửa sau lần đồng bộ, không hoàn tác.",
     "undo_later_sync": "{section} '{name}': đã bị một lần đồng bộ sau thay đổi tiếp, không hoàn tác.",
-    "item_partial": "{section} '{name}': đã ghi nhưng chưa giống hệt bản máy kia (thứ nó trỏ tới không có trên máy này, hoặc trường chỉ gộp được). Lần đồng bộ sau sẽ hỏi lại.",
+    "item_partial": "{section} '{name}': đã ghi nhưng chưa giống hệt bản máy kia (thứ nó trỏ tới không có trên máy này, hoặc trường chỉ gộp được). Lần đồng bộ sau sẽ tự thử lại.",
     "history_failed": "{section} '{name}': không lưu được bản để hoàn tác ({error}) nên chưa thay đổi.",
     "undo_partial": "{section} '{name}': đã trả lại nhưng chưa giống hệt như trước.",
     "undo_secret_missing": "{section} '{name}': bí mật cũ không còn được lưu, không hoàn tác.",
@@ -186,7 +195,11 @@
     "undo_needs_attention": "{section} '{name}': bị gián đoạn khi đồng bộ và đang ở trạng thái không như dự kiến, không tự hoàn tác.",
     "changed_after_write": "{section} '{name}': bị thay đổi ngay sau khi đồng bộ ghi; giữ giá trị mới hơn đó, và hoàn tác sẽ không ghi đè lên nó.",
     "undo_incomplete": "{n} mục chưa hoàn tác được (bị gián đoạn). Bấm “Hoàn tác lần đồng bộ này” lần nữa để hoàn tất.",
-    "delete_files_failed": "{section} '{name}': đã xoá nhưng không chuyển được file vào bản sao lưu: {error}"
+    "delete_files_failed": "{section} '{name}': đã xoá nhưng không chuyển được file vào bản sao lưu: {error}",
+    "mcp_command_missing": "MCP server '{name}': không tìm thấy lệnh '{command}' trên máy này. Hãy cập nhật đường dẫn lệnh trong Cài đặt → MCP Servers.",
+    "mcp_oauth_login_needed": "MCP server '{name}' dùng OAuth từ xa: chạy 'claude mcp add' hoặc đăng nhập qua CLI trên máy này.",
+    "item_partial_final": "{section} '{name}': đã lưu nhưng thiếu một số liên kết — thứ nó trỏ tới không có trên máy kia nên sẽ không thử lại.",
+    "vault_password_not_undone": "Mật khẩu secret notes từ máy kia được giữ lại: các note đã niêm phong từ lúc đó cần nó. Đổi trong Cài đặt nếu cần."
   },
   "linkKinds": {
     "mcpServer": "MCP server",
@@ -199,7 +212,8 @@
     "skillGroup": "nhóm skill",
     "ruleGroup": "nhóm rule",
     "skill": "skill",
-    "rule": "rule"
+    "rule": "rule",
+    "claudeConnector": "connector claude.ai"
   },
   "stepOf": "Bước {n}/{total}",
   "groups": {
@@ -213,7 +227,7 @@
     "secretNotes": "Vẫn khoá bằng vault password",
     "slackThreads": "Kèm bản dịch; file tải lại",
     "skillsRules": "Theo tên, kèm nhóm và file",
-    "projects": "Project trùng tên; không chép file",
+    "projects": "Khớp hoặc tạo mới; không chép file",
     "settings": "Theme, ngôn ngữ, model, prompt…",
     "mcpServers": "Gồm env và header bí mật",
     "vpsServers": "Gồm passphrase và key",
@@ -254,14 +268,14 @@
       "take": "Cập nhật",
       "delete": "Xoá",
       "keep": "Giữ bản máy này",
-      "stayDeleted": "Vẫn xoá",
+      "stayDeleted": "Giữ đã xoá",
       "conflicts": "Xung đột"
     },
     "nothing": "Đã đồng bộ — không có gì cần thay đổi.",
     "notSent": "{name} không gửi {list}: phần đó ở đây không đổi. Cập nhật Devdy trên {name} để đồng bộ được."
   },
   "conflicts": {
-    "title": "{n} mục bị sửa ở cả hai máy",
+    "title": "{n} mục cần bạn chọn",
     "help": "Chọn giữ bản nào cho từng mục. Chưa ghi gì cho tới khi bạn bấm áp dụng; huỷ thì không ghi gì.",
     "there": "Trên {name}",
     "here": "Máy này",
@@ -273,7 +287,9 @@
       "both_changed": "Đã sửa ở cả hai máy",
       "deleted_there": "Đã xoá trên {name}, ở đây có sửa",
       "deleted_here": "Đã xoá ở đây, trên {name} có sửa",
-      "first_sync": "Hai máy đang khác nhau"
+      "first_sync": "Hai máy đang khác nhau",
+      "breaks_local": "Lấy bản kia sẽ đăng xuất các account chỉ có trên máy này",
+      "missing_here": "Đã xoá ở đây, trên {name} không đổi: sẽ khôi phục trừ khi bạn giữ nó đã xoá"
     },
     "deleted": "Đã xoá",
     "notHere": "Không có trên máy này",
@@ -288,12 +304,25 @@
     "secretNote": "Secret note {id}",
     "suggested": "Gợi ý",
     "impact": "Xoá ở đây cũng sẽ thay đổi:",
+    "impactReplace": "Dùng bản của {name} cũng sẽ đăng xuất (cần đăng nhập lại):",
     "impactKinds": {
       "project": "project",
       "skillGroup": "nhóm skill",
       "ruleGroup": "nhóm rule",
-      "sessions": "session liên kết"
-    }
+      "sessions": "session liên kết",
+      "googleAccount": "Google account chỉ có trên máy này",
+      "worktrees": "worktree",
+      "conductorSessions": "session conductor",
+      "radarSnapshots": "snapshot radar",
+      "syncConflicts": "xung đột sync",
+      "ruleSyncConflicts": "xung đột sync rule",
+      "slackCustomers": "khách hàng Slack",
+      "notes": "ghi chú",
+      "todos": "todo",
+      "slackThreads": "Slack thread",
+      "repos": "repository"
+    },
+    "impactOther": "{name} (dữ liệu khác trên máy này)"
   },
   "history": {
     "title": "Các lần đồng bộ gần đây",
@@ -332,11 +361,13 @@
       "ambiguous": "Nhiều project trên máy này dùng chung repo của nó",
       "nameConflict": "“{project}” trên máy này cùng tên nhưng khác repo",
       "duplicate": "Một project khác từ {name} cũng khớp với “{project}”",
-      "unmatched": "Không có project tương ứng trên máy này"
+      "unmatched": "Không có project tương ứng trên máy này",
+      "create": "Chưa có trên máy này — sẽ được tạo"
     },
     "unresolvedTitle": "{n} project chưa được ghép",
     "unresolvedMessage": "Chưa chọn project trên máy này cho: {list}.\nGhi chú, todo và thread Slack của chúng từ {name} giữ nguyên project hiện tại ở đây, và thiết lập project sẽ không được áp dụng. Bạn có thể chọn ở lần đồng bộ sau.",
     "applyAnyway": "Vẫn áp dụng",
-    "goBack": "Chọn project"
+    "goBack": "Chọn project",
+    "create": "Tạo trên máy này"
   }
 }

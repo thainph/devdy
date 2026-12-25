@@ -6,7 +6,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { KeyRound } from 'lucide-vue-next'
 import { Badge, SegmentedControl } from '@/components/ui'
-import { conflictFields, impactGroups, isTextField, lineDiff, type SyncConflict, type SyncSide } from '@/lib/deviceSync'
+import { conflictFields, impactGroups, impactKindWords, isTextField, lineDiff, type SyncConflict, type SyncSide } from '@/lib/deviceSync'
 
 const props = defineProps<{
   conflict: SyncConflict
@@ -23,7 +23,7 @@ const impact = computed(() => impactGroups(c.value.impact))
 
 function impactKind(kind: string) {
   const path = `deviceSync.conflicts.impactKinds.${kind}`
-  return te(path) ? t(path) : kind
+  return te(path) ? t(path) : t('deviceSync.conflicts.impactOther', { name: impactKindWords(kind) })
 }
 const showSame = ref(false)
 
@@ -93,14 +93,14 @@ function sideClass(side: SyncSide) {
       <div class="rounded-md border px-2 py-1" :class="sideClass('b')">
         <span class="font-medium">{{ t('deviceSync.conflicts.here') }}</span>
         <Badge v-if="c.suggested === 'b'" size="xs" tone="info" class="ml-1">{{ t('deviceSync.conflicts.suggested') }}</Badge>
-        <span v-if="!c.b" class="block text-destructive">{{ c.reason === 'deleted_here' ? t('deviceSync.conflicts.deleted') : t('deviceSync.conflicts.notHere') }}</span>
+        <span v-if="!c.b" class="block text-destructive">{{ c.reason === 'deleted_here' || c.reason === 'missing_here' ? t('deviceSync.conflicts.deleted') : t('deviceSync.conflicts.notHere') }}</span>
         <span v-else-if="c.b.updatedAt" class="block text-subtle-foreground">{{ t('deviceSync.conflicts.edited', { time: fmtTime(c.b.updatedAt) }) }}</span>
       </div>
     </div>
 
     <!-- What else a deletion would change -->
     <div v-if="impact.length" class="rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-meta">
-      <p class="font-medium">{{ t('deviceSync.conflicts.impact') }}</p>
+      <p class="font-medium">{{ c.kind === 'googleClient' ? t('deviceSync.conflicts.impactReplace', { name }) : t('deviceSync.conflicts.impact') }}</p>
       <p v-for="g in impact" :key="g.kind">{{ impactKind(g.kind) }}: {{ g.names.join(', ') }}</p>
     </div>
 

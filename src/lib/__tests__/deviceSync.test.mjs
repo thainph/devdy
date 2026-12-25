@@ -5,15 +5,19 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
   SYNC_CATEGORY_KEYS,
+  carrySshKeysFrom,
+  impactKindWords,
   impactGroups,
   canUndo,
   chooseCategory,
   choiceCounts,
+  defaultSide,
   conflictFields,
   conflictsByCategory,
   initialChoices,
   carryChoices,
   needsReview,
+  PROJECT_CREATE,
   projectChoiceOptions,
   projectChoiceValue,
   projectGroups,
@@ -280,8 +284,20 @@ test('choices start on the suggested side and switch per category', () => {
   assert.deepEqual(allA, { 'notes/n1': 'a', 'notes/n2': 'a', 'todos/t1': 'b' })
   // The input is not mutated.
   assert.equal(start['notes/n2'], 'b')
-  // No choice = keep this machine's.
-  assert.deepEqual(choiceCounts({}, list), { a: 0, b: 3 })
+  // No choice = the suggested side.
+  assert.deepEqual(choiceCounts({}, list), { a: 1, b: 2 })
+})
+
+test('a conflict without a suggestion defaults to the other machine, an explicit choice is kept', () => {
+  // An older Host may send no suggestion: the source's copy (a pull makes this machine like it).
+  const bare = { ...conflict('settings/theme', 'settings', 'a'), suggested: undefined }
+  assert.equal(defaultSide(bare), 'a')
+  assert.equal(defaultSide(conflict('notes/n', 'notes', 'b')), 'b')
+  assert.deepEqual(initialChoices([bare]), { 'settings/theme': 'a' })
+  assert.deepEqual(choiceCounts({}, [bare]), { a: 1, b: 0 })
+  // The user's pick survives a re-analysis; a new conflict starts on its default.
+  assert.deepEqual(carryChoices({ 'settings/theme': 'b' }, [bare, conflict('notes/n', 'notes', 'a')]), { 'settings/theme': 'b', 'notes/n': 'a' })
+  assert.deepEqual(choiceCounts({ 'settings/theme': 'b' }, [bare]), { a: 0, b: 1 })
 })
 
 test('conflictsByCategory follows the dialog order', () => {
@@ -392,6 +408,19 @@ test('project selects put candidates first and default to the matched project or
   assert.equal(projectChoiceValue(pm('a', 'skipped')), PROJECT_SKIP)
 })
 
+test('a project the sync creates is listed without forcing the review, and can be chosen', () => {
+  const base = { conflicts: [], categories: [{ category: 'projects' }] }
+  const plan = { ...base, projects: [pm('a', 'create', { canCreate: true }), pm('b', 'repo', { id: 'l1' })] }
+  assert.equal(needsReview(plan), false)
+  assert.deepEqual(projectGroups(plan).ask.map(m => m.sourceKey), ['a'])
+  assert.equal(projectChoiceValue(pm('a', 'create')), PROJECT_CREATE)
+  const locals = [{ id: 'l1', name: 'alpha' }]
+  const opts = projectChoiceOptions(pm('a', 'nameConflict', { canCreate: true, candidates: [{ id: 'l1', name: 'alpha' }] }), locals, 'Skip', 'Create')
+  assert.deepEqual(opts.map(o => o.value), [PROJECT_SKIP, PROJECT_CREATE, 'l1'])
+  // Nothing to create from a bare reference (Projects not sent).
+  assert.deepEqual(projectChoiceOptions(pm('a', 'unmatched'), locals, 'Skip', 'Create').map(o => o.value), [PROJECT_SKIP, 'l1'])
+})
+
 test('conflict choices survive a re-analysis for ids still in conflict', () => {
   const conflicts = [{ id: 'notes/n1', suggested: 'b' }, { id: 'notes/n2', suggested: 'a' }]
   assert.deepEqual(carryChoices({ 'notes/n1': 'a', 'notes/gone': 'a' }, conflicts), { 'notes/n1': 'a', 'notes/n2': 'a' })
@@ -401,4 +430,16 @@ test('apply asks before leaving ambiguous projects unresolved, not for plain unm
   const projects = [pm('a', 'ambiguous'), pm('b', 'unmatched', { items: 2 }), pm('c', 'nameConflict'), pm('d', 'repo', { id: 'l1' }), pm('e', 'duplicate')]
   assert.deepEqual(unresolvedProjects({ projects }).map(m => m.sourceKey), ['a', 'c', 'e'])
   assert.deepEqual(unresolvedProjects({ projects: undefined }), [])
+})
+
+test('carrying personal SSH keys is on unless the machine turned it off', () => {
+  assert.equal(carrySshKeysFrom(undefined), true)
+  assert.equal(carrySshKeysFrom({}), true)
+  assert.equal(carrySshKeysFrom({ device_sync_carry_ssh_keys: 'true' }), true)
+  assert.equal(carrySshKeysFrom({ device_sync_carry_ssh_keys: 'false' }), false)
+})
+
+test('an impact kind without a label reads as words', () => {
+  assert.equal(impactKindWords('deployPlaybooks'), 'deploy playbooks')
+  assert.equal(impactKindWords('radar_snapshots'), 'radar snapshots')
 })

@@ -101,7 +101,15 @@ pub struct VaultHeader {
     #[serde(default)]
     pub recovery_wrapped: Option<String>,
     pub created_at: String,
+    /// Ids of the vaults this one replaced by a new password (newest first, bounded): a device
+    /// still on one of them takes this header on import (see [`import`]). Ids only, no key
+    /// material.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supersedes: Vec<String>,
 }
+
+/// How many replaced vault ids a header remembers.
+const SUPERSEDES_MAX: usize = 16;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct SealedNote {
@@ -141,7 +149,7 @@ impl VaultData {
         }
     }
 
-    fn current_id(&self) -> Option<&str> {
+    pub(crate) fn current_id(&self) -> Option<&str> {
         self.header.as_ref().map(|h| h.vault_id.as_str())
     }
 
@@ -290,6 +298,7 @@ pub fn new_header(password: &str, params: KdfParams) -> Result<(VaultHeader, Zer
         recovery_nonce: Some(recovery_nonce),
         recovery_wrapped: Some(recovery_wrapped),
         created_at: now(),
+        supersedes: Vec::new(),
     };
     wrap_password(&mut h, &dek, password, params)?;
     Ok((h, dek, format_recovery(&recovery)))
@@ -462,7 +471,8 @@ pub fn merge_old(data: &mut VaultData, dek: &Key, secret: &str) -> Result<usize,
 /// Returns the new DEK and recovery key. Slow (Argon2id).
 pub fn rotate(data: &mut VaultData, dek: &Key, password: &str, params: KdfParams) -> Result<(Zeroizing<Key>, String), String> {
     let old = data.header.clone().ok_or_else(|| E_MISSING.to_string())?;
-    let (header, new_dek, recovery) = new_header(password, params)?;
+    let (mut header, new_dek, recovery) = new_header(password, params)?;
+    header.supersedes = std::iter::once(old.vault_id.clone()).chain(old.supersedes.iter().cloned()).take(SUPERSEDES_MAX).collect();
     let ids: Vec<String> =
         data.notes.iter().filter(|(_, n)| n.vault_id == old.vault_id).map(|(id, _)| id.clone()).collect();
     for id in ids {
@@ -480,14 +490,22 @@ pub fn rotate(data: &mut VaultData, dek: &Key, password: &str, params: KdfParams
     Ok((new_dek, recovery))
 }
 
-/// A vault from a backup file: kept as-is when this device has none, merged
-/// note by note (newer wins) when it is the same vault, else parked as an old
-/// header (merge later with that vault's password). Returns the notes taken.
+/// A vault from a backup file / another device: kept as-is when this device has none, merged
+/// note by note (newer wins) when it is the same vault, taken as the current one when it replaced
+/// this device's vault with a new password (`supersedes`: the local header is kept as an old one,
+/// so notes still sealed under it merge with the old password), else parked as an old header
+/// (merge later with that vault's password). Returns the notes taken.
 pub fn import(data: &mut VaultData, incoming: VaultData) -> usize {
     let Some(header) = incoming.header else { return 0 };
-    match data.current_id() {
+    let current = data.current_id().map(str::to_string);
+    match current.as_deref() {
         None => data.header = Some(header),
         Some(id) if id == header.vault_id => {}
+        Some(id) if header.supersedes.iter().any(|s| s == id) => {
+            if let Some(local) = data.header.replace(header) {
+                data.keep_old(local);
+            }
+        }
         Some(_) => data.keep_old(header),
     }
     for h in incoming.old_headers {
@@ -798,6 +816,44 @@ mod tests {
         let mut empty = VaultData::default();
         assert_eq!(import(&mut empty, other.clone()), 1);
         assert_eq!(import(&mut empty, other), 0);
+    }
+
+    #[test]
+    fn import_takes_a_newer_password_of_the_same_vault_lineage() {
+        // Both devices on vault V1; the source rotates to a new password (V2) and re-seals.
+        let (mut mine, dek1, _) = vault("first password");
+        let kept = create(&mut mine, &dek1, "kept", "k", None).unwrap();
+        let mut theirs = mine.clone();
+        let (dek2, _) = rotate(&mut theirs, &dek1, "second password", CHEAP).unwrap();
+        let v1 = mine.header.as_ref().unwrap().vault_id.clone();
+        let v2 = theirs.header.as_ref().unwrap().vault_id.clone();
+        assert_eq!(theirs.header.as_ref().unwrap().supersedes, vec![v1.clone()]);
+        // What a device sync sends first: the headers only.
+        let headers = VaultData { header: theirs.header.clone(), old_headers: theirs.old_headers.clone(), notes: Default::default() };
+        import(&mut mine, headers);
+        // The newer header is current here: the source's new password opens it, and the notes
+        // re-sealed there (written by the sync) open with it.
+        assert_eq!(mine.current_id(), Some(v2.as_str()));
+        assert_eq!(unwrap_password(mine.header.as_ref().unwrap(), "second password").unwrap().as_ref(), dek2.as_ref());
+        mine.notes.insert(kept.id.clone(), theirs.notes[&kept.id].clone());
+        assert_eq!(list(&mine, &dek2).unwrap().len(), 1);
+        // The old header goes once no note uses it any more.
+        mine.drop_unused_old_headers();
+        assert!(mine.old_headers.is_empty());
+        // A note still sealed under V1 here keeps V1 as an old header (mergeable).
+        let mut stale = VaultData::default();
+        let (h1, d1, _) = new_header("first password", CHEAP).unwrap();
+        stale.header = Some(h1);
+        create(&mut stale, &d1, "stale", "s", None).unwrap();
+        let mut h2 = new_header("second password", CHEAP).unwrap().0;
+        h2.supersedes = vec![stale.current_id().unwrap().to_string()];
+        import(&mut stale, VaultData { header: Some(h2), ..Default::default() });
+        assert_eq!(stale.legacy_count(), 1);
+        // An unrelated vault is still only parked.
+        let (other, _, _) = vault("other password");
+        let before = mine.current_id().map(str::to_string);
+        import(&mut mine, other);
+        assert_eq!(mine.current_id().map(str::to_string), before);
     }
 
     #[test]

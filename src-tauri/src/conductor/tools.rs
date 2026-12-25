@@ -440,6 +440,11 @@ async fn session_spawn(
     // like a normal session; its prompts surface in the standard drawer.
     let permission_mode = arg_str(&args, "permission_mode");
 
+    // Checked before anything costly (worktree, fetch): a worker is a whole
+    // process tree (~200+ MB).
+    let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+    let memory_warning = memory_gate(state, conductor_run_id, force).await?;
+
     let db = db(state);
     // The worker's engine: an explicit `engine`, else the engine of the pinned
     // model, else the Settings' default engine like every new session.
@@ -747,8 +752,48 @@ async fn session_spawn(
         "mention": mention_key(&item),
         "worktree": worktree.as_ref().map(|w| json!({ "path": w.path, "branch": w.branch, "base": w.base_ref })),
         "worktree_skipped": worktree_skipped,
+        "memory_warning": memory_warning,
     }))
 }
+
+/// Memory check before a spawn (see `runs::mem_pressure::spawn_gate`): under
+/// pressure, idle warm processes go first (warn keeps the newest, critical
+/// none); then normal → `Ok(None)`, warn (or critical with `force`) →
+/// `Ok(Some(warning))` for the result's `memory_warning`, critical →
+/// `Err` with code `memory_pressure`. Warned and blocked spawns are shown to
+/// the human too (`conductor:memory` toast, conductor timeline).
+async fn memory_gate(state: &HttpState, conductor_run_id: &str, force: bool) -> Result<Option<String>, String> {
+    use crate::runs::mem_pressure::{self, Pressure, SpawnContext, SpawnGate};
+    let level = mem_pressure::current();
+    if level == Pressure::Normal {
+        return Ok(None);
+    }
+    let released = crate::runs::warm::release_for_pressure(level);
+    let ctx = SpawnContext {
+        level,
+        memory: mem_pressure::memory(),
+        live_runs: registry(state).lock().await.len(),
+        warm_runs: crate::runs::warm::count(),
+        released,
+    };
+    let (outcome, message) = match mem_pressure::spawn_gate(&ctx, force) {
+        SpawnGate::Allow => return Ok(None),
+        SpawnGate::Warn(m) => ("warned", m),
+        SpawnGate::Block(m) => ("blocked", m),
+    };
+    tracing::warn!(event = "conductor_spawn_memory", conductor_run_id, outcome, level = level.as_str(), force);
+    let payload = json!({ "conductor_run_id": conductor_run_id, "outcome": outcome, "level": level.as_str(), "message": message });
+    let kind = if outcome == "blocked" { "memory_blocked" } else { "memory_warning" };
+    log_event(state, conductor_run_id, kind, payload.clone()).await;
+    let _ = state.app.emit("conductor:memory", payload);
+    if outcome == "blocked" {
+        return Err(json!({ "code": MEMORY_PRESSURE, "level": level.as_str(), "message": message }).to_string());
+    }
+    Ok(Some(message))
+}
+
+/// Error code of a spawn refused for memory pressure.
+pub(crate) const MEMORY_PRESSURE: &str = "memory_pressure";
 
 fn pr_key(item: &Option<ItemTarget>) -> Option<String> {
     item.as_ref().filter(|i| i.source == ItemSource::PrInbox).map(|i| i.key.clone())

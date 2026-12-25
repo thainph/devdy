@@ -18,6 +18,7 @@ mod gitlab;
 mod http;
 mod inbox_api;
 mod item_links;
+mod local_auth;
 mod plan_probe;
 mod my_prs;
 mod pr_inbox;
@@ -28,6 +29,7 @@ mod runs;
 mod secret_vault;
 mod secrets;
 mod slack_threads;
+mod ssh_keys;
 mod worktrees;
 
 use commands::app_menu::{set_app_menu, update_app_menu_items};
@@ -90,7 +92,8 @@ use commands::claude_connectors::{
 use commands::mcp::{
     create_mcp_server, delete_mcp_server, export_mcp_server, get_mcp_server, import_mcp_server,
     list_mcp_servers, list_project_builtin_mcp, list_project_mcp_servers, set_builtin_mcp_enabled,
-    set_project_builtin_mcp_enabled, set_project_mcp_servers, test_mcp_connection, update_mcp_server,
+    set_mcp_server_lazy, set_project_builtin_mcp_enabled, set_project_mcp_servers, test_mcp_connection,
+    update_mcp_server,
 };
 use commands::gcalendar::{
     create_google_calendar_event, delete_google_calendar_event, list_google_calendar_events,
@@ -174,8 +177,9 @@ use commands::todos::{
     set_todo_due_date, set_todo_project, toggle_todo, update_todo, update_todo_fields,
 };
 use commands::vps_servers::{
-    create_vps_server, delete_vps_server, list_project_servers, list_vps_servers,
-    map_server_to_project, test_vps_connection, unmap_server, update_vps_server,
+    create_vps_server, delete_vps_server, export_vps_server_key, import_vps_server_key,
+    list_project_servers, list_vps_servers, map_server_to_project, test_vps_connection,
+    unmap_server, update_vps_server,
 };
 use commands::engines::{
     engines_cancel_install, engines_disk_usage, engines_gc, engines_install,
@@ -252,6 +256,7 @@ pub fn run() {
                 .unwrap_or_else(|e| fatal_startup_error(&handle, &format!("Failed to create rules dir: {e}")));
             commands::project_links::set_backup_root(app_data_dir.join("legacy-backups"));
             commands::mcp_packages::set_root(app_data_dir.join("mcp-packages"));
+            commands::mcp_lazy::set_cache_root(app_data_dir.join("mcp-lazy-cache"));
             runs::sidecar::prewarm_shell_env();
 
             // Persist logs so the credential broker's audit trail and its
@@ -314,6 +319,15 @@ pub fn run() {
                 let db = db.clone();
                 tauri::async_runtime::spawn(async move {
                     remote::uploads::sweep_all(&db).await;
+                });
+            }
+            // Devdy-managed SSH key files from older versions → the Keychain
+            // (release builds only; retried at the next start until it works).
+            {
+                let db = db.clone();
+                let app_data_dir = app_data_dir.clone();
+                tauri::async_runtime::spawn(async move {
+                    commands::vps_servers::migrate_managed_keys(app_data_dir, db).await;
                 });
             }
             // Skills / rules linked while a project folder was missing (device
@@ -633,6 +647,7 @@ pub fn run() {
             create_mcp_server,
             update_mcp_server,
             delete_mcp_server,
+            set_mcp_server_lazy,
             list_project_mcp_servers,
             set_project_mcp_servers,
             list_project_builtin_mcp,
@@ -686,6 +701,8 @@ pub fn run() {
             update_vps_server,
             delete_vps_server,
             test_vps_connection,
+            import_vps_server_key,
+            export_vps_server_key,
             list_project_servers,
             map_server_to_project,
             unmap_server,
