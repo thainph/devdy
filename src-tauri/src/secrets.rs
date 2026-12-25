@@ -1210,6 +1210,8 @@ pub enum SecretSlot {
     ServerPassphrase,
     /// The Google OAuth client (`{"client_id", "client_secret"}`; `id` unused).
     GoogleClient,
+    /// A Slack workspace token (`xoxp-` / `xoxb-`), keyed by `slack_accounts.id`.
+    SlackToken,
 }
 
 /// The slot's current value as JSON (`None`: no secret).
@@ -1226,6 +1228,7 @@ fn slot_value(store: &SecretStore, slot: SecretSlot, id: &str) -> Option<serde_j
             .and_then(|m| serde_json::to_value(m).ok()),
         SecretSlot::ServerPassphrase => store.servers.get(id).and_then(|s| s.passphrase.clone()).map(|p| json!(p)),
         SecretSlot::GoogleClient => store.google_client.as_ref().and_then(|c| serde_json::to_value(c).ok()),
+        SecretSlot::SlackToken => store.slack.get(id).map(|v| json!(v)),
     }
 }
 
@@ -1279,6 +1282,12 @@ fn cas_in(
             store.google_client = Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?);
         }
         (SecretSlot::GoogleClient, None) => store.google_client = None,
+        (SecretSlot::SlackToken, Some(v)) => {
+            store.slack.insert(id, text(v)?);
+        }
+        (SecretSlot::SlackToken, None) => {
+            store.slack.remove(&id);
+        }
     }
     Ok(true)
 }

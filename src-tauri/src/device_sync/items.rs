@@ -106,7 +106,9 @@ pub(crate) const KINDS: &[KindInfo] = &[
     KindInfo { kind: "projects", category: Category::Projects, deletes: false },
     KindInfo { kind: "notes", category: Category::Notes, deletes: true },
     KindInfo { kind: "todos", category: Category::Todos, deletes: true },
+    KindInfo { kind: "slackAccounts", category: Category::SlackThreads, deletes: true },
     KindInfo { kind: "slackThreads", category: Category::SlackThreads, deletes: false },
+    KindInfo { kind: "slackCustomers", category: Category::SlackThreads, deletes: true },
 ];
 
 pub(crate) fn kind_info(kind: &str) -> Option<&'static KindInfo> {
@@ -120,10 +122,11 @@ pub(crate) fn kind_order(kind: &str) -> usize {
 
 /// Deletion order: dependents (todos, notes, groups) before what they point at.
 pub(crate) fn delete_order(kind: &str) -> usize {
-    const ORDER: [&str; 15] = [
+    const ORDER: [&str; 17] = [
         "todos",
         "notes",
         "secretNotes",
+        "slackCustomers",
         "skillGroups",
         "ruleGroups",
         "skills",
@@ -136,6 +139,7 @@ pub(crate) fn delete_order(kind: &str) -> usize {
         "azureAccounts",
         "cloudflareAccounts",
         "googleAccounts",
+        "slackAccounts",
     ];
     ORDER.iter().position(|k| *k == kind).unwrap_or(ORDER.len())
 }
@@ -456,6 +460,14 @@ pub(crate) fn extract_items(
     }
 
     if cats.slack_threads {
+        for e in &bundle.slack_accounts {
+            let entry = to_value(e);
+            let key = e.team_id.as_deref().map(str::to_string)
+                .unwrap_or_else(|| format!("id:{}", e.id));
+            let proj = pick(&entry, &["team_name", "host", "user_name", "is_bot"]);
+            let secret = secrets.slack.get(&e.id).map(|t| json!(t));
+            out.push(Item::new("slackAccounts", key, e.team_name.clone(), None, entry, proj, secret, hmac));
+        }
         for e in &bundle.slack_threads {
             let entry = to_value(e);
             // What a sync changes on an existing thread: project, custom title. Messages stay the
@@ -468,6 +480,12 @@ pub(crate) fn extract_items(
             project_by_name(&mut proj);
             let updated = Some(e.updated_at.clone()).filter(|u| !u.is_empty());
             out.push(Item::new("slackThreads", slack_key(&entry), e.title.clone(), updated, entry, proj, None, hmac));
+        }
+        for e in &bundle.slack_customers {
+            let entry = to_value(e);
+            let key = format!("{}/{}", e.team_id, e.user_id);
+            let proj = pick(&entry, &["note", "project_name"]);
+            out.push(Item::new("slackCustomers", key.clone(), key, None, entry, proj, None, hmac));
         }
     }
     out

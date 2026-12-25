@@ -18,7 +18,8 @@ use crate::commands::groups::{self, GroupKind};
 use crate::commands::settings_backup::{
     self as backup, AwsEntry, Bundle, ClaudeEntry, CodexEntry, GithubEntry, GitlabEntry,
     GoogleEntry, GroupEntry, NoteEntry, ProjectEntry, ProjectMatch, RuleEntry, SecretPayload,
-    ServerSecretEntry, SkillEntry, SlackThreadEntry, TodoEntry, Upsert, VpsEntry,
+    ServerSecretEntry, SkillEntry, SlackAccountEntry, SlackCustomerEntry, SlackThreadEntry,
+    TodoEntry, Upsert, VpsEntry,
 };
 use crate::commands::{
     aws_accounts, azure_accounts, claude_accounts, cloudflare_accounts, codex_accounts, github_accounts,
@@ -191,6 +192,30 @@ pub(crate) async fn local_id(db: &Db, kind: &str, key: &str) -> Result<Option<St
         "azureAccounts" => ("azure_accounts", "label"),
         "cloudflareAccounts" => ("cloudflare_accounts", "label"),
         "projects" => ("projects", "name"),
+        "slackAccounts" => {
+            return Ok(match key.strip_prefix("id:") {
+                Some(id) => backup::id_by(db, "slack_accounts", "id", id).await?,
+                None => sqlx::query_scalar(
+                    "SELECT id FROM slack_accounts WHERE team_id = ? LIMIT 1",
+                )
+                .bind(key)
+                .fetch_optional(db)
+                .await
+                .map_err(|e| e.to_string())?,
+            });
+        }
+        "slackCustomers" => {
+            let (team_id, user_id) = key.split_once('/').ok_or("bad customer key")?;
+            let exists: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM slack_customers WHERE team_id = ? AND user_id = ?",
+            )
+            .bind(team_id)
+            .bind(user_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+            return Ok(exists.map(|_| key.to_string()));
+        }
         "slackThreads" => {
             return Ok(match key.strip_prefix("id:") {
                 Some(id) => backup::id_by(db, "slack_threads", "id", id).await?,
@@ -336,6 +361,8 @@ fn deps_of(kind: &str) -> &'static [Dep] {
         "todos" => TODOS,
         "notes" => NOTES,
         "slackThreads" => THREADS,
+        "slackAccounts" => &[],
+        "slackCustomers" => &[],
         _ => &[],
     }
 }
@@ -978,6 +1005,17 @@ async fn write_item(
             let exact = write_slack_exact(db, &id, &e, restore).await?;
             Ok(Written::Done(if exact { Upsert::Updated } else { outcome }))
         }
+        "slackAccounts" => {
+            let e: SlackAccountEntry = de(entry)?;
+            let r = backup::import_slack_account(db, &e, None).await?;
+            swap_secret(env, db, kind, key, expected, secret, restore, ctx).await?;
+            Ok(Written::Done(r))
+        }
+        "slackCustomers" => {
+            let e: SlackCustomerEntry = de(entry)?;
+            let r = backup::import_slack_customer(db, &e).await?;
+            Ok(Written::Done(r))
+        }
         other => Err(format!("unknown kind {other}")),
     }
 }
@@ -1281,6 +1319,22 @@ async fn delete_item(
         }
         // Removed by the compare-and-swap above.
         "googleClient" if env.secrets => Ok(()),
+        "slackAccounts" => sqlx::query("DELETE FROM slack_accounts WHERE id = ?")
+            .bind(id)
+            .execute(db)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        "slackCustomers" => {
+            let (team_id, user_id) = id.split_once('/').ok_or("bad customer key")?;
+            sqlx::query("DELETE FROM slack_customers WHERE team_id = ? AND user_id = ?")
+                .bind(team_id)
+                .bind(user_id)
+                .execute(db)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
         other => Err(format!("{other} cannot be deleted by a sync")),
     }
 }
@@ -1312,6 +1366,7 @@ fn slot_of(kind: &str) -> Option<secrets::SecretSlot> {
         "mcpServers" => Mcp,
         "vpsServers" => ServerPassphrase,
         "googleClient" => GoogleClient,
+        "slackAccounts" => SlackToken,
         _ => return None,
     })
 }

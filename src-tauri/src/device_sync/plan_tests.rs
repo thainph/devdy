@@ -2278,3 +2278,122 @@ async fn deleting_a_linked_cloudflare_account_names_its_project() {
     assert!(!impact.is_empty(), "{impact:?}");
     assert!(format!("{impact:?}").contains("shop"), "{impact:?}");
 }
+
+#[tokio::test]
+async fn slack_accounts_sync_creates_and_deletes() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["slackThreads"]);
+
+    // Source has one verified account.
+    let account = json!({
+        "id": "src-acct-1",
+        "team_id": "T123",
+        "team_name": "Acme",
+        "host": "acme.slack.com",
+        "user_name": "alice",
+        "is_bot": false,
+    });
+    let p = payload(cats.clone(), json!({ "slack_accounts": [account] }));
+    let report = sync(&db, &dir, p, &cats, Side::A).await;
+    assert_eq!(counts(&report, "slackAccounts").created, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_accounts").await, 1);
+    assert_eq!(
+        text(&db, "SELECT team_name FROM slack_accounts WHERE team_id = 'T123'").await.as_deref(),
+        Some("Acme"),
+    );
+
+    // Second sync with same data: unchanged.
+    let account2 = account.clone();
+    let p2 = payload(cats.clone(), json!({ "slack_accounts": [account2] }));
+    let report2 = sync(&db, &dir, p2, &cats, Side::A).await;
+    assert_eq!(counts(&report2, "slackAccounts").unchanged, 1);
+
+    // Source removes the account: deleted here.
+    let p3 = payload(cats.clone(), json!({ "slack_accounts": [] }));
+    let report3 = sync(&db, &dir, p3, &cats, Side::A).await;
+    assert_eq!(counts(&report3, "slackAccounts").deleted, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_accounts").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn slack_accounts_unverified_matched_by_id() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["slackThreads"]);
+
+    // Unverified account (no team_id).
+    let account = json!({
+        "id": "unv-1",
+        "team_name": "Pending",
+        "host": "",
+        "is_bot": false,
+    });
+    let p = payload(cats.clone(), json!({ "slack_accounts": [account] }));
+    let report = sync(&db, &dir, p, &cats, Side::A).await;
+    assert_eq!(counts(&report, "slackAccounts").created, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_accounts WHERE team_id IS NULL").await, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn slack_customers_sync_creates_and_deletes() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'acme', '/tmp/acme', 'c')",
+    ]).await;
+    let cats = cats_of(&["slackThreads"]);
+
+    let customer = json!({
+        "team_id": "T123",
+        "user_id": "U456",
+        "project_name": "acme",
+        "note": "VIP customer",
+        "created_at": "2026-01-01T00:00:00Z",
+    });
+    let p = payload(cats.clone(), json!({ "slack_customers": [customer] }));
+    let report = sync(&db, &dir, p, &cats, Side::A).await;
+    assert_eq!(counts(&report, "slackCustomers").created, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_customers").await, 1);
+    assert_eq!(
+        text(&db, "SELECT project_id FROM slack_customers WHERE team_id = 'T123' AND user_id = 'U456'").await.as_deref(),
+        Some("p1"),
+    );
+
+    // Second sync unchanged.
+    let customer2 = json!({
+        "team_id": "T123",
+        "user_id": "U456",
+        "project_name": "acme",
+        "note": "VIP customer",
+        "created_at": "2026-01-01T00:00:00Z",
+    });
+    let p2 = payload(cats.clone(), json!({ "slack_customers": [customer2] }));
+    let report2 = sync(&db, &dir, p2, &cats, Side::A).await;
+    assert_eq!(counts(&report2, "slackCustomers").unchanged, 1);
+
+    // Note changed on source: updated here.
+    let updated = json!({
+        "team_id": "T123",
+        "user_id": "U456",
+        "project_name": "acme",
+        "note": "Super VIP",
+        "created_at": "2026-01-01T00:00:00Z",
+    });
+    let p3 = payload(cats.clone(), json!({ "slack_customers": [updated] }));
+    let report3 = sync(&db, &dir, p3, &cats, Side::A).await;
+    assert_eq!(counts(&report3, "slackCustomers").updated, 1);
+    assert_eq!(
+        text(&db, "SELECT note FROM slack_customers WHERE team_id = 'T123' AND user_id = 'U456'").await.as_deref(),
+        Some("Super VIP"),
+    );
+
+    // Source removes customer: deleted here.
+    let p4 = payload(cats.clone(), json!({ "slack_customers": [] }));
+    let report4 = sync(&db, &dir, p4, &cats, Side::A).await;
+    assert_eq!(counts(&report4, "slackCustomers").deleted, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_customers").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
