@@ -5,42 +5,50 @@
 //! zero interaction — the same "credential mediated per project" model as the
 //! gh/glab broker. Only servers mapped to THIS project appear (BR-301 isolation).
 //!
+//! Private keys never touch the disk here: every key-auth server's key (from the
+//! Keychain, or read from the user's own key file) is fed to the per-run agent
+//! over `ssh-add -`'s stdin, and the config points ssh at a `.pub` file
+//! (`IdentityFile` + `IdentitiesOnly yes`) so the agent offers exactly that key.
+//! The agent can use the key for the run but never hands it back.
+//!
 //! This module is split into two layers:
 //!   - PURE builders (`slugify_alias`, `build_ssh_config`, `build_ssh_context`)
 //!     that take an already-resolved `&[MappedServer]` → `String`. They touch no
 //!     DB / Keychain / filesystem and are exhaustively unit-tested. By
-//!     construction they can NEVER see a passphrase: `MappedServer` carries only
-//!     `has_passphrase` (a bool), never the secret value (SEC-301 / AC-306).
-//!   - The async orchestration (`prepare_ssh_access` + `SshAccessGuard`, in T4)
-//!     that queries the mapping, writes the config, spawns the agent and loads
-//!     keys via askpass — verified at runtime (NFR-304), not in these unit tests.
+//!     construction they can NEVER see a secret: `MappedServer` carries no
+//!     passphrase and no key (SEC-301 / AC-306).
+//!   - The async orchestration (`prepare_ssh_access` + `SshAccessGuard`) that
+//!     queries the mapping, spawns the agent, loads keys (askpass supplies a
+//!     passphrase) and writes the config — verified at runtime (NFR-304).
 
 use crate::db::Db;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use zeroize::Zeroizing;
 
 /// One project-mapped server, ready to render into an ssh config `Host` block.
 ///
-/// NO passphrase field by construction (SEC-301): the passphrase never reaches
-/// the pure config/context builders — it only lives inside `prepare_ssh_access`
-/// at ssh-add time. `has_passphrase` merely drives whether an ssh-add-via-askpass
-/// step runs; it is not a secret.
+/// NO secret field by construction (SEC-301): neither the passphrase nor the key
+/// ever reach the pure config/context builders.
 #[derive(Debug, Clone)]
 pub struct MappedServer {
     /// Slug derived from the server label, unique within one run.
     pub alias: String,
+    /// A second, stable `Host` pattern (`devdy-<server id>`) the devdy MCP server's
+    /// `vps_run` targets; `None` when the id is not a safe ssh pattern.
+    pub id_alias: Option<String>,
     pub host: String,
     pub port: i64,
     pub username: String,
     /// `"agent"` | `"key"`.
     pub auth_method: String,
-    /// Absolute path to the private key. Only meaningful for `auth_method="key"`.
-    pub private_key_path: Option<String>,
-    /// Whether a passphrase is stored for this server (drives ssh-add). NOT the
-    /// passphrase value.
-    pub has_passphrase: bool,
+    /// `IdentityFile` for `auth_method="key"`: the run's `.pub` copy of the key's
+    /// public half (the private key sits in the per-run agent), or — when the
+    /// agent could not take it — the user's own private key file.
+    pub identity_file: Option<String>,
 }
 
 /// Slug-ify `label` into an ssh alias (`a-z0-9-`, collapsing runs of separators,
@@ -82,19 +90,28 @@ pub fn slugify_alias(label: &str, existing: &mut HashSet<String>) -> String {
     candidate
 }
 
+/// The `devdy-<id>` Host pattern for a server id, when the id is safe in ssh_config
+/// (ids normally are UUIDs; a restored backup may carry anything).
+pub fn id_alias(server_id: &str) -> Option<String> {
+    let ok = !server_id.is_empty()
+        && server_id.len() <= 64
+        && server_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    ok.then(|| format!("devdy-{server_id}"))
+}
+
 /// Render the full per-run ssh config from an already-aliased server list.
 /// Empty input → `""` (no-op: caller writes no file, sets no `DEVDY_SSH_CONFIG`
 /// — AC-305). One `Host` block per server; `IdentityFile` is emitted ONLY for
-/// `auth_method="key"` with a non-empty path. Always sets `BatchMode yes` +
+/// `auth_method="key"` with a non-empty identity file. Always sets `BatchMode yes` +
 /// `StrictHostKeyChecking accept-new` + `IdentitiesOnly yes` so ssh never
-/// prompts (BR-303). NEVER contains a passphrase (SEC-301): `MappedServer` has
-/// no passphrase field.
+/// prompts (BR-303) and offers only the server's own key. NEVER contains a
+/// secret (SEC-301): `MappedServer` has no passphrase or key field.
 ///
 /// `IdentityAgent` is pinned **per Host** so agent-auth and key-auth servers use
 /// the RIGHT ssh-agent even though the child process's ambient `SSH_AUTH_SOCK`
 /// points at the per-run agent (SRS §3.3):
 ///   - `auth_method="key"`  → the per-run agent (`per_run_sock`, when present),
-///     which holds the keys Devdy `ssh-add`ed (passphrase-protected included).
+///     which holds the keys Devdy `ssh-add`ed.
 ///   - `auth_method="agent"` → the USER's own agent (`user_sock`, when the user
 ///     has one), so a server that relies on the user's already-loaded keys still
 ///     authenticates instead of failing against an empty per-run agent. When the
@@ -111,7 +128,10 @@ pub fn build_ssh_config(
 ) -> String {
     let mut out = String::new();
     for s in servers {
-        out.push_str(&format!("Host {}\n", s.alias));
+        match &s.id_alias {
+            Some(extra) => out.push_str(&format!("Host {} {}\n", s.alias, extra)),
+            None => out.push_str(&format!("Host {}\n", s.alias)),
+        }
         out.push_str(&format!("    HostName {}\n", s.host));
         out.push_str(&format!("    User {}\n", s.username));
         out.push_str(&format!("    Port {}\n", s.port));
@@ -119,7 +139,7 @@ pub fn build_ssh_config(
         out.push_str("    StrictHostKeyChecking accept-new\n");
         out.push_str("    BatchMode yes\n");
         if s.auth_method == "key" {
-            if let Some(path) = s.private_key_path.as_deref().filter(|p| !p.is_empty()) {
+            if let Some(path) = s.identity_file.as_deref().filter(|p| !p.is_empty()) {
                 out.push_str(&format!("    IdentityFile {}\n", ssh_config_value(path)));
             }
             // Key-auth servers use the per-run agent (holds ssh-add'ed keys).
@@ -139,10 +159,10 @@ pub fn build_ssh_config(
     out
 }
 
-/// Quote an ssh_config value when it contains whitespace. Devdy keeps keys and
-/// agent sockets under `~/Library/Application Support/…`, and an unquoted space
-/// makes ssh reject the WHOLE config ("extra arguments at end of line"), which
-/// breaks every server in the run, not just this one.
+/// Quote an ssh_config value when it contains whitespace. Devdy keeps agent
+/// sockets and `.pub` files under `~/Library/Application Support/…`, and an
+/// unquoted space makes ssh reject the WHOLE config ("extra arguments at end of
+/// line"), which breaks every server in the run, not just this one.
 fn ssh_config_value(v: &str) -> String {
     if v.chars().any(char::is_whitespace) {
         format!("\"{v}\"")
@@ -183,11 +203,60 @@ pub fn build_ssh_context(servers: &[MappedServer]) -> String {
     out
 }
 
-/// A mapped server paired with its DB id. The id is kept OUT of `MappedServer`
-/// (which flows into the pure builders) and used only to fetch the passphrase at
-/// ssh-add time — never rendered anywhere (SEC-301).
+/// Where a key-auth server's private key lives (row fields, no secret).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct KeyRef {
+    /// `"keychain"` | `"file"` | `None` (agent auth, or a row from before the column).
+    pub key_storage: Option<String>,
+    /// The user's own key file (only meaningful when not in the Keychain).
+    pub private_key_path: Option<String>,
+    /// The stored public key line, when known.
+    pub public_key: Option<String>,
+}
+
+/// A private key in memory, ready to feed to `ssh-add -`. No `Debug`: holds the key.
+pub(crate) struct KeyMaterial {
+    pub data: Zeroizing<Vec<u8>>,
+    /// Public key line (stored, or derived in-process); `None`: ask the agent.
+    pub public_key: Option<String>,
+    /// Whether the key is passphrase-protected (`None`: unknown).
+    pub encrypted: Option<bool>,
+    /// The user's key file it was read from (`None`: from the Keychain).
+    pub file: Option<String>,
+}
+
+/// Load a key-auth server's private key into memory: from the Keychain for a
+/// managed key, else from the user's key file. `None`: not on this machine.
+pub(crate) fn key_material(server_id: &str, key: &KeyRef) -> Option<KeyMaterial> {
+    let (data, file) = if key.key_storage.as_deref() == Some("keychain") {
+        (crate::secrets::get_server_key(server_id)?.bytes()?, None)
+    } else {
+        let path = key.private_key_path.as_deref().filter(|p| !p.is_empty())?;
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() as usize > crate::ssh_keys::MAX_KEY_BYTES {
+            return None;
+        }
+        (Zeroizing::new(std::fs::read(path).ok()?), Some(path.to_string()))
+    };
+    let info = crate::ssh_keys::inspect(&data).ok();
+    let public_key = key
+        .public_key
+        .clone()
+        .filter(|p| !p.is_empty())
+        .or_else(|| info.as_ref().and_then(|i| i.public_key.clone()));
+    Some(KeyMaterial {
+        data,
+        public_key,
+        encrypted: info.and_then(|i| i.encrypted),
+        file,
+    })
+}
+
+/// A mapped server paired with its DB id and key location. Kept OUT of
+/// `MappedServer` (which flows into the pure builders); used only at ssh-add time.
 struct MappedServerWithId {
     server_id: String,
+    key: KeyRef,
     server: MappedServer,
 }
 
@@ -196,8 +265,7 @@ struct MappedServerWithId {
 /// `list_project_servers`'s JOIN but scoped to the fields the ssh layer needs;
 /// `WHERE ps.project_id = ?` enforces isolation (BR-301 / SEC-302). A server
 /// mapped under multiple roles is de-duplicated by server id so it yields a
-/// single Host block. `has_passphrase` is read from the Keychain-backed store
-/// WITHOUT reading the value (SEC-301).
+/// single Host block.
 async fn mapped_servers_for_project(
     db: &Db,
     project_id: &str,
@@ -207,7 +275,8 @@ async fn mapped_servers_for_project(
     let rows = sqlx::query(
         "SELECT DISTINCT servers.id AS id, servers.label AS label, servers.host AS host, \
                 servers.port AS port, servers.username AS username, \
-                servers.auth_method AS auth_method, servers.private_key_path AS private_key_path \
+                servers.auth_method AS auth_method, servers.private_key_path AS private_key_path, \
+                servers.key_storage AS key_storage, servers.public_key AS public_key \
          FROM project_servers ps \
          JOIN servers ON servers.id = ps.server_id \
          WHERE ps.project_id = ? \
@@ -224,18 +293,22 @@ async fn mapped_servers_for_project(
         let server_id: String = row.get("id");
         let label: String = row.get("label");
         let alias = slugify_alias(&label, &mut aliases);
-        let has_passphrase = crate::secrets::has_server_secret(&server_id);
         out.push(MappedServerWithId {
-            server_id,
+            key: KeyRef {
+                key_storage: row.get("key_storage"),
+                private_key_path: row.get("private_key_path"),
+                public_key: row.get("public_key"),
+            },
             server: MappedServer {
                 alias,
+                id_alias: id_alias(&server_id),
                 host: row.get("host"),
                 port: row.get("port"),
                 username: row.get("username"),
                 auth_method: row.get("auth_method"),
-                private_key_path: row.get("private_key_path"),
-                has_passphrase,
+                identity_file: None,
             },
+            server_id,
         });
     }
     Ok(out)
@@ -253,6 +326,13 @@ pub async fn build_project_ssh_context(db: &Db, project_id: &str) -> String {
         // Fail-soft: ssh context is not a secret and must never break a run.
         Err(_) => String::new(),
     }
+}
+
+/// A run's ssh scratch dir, its config and its agent socket (`<app_data>/ssh-runs/<run_id>/`).
+/// The devdy MCP server gets the last two explicitly (Codex starts it with a minimal env).
+pub fn run_paths(app_data: &Path, run_id: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let dir = app_data.join("ssh-runs").join(run_id);
+    (dir.clone(), dir.join("config"), dir.join("agent.sock"))
 }
 
 /// RAII handle for a run's transparent-ssh resources. On Drop it kills the
@@ -275,27 +355,47 @@ impl Drop for SshAccessGuard {
                 libc::kill(pid as i32, libc::SIGTERM);
             }
         }
-        // Remove the temp dir (config + agent socket). Best-effort.
+        // Remove the temp dir (config + agent socket + .pub files). Best-effort.
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+fn make_private_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+fn write_private_file(path: &Path, body: &str) -> Result<(), String> {
+    std::fs::write(path, body).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }
 
 /// Prepare transparent SSH for one Claude run of `project_id`.
 ///
 /// Returns `Ok(None)` when the project maps no server (AC-305 no-op): no config
 /// is written, `DEVDY_SSH_CONFIG` is not set, no agent is spawned. Otherwise it:
-///   - writes `<app_data>/ssh-runs/<run_id>/config` (dir 0700, file 0600) from
-///     `build_ssh_config`,
-///   - spawns a per-run `ssh-agent -a <dir>/agent.sock`,
-///   - for each `key` server with a stored passphrase, runs `ssh-add <key>` with
-///     the passphrase supplied via `DEVDY_ASKPASS_PASS` on the ssh-add child env
-///     + `SSH_ASKPASS`/`SSH_ASKPASS_REQUIRE=force` (SEC-301: never argv/file/log),
+///   - spawns a per-run `ssh-agent -a <dir>/agent.sock` (dir 0700),
+///   - loads EVERY key-auth server's private key into it with `ssh-add -` (the
+///     key on stdin, never a file; a passphrase via `DEVDY_ASKPASS_PASS` on the
+///     ssh-add child env + `SSH_ASKPASS` — SEC-301: never argv/file/log), and
+///     writes the key's public half to `<dir>/<alias>.pub`,
+///   - writes `<dir>/config` (0600) from `build_ssh_config` (`IdentityFile` = that `.pub`),
 ///   - sets `DEVDY_SSH_CONFIG` + `SSH_AUTH_SOCK` on `cmd` (the shim dir is already
 ///     on PATH via `prepend_shim_path` in `wire_broker`),
 ///   - returns an `SshAccessGuard` to store in `RunHandles`.
 ///
-/// Fail-soft (BR-303): agent/ssh-add failures are logged as warnings (NEVER the
-/// passphrase) and do not abort the run — ssh may still fail at use time and the
+/// Fail-soft (BR-303): agent/ssh-add failures are logged as warnings (NEVER a
+/// secret) and do not abort the run — ssh may still fail at use time and the
 /// agent sees the error in output.
 pub async fn prepare_ssh_access(
     app: &AppHandle,
@@ -304,7 +404,7 @@ pub async fn prepare_ssh_access(
     run_id: &str,
     project_id: &str,
 ) -> Result<Option<SshAccessGuard>, String> {
-    let mapped = mapped_servers_for_project(db, project_id).await?;
+    let mut mapped = mapped_servers_for_project(db, project_id).await?;
     if mapped.is_empty() {
         return Ok(None); // AC-305: no-op.
     }
@@ -314,13 +414,8 @@ pub async fn prepare_ssh_access(
         .path()
         .app_data_dir()
         .map_err(|e| format!("no app data dir: {e}"))?;
-    let dir = base.join("ssh-runs").join(run_id);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    }
+    let (dir, config_path, sock_path) = run_paths(&base, run_id);
+    make_private_dir(&dir)?;
 
     // Capture the user's OWN ssh-agent socket (if any) BEFORE we override
     // SSH_AUTH_SOCK on `cmd`, so agent-auth servers can keep inheriting it via a
@@ -330,44 +425,41 @@ pub async fn prepare_ssh_access(
         .ok()
         .filter(|s| !s.is_empty());
 
-    // Spawn a per-run ssh-agent bound to a socket inside the temp dir. Do this
-    // BEFORE writing the config so the config can pin key-auth Hosts at the
-    // per-run agent only when it actually came up (fail-soft: if the agent did
-    // not start, key servers still fall back to their IdentityFile).
-    let sock_path = dir.join("agent.sock");
+    // Spawn a per-run ssh-agent bound to a socket inside the temp dir, BEFORE
+    // writing the config so key-auth Hosts are pinned at it only when it came up.
     let agent_pid = spawn_agent(&sock_path).await;
-    let per_run_sock = if agent_pid.is_some() {
-        Some(sock_path.to_string_lossy().into_owned())
-    } else {
-        None
-    };
+    let per_run_sock = agent_pid.map(|_| sock_path.to_string_lossy().into_owned());
+
+    // Load every key-auth server's key into the agent. Fail-soft per server.
+    for m in mapped.iter_mut().filter(|m| m.server.auth_method == "key") {
+        let Some(material) = key_material(&m.server_id, &m.key) else {
+            eprintln!("devdy: a mapped server's private key is not on this machine (transparent ssh degraded)");
+            continue;
+        };
+        let loaded = match agent_pid {
+            Some(_) => load_key(app, &sock_path, &m.server_id, &material, None).await,
+            None => Err(KeyLoad::Unavailable),
+        };
+        m.server.identity_file = match loaded {
+            Ok(public_key) => {
+                let pub_path = dir.join(format!("{}.pub", m.server.alias));
+                match write_private_file(&pub_path, &format!("{public_key}\n")) {
+                    Ok(()) => Some(pub_path.to_string_lossy().into_owned()),
+                    Err(_) => material.file.clone(),
+                }
+            }
+            Err(_) => {
+                eprintln!("devdy: ssh-add failed for a mapped key (transparent ssh degraded)");
+                // A user key file still works without the agent when it has no passphrase.
+                material.file.clone()
+            }
+        };
+    }
 
     // Write the ssh config (0600). Contains no secret (SEC-301).
     let servers: Vec<MappedServer> = mapped.iter().map(|m| m.server.clone()).collect();
     let config_body = build_ssh_config(&servers, user_sock.as_deref(), per_run_sock.as_deref());
-    let config_path = dir.join("config");
-    std::fs::write(&config_path, config_body).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600));
-    }
-
-    // Load passphrase-protected keys into the agent via askpass. Fail-soft.
-    if let Some(_pid) = agent_pid {
-        for m in &mapped {
-            if m.server.auth_method != "key" || !m.server.has_passphrase {
-                continue; // agent auth / no passphrase → nothing to add here.
-            }
-            let Some(key_path) = m.server.private_key_path.as_deref().filter(|p| !p.is_empty())
-            else {
-                continue;
-            };
-            if add_key(app, &sock_path, &m.server_id, key_path).await != KeyLoad::Loaded {
-                eprintln!("devdy: ssh-add failed for a mapped key (transparent ssh degraded)");
-            }
-        }
-    }
+    write_private_file(&config_path, &config_body)?;
 
     // Point the sidecar (and the ssh/scp shim) at this run's config + agent.
     cmd.env("DEVDY_SSH_CONFIG", &config_path);
@@ -390,8 +482,7 @@ pub async fn prepare_ssh_access(
 }
 
 /// Spawn `ssh-agent -a <sock>` and return its pid. Returns `None` (fail-soft) if
-/// the agent could not be started; the config still lets key-without-passphrase
-/// and agent-inherited auth work.
+/// the agent could not be started.
 async fn spawn_agent(sock_path: &std::path::Path) -> Option<u32> {
     // `ssh-agent -a <sock>` daemonizes and prints the agent pid; we parse it so
     // the guard can kill it. `-D` (foreground) would block, so use the default.
@@ -425,63 +516,132 @@ fn parse_agent_pid(text: &str) -> Option<u32> {
     None
 }
 
-/// Outcome of loading one passphrase-protected key into an agent.
+/// Outcome of loading one private key into an agent (when it did not load).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyLoad {
-    Loaded,
-    /// No passphrase stored in this machine's Keychain.
+    /// The key is passphrase-protected and no passphrase is stored on this machine.
     NoPassphrase,
-    /// askpass helper or managed node missing: the key could not be offered.
+    /// askpass helper, managed node or ssh-agent missing: the key could not be offered.
     Unavailable,
-    /// `ssh-add` refused it (wrong passphrase, unreadable / invalid key).
+    /// `ssh-add` refused it (wrong passphrase, invalid key).
     Rejected,
 }
 
-/// Run `ssh-add <key>` against `sock_path`, supplying the passphrase via the
-/// child's `DEVDY_ASKPASS_PASS` env + the devdy-askpass helper (SEC-301: the
-/// passphrase is never on argv, never in a file, never logged). Fail-soft.
-async fn add_key(app: &AppHandle, sock_path: &std::path::Path, server_id: &str, key_path: &str) -> KeyLoad {
+/// How long one `ssh-add` may take (askpass included) before it is killed.
+const SSH_ADD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Load `material` into the agent at `sock_path` with `ssh-add -` (the key goes
+/// over stdin; its passphrase, if this machine's Keychain has one, through the
+/// devdy-askpass helper and the child's `DEVDY_ASKPASS_PASS` env — SEC-301: never
+/// argv, never a file, never logged). Returns the key's public line (the stored /
+/// parsed one, else what the agent reports for it). `lifetime`: `ssh-add -t`.
+pub(crate) async fn load_key(
+    app: &AppHandle,
+    sock_path: &Path,
+    server_id: &str,
+    material: &KeyMaterial,
+    lifetime: Option<u32>,
+) -> Result<String, KeyLoad> {
     // Read the passphrase from the Keychain-backed store at the last moment.
-    let secret = crate::secrets::get_server_secret(server_id);
-    let Some(passphrase) = secret.passphrase.filter(|p| !p.is_empty()) else {
-        return KeyLoad::NoPassphrase;
+    let passphrase = crate::secrets::get_server_secret(server_id)
+        .passphrase
+        .filter(|p| !p.is_empty())
+        .map(Zeroizing::new);
+    let before = match material.public_key {
+        Some(_) => Vec::new(),
+        None => agent_public_keys(sock_path).await,
     };
 
-    let Some(askpass) = resolve_askpass(app) else {
-        eprintln!("devdy: askpass helper not found; key with passphrase not loaded");
-        return KeyLoad::Unavailable;
-    };
-
-    // devdy-askpass is a `#!/bin/sh` wrapper that execs the managed node from
-    // `DEVDY_NODE_BIN`; the lease pins that node until ssh-add has exited.
-    let node = match crate::engines::resolve(crate::engines::Engine::Node) {
-        Ok(lease) => lease,
-        Err(e) => {
-            eprintln!("devdy: managed node unavailable ({}); key with passphrase not loaded", e.code());
-            return KeyLoad::Unavailable;
+    let askpass = match &passphrase {
+        Some(pass) => {
+            let Some(helper) = resolve_askpass(app) else {
+                eprintln!("devdy: askpass helper not found; key with passphrase not loaded");
+                return Err(KeyLoad::Unavailable);
+            };
+            // devdy-askpass is a `#!/bin/sh` wrapper that execs the managed node from
+            // `DEVDY_NODE_BIN`; the lease pins that node until ssh-add has exited.
+            let node = match crate::engines::resolve(crate::engines::Engine::Node) {
+                Ok(lease) => lease,
+                Err(e) => {
+                    eprintln!("devdy: managed node unavailable ({}); key with passphrase not loaded", e.code());
+                    return Err(KeyLoad::Unavailable);
+                }
+            };
+            Some((helper, pass.clone(), node))
         }
+        None => None,
     };
-    let mut cmd = ssh_add_command(key_path, sock_path, &askpass, &passphrase, &node);
-    // Bounded: a wrong passphrase makes ssh-add re-prompt; the helper answers a
-    // re-prompt with an empty line, and the timeout (kill_on_drop) is the backstop.
-    let ok = matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(10), cmd.status()).await,
-        Ok(Ok(s)) if s.success()
+    let mut cmd = ssh_add_command(
+        sock_path,
+        askpass.as_ref().map(|(helper, pass, node)| (helper.as_path(), pass.as_str(), node)),
+        lifetime,
     );
-    drop(node);
-    // NEVER log the passphrase; callers report only the outcome.
-    if ok {
-        KeyLoad::Loaded
-    } else {
-        KeyLoad::Rejected
+    let ok = run_ssh_add(&mut cmd, &material.data).await;
+    drop(askpass);
+    if !ok {
+        // NEVER log the passphrase; callers report only the outcome.
+        return Err(match (&passphrase, material.encrypted) {
+            (None, Some(true)) => KeyLoad::NoPassphrase,
+            _ => KeyLoad::Rejected,
+        });
+    }
+    if let Some(public_key) = &material.public_key {
+        return Ok(public_key.clone());
+    }
+    // The agent tells the public half of the key it just took (legacy PEM keys).
+    let after = agent_public_keys(sock_path).await;
+    after
+        .into_iter()
+        .find(|k| !before.contains(k))
+        .ok_or(KeyLoad::Rejected)
+}
+
+/// Spawn `cmd` (an `ssh-add -`), write the key to its stdin and close it; true when it
+/// exited 0 within [`SSH_ADD_TIMEOUT`].
+async fn run_ssh_add(cmd: &mut Command, key: &[u8]) -> bool {
+    let Ok(mut child) = cmd.spawn() else { return false };
+    let fed = match child.stdin.take() {
+        Some(mut stdin) => {
+            let r = stdin.write_all(key).await;
+            let _ = stdin.shutdown().await;
+            drop(stdin);
+            r.is_ok()
+        }
+        None => false,
+    };
+    let status = tokio::time::timeout(SSH_ADD_TIMEOUT, child.wait()).await;
+    match status {
+        Ok(Ok(s)) => fed && s.success(),
+        _ => {
+            let _ = child.kill().await;
+            false
+        }
     }
 }
 
-/// A throwaway ssh-agent holding one server's passphrase-protected key, for the
-/// "Test connection" probe. Killed and its dir removed on drop.
+/// The public key lines (normalized) the agent at `sock_path` holds.
+pub(crate) async fn agent_public_keys(sock_path: &Path) -> Vec<String> {
+    let out = Command::new("ssh-add")
+        .arg("-L")
+        .env("SSH_AUTH_SOCK", sock_path)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(std::time::Duration::from_secs(10), out).await {
+        Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .filter_map(crate::ssh_keys::normalize_public_key)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A throwaway ssh-agent (Test connection, deriving a legacy key's public half).
+/// Killed and its dir removed on drop.
 pub(crate) struct ProbeAgent {
     pub(crate) sock: PathBuf,
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     agent_pid: Option<u32>,
     _proc: Option<crate::procs::ProcGuard>,
 }
@@ -498,64 +658,79 @@ impl Drop for ProbeAgent {
     }
 }
 
-/// Load `key_path` (the passphrase comes from this machine's Keychain) into a
-/// fresh agent the probe can point `SSH_AUTH_SOCK` at — the same path a run takes,
-/// so the test answers "will a run be able to log in", not "is the key in my
-/// personal agent".
-pub(crate) async fn probe_agent_with_key(
-    app: &AppHandle,
-    server_id: &str,
-    key_path: &str,
-) -> Result<ProbeAgent, KeyLoad> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| KeyLoad::Unavailable)?
-        .join("ssh-runs")
-        .join(format!("probe-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]));
-    std::fs::create_dir_all(&dir).map_err(|_| KeyLoad::Unavailable)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+impl ProbeAgent {
+    /// Start an empty agent in a fresh 0700 dir under `<app_data>/ssh-runs/`.
+    pub(crate) async fn start(app: &AppHandle) -> Result<ProbeAgent, KeyLoad> {
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| KeyLoad::Unavailable)?
+            .join("ssh-runs")
+            .join(format!("probe-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]));
+        make_private_dir(&dir).map_err(|_| KeyLoad::Unavailable)?;
+        let sock = dir.join("agent.sock");
+        let agent_pid = spawn_agent(&sock).await;
+        let proc = crate::procs::track(
+            crate::procs::ProcSpec::new(crate::procs::ProcKind::SshAgent, "ssh-agent (test)").no_group(),
+            agent_pid,
+        );
+        let agent = ProbeAgent { sock, dir, agent_pid, _proc: proc };
+        if agent.agent_pid.is_none() {
+            return Err(KeyLoad::Unavailable);
+        }
+        Ok(agent)
     }
-    let sock = dir.join("agent.sock");
-    let agent_pid = spawn_agent(&sock).await;
-    let proc = crate::procs::track(
-        crate::procs::ProcSpec::new(crate::procs::ProcKind::SshAgent, "ssh-agent (test)").no_group(),
-        agent_pid,
-    );
-    let agent = ProbeAgent { sock, dir, agent_pid, _proc: proc };
-    if agent.agent_pid.is_none() {
-        return Err(KeyLoad::Unavailable);
-    }
-    match add_key(app, &agent.sock, server_id, key_path).await {
-        KeyLoad::Loaded => Ok(agent),
-        other => Err(other),
+
+    /// Write `public_key` next to the agent as an `IdentityFile` for ssh.
+    pub(crate) fn write_public_key(&self, public_key: &str) -> Option<PathBuf> {
+        let path = self.dir.join("id.pub");
+        write_private_file(&path, &format!("{public_key}\n")).ok().map(|_| path)
     }
 }
 
-/// `ssh-add <key>` against `sock_path`, answering the passphrase prompt through
-/// `askpass` (which runs on `node`).
+/// The public key line of a key whose public half cannot be read in-process (legacy PEM),
+/// by loading it into a throwaway agent. The passphrase comes from the server's Keychain entry.
+pub(crate) async fn public_key_via_agent(app: &AppHandle, server_id: &str, data: &[u8]) -> Option<String> {
+    let agent = ProbeAgent::start(app).await.ok()?;
+    let material = KeyMaterial {
+        data: Zeroizing::new(data.to_vec()),
+        public_key: None,
+        encrypted: crate::ssh_keys::inspect(data).ok().and_then(|i| i.encrypted),
+        file: None,
+    };
+    load_key(app, &agent.sock, server_id, &material, Some(30)).await.ok()
+}
+
+/// `ssh-add [-t <secs>] -` against `sock_path`: the key comes on stdin. With `askpass`
+/// (helper, passphrase, node lease) the passphrase prompt is answered by the helper;
+/// without, any prompt fails at once (`/usr/bin/false`) — never a tty prompt.
 fn ssh_add_command(
-    key_path: &str,
     sock_path: &std::path::Path,
-    askpass: &std::path::Path,
-    passphrase: &str,
-    node: &crate::engines::EngineLease,
+    askpass: Option<(&std::path::Path, &str, &crate::engines::EngineLease)>,
+    lifetime: Option<u32>,
 ) -> Command {
     let mut cmd = Command::new("ssh-add");
-    crate::runs::sidecar::apply_node_env(&mut cmd, node);
-    crate::runs::sidecar::inherit_lease_fds(&mut cmd, &[node]);
-    cmd.arg(key_path)
+    if let Some(secs) = lifetime {
+        cmd.arg("-t").arg(secs.to_string());
+    }
+    cmd.arg("-")
         .env("SSH_AUTH_SOCK", sock_path)
-        .env("SSH_ASKPASS", askpass)
-        // OpenSSH >= 8.4: force askpass even with no tty/DISPLAY (headless).
+        // OpenSSH >= 8.4: use askpass even with no tty/DISPLAY (headless), never a tty.
         .env("SSH_ASKPASS_REQUIRE", "force")
-        .env("DISPLAY", ":0")
-        // The passphrase travels ONLY on this child process's env (SEC-301).
-        .env("DEVDY_ASKPASS_PASS", passphrase)
-        .stdin(std::process::Stdio::null())
+        .env("DISPLAY", ":0");
+    match askpass {
+        Some((helper, passphrase, node)) => {
+            crate::runs::sidecar::apply_node_env(&mut cmd, node);
+            crate::runs::sidecar::inherit_lease_fds(&mut cmd, &[node]);
+            cmd.env("SSH_ASKPASS", helper)
+                // The passphrase travels ONLY on this child process's env (SEC-301).
+                .env("DEVDY_ASKPASS_PASS", passphrase);
+        }
+        None => {
+            cmd.env("SSH_ASKPASS", "/usr/bin/false").env_remove("DEVDY_ASKPASS_PASS");
+        }
+    }
+    cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         // A dropped (timed out / aborted) add must not outlive the node lease.
@@ -595,8 +770,16 @@ fn resolve_askpass(app: &AppHandle) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    fn env_of(cmd: &Command, k: &str) -> Option<String> {
+        cmd.as_std()
+            .get_envs()
+            .find(|(n, _)| *n == std::ffi::OsStr::new(k))
+            .and_then(|(_, v)| v)
+            .map(|v| v.to_string_lossy().into_owned())
+    }
+
     #[test]
-    fn ssh_add_hands_askpass_the_managed_node() {
+    fn ssh_add_reads_the_key_from_stdin_and_hands_askpass_the_managed_node() {
         use crate::engines::{manifest, Engine, EngineLease};
         let node = EngineLease::from_spec(
             Engine::Node,
@@ -605,46 +788,76 @@ mod tests {
             None,
         );
         let cmd = ssh_add_command(
-            "/k/id_ed25519",
             std::path::Path::new("/tmp/agent.sock"),
-            std::path::Path::new("/r/devdy-askpass"),
-            "pw",
-            &node,
+            Some((std::path::Path::new("/r/devdy-askpass"), "pw", &node)),
+            Some(30),
         );
-        let env = |k: &str| {
-            cmd.as_std()
-                .get_envs()
-                .find(|(n, _)| *n == std::ffi::OsStr::new(k))
-                .and_then(|(_, v)| v)
-                .map(|v| v.to_string_lossy().into_owned())
-        };
-        assert_eq!(env("DEVDY_NODE_BIN").as_deref(), Some(node.bin.to_str().unwrap()));
-        assert_eq!(env("SSH_ASKPASS").as_deref(), Some("/r/devdy-askpass"));
-        assert_eq!(env("DEVDY_ASKPASS_PASS").as_deref(), Some("pw"));
-        assert_eq!(env("SSH_AUTH_SOCK").as_deref(), Some("/tmp/agent.sock"));
+        // The key comes on stdin (`-`), never a path on argv.
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["-t", "30", "-"]);
+        assert_eq!(env_of(&cmd, "DEVDY_NODE_BIN").as_deref(), Some(node.bin.to_str().unwrap()));
+        assert_eq!(env_of(&cmd, "SSH_ASKPASS").as_deref(), Some("/r/devdy-askpass"));
+        assert_eq!(env_of(&cmd, "SSH_ASKPASS_REQUIRE").as_deref(), Some("force"));
+        assert_eq!(env_of(&cmd, "DEVDY_ASKPASS_PASS").as_deref(), Some("pw"));
+        assert_eq!(env_of(&cmd, "SSH_AUTH_SOCK").as_deref(), Some("/tmp/agent.sock"));
     }
 
-    fn key_server(alias: &str, host: &str, path: Option<&str>, has_pass: bool) -> MappedServer {
+    #[test]
+    fn ssh_add_without_a_passphrase_never_prompts() {
+        let cmd = ssh_add_command(std::path::Path::new("/tmp/agent.sock"), None, None);
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["-"]);
+        assert_eq!(env_of(&cmd, "SSH_ASKPASS").as_deref(), Some("/usr/bin/false"));
+        assert_eq!(env_of(&cmd, "SSH_ASKPASS_REQUIRE").as_deref(), Some("force"));
+        assert_eq!(env_of(&cmd, "DEVDY_ASKPASS_PASS"), None);
+    }
+
+    /// The real `ssh-add -` path: a key fed over stdin lands in an agent, which then reports
+    /// its public half (what a legacy PEM key's `.pub` is derived from).
+    #[tokio::test]
+    async fn a_key_fed_over_stdin_loads_into_an_agent() {
+        let dir = PathBuf::from(format!("/tmp/dvk-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (private, public) =
+            crate::ssh_keys::tests::keygen(&dir, "k", "rsa", Some("2048"), "", &["-m", "PEM"]);
+        std::fs::remove_file(dir.join("k")).unwrap();
+        let sock = dir.join("a.sock");
+        let pid = spawn_agent(&sock).await.expect("ssh-agent");
+        let mut cmd = ssh_add_command(&sock, None, Some(30));
+        assert!(run_ssh_add(&mut cmd, &private).await);
+        let keys = agent_public_keys(&sock).await;
+        assert_eq!(keys, vec![crate::ssh_keys::normalize_public_key(&public).unwrap()]);
+        // A passphrase-protected key without a passphrase fails at once (no prompt, no hang).
+        let (locked, _) = crate::ssh_keys::tests::keygen(&dir, "l", "ed25519", None, "secret-pw", &[]);
+        let mut cmd = ssh_add_command(&sock, None, None);
+        assert!(!run_ssh_add(&mut cmd, &locked).await);
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn key_server(alias: &str, host: &str, path: Option<&str>, _has_pass: bool) -> MappedServer {
         MappedServer {
             alias: alias.to_string(),
+            id_alias: None,
             host: host.to_string(),
             port: 22,
             username: "deploy".to_string(),
             auth_method: "key".to_string(),
-            private_key_path: path.map(str::to_string),
-            has_passphrase: has_pass,
+            identity_file: path.map(str::to_string),
         }
     }
 
     fn agent_server(alias: &str, host: &str) -> MappedServer {
         MappedServer {
             alias: alias.to_string(),
+            id_alias: None,
             host: host.to_string(),
             port: 2222,
             username: "root".to_string(),
             auth_method: "agent".to_string(),
-            private_key_path: None,
-            has_passphrase: false,
+            identity_file: None,
         }
     }
 
@@ -696,6 +909,27 @@ mod tests {
         let cfg = build_ssh_config(&servers, None, None);
         assert!(cfg.contains("Host s1\n"));
         assert!(!cfg.contains("IdentityFile"));
+    }
+
+    #[test]
+    fn build_ssh_config_points_key_hosts_at_the_runs_pub_file_and_the_per_run_agent() {
+        let mut s = key_server("web", "203.0.113.10", Some("/run/ssh-runs/r1/web.pub"), false);
+        s.id_alias = id_alias("0b7e4c1a-3c2d-4f51-9a0e-6f1d2c3b4a59");
+        let cfg = build_ssh_config(&[s], None, Some("/run/ssh-runs/r1/agent.sock"));
+        assert!(cfg.contains("Host web devdy-0b7e4c1a-3c2d-4f51-9a0e-6f1d2c3b4a59\n"));
+        assert!(cfg.contains("    IdentityFile /run/ssh-runs/r1/web.pub\n"));
+        assert!(cfg.contains("    IdentitiesOnly yes\n"));
+        assert!(cfg.contains("    IdentityAgent /run/ssh-runs/r1/agent.sock\n"));
+        assert!(!cfg.contains("PRIVATE KEY"));
+    }
+
+    #[test]
+    fn id_alias_only_for_ids_safe_in_ssh_config() {
+        assert_eq!(id_alias("abc-123_x.y").as_deref(), Some("devdy-abc-123_x.y"));
+        assert_eq!(id_alias(""), None);
+        assert_eq!(id_alias("a b"), None);
+        assert_eq!(id_alias("a*"), None);
+        assert_eq!(id_alias(&"a".repeat(65)), None);
     }
 
     #[test]
@@ -862,7 +1096,7 @@ mod tests {
             .expect("mem db");
         sqlx::query(
             "CREATE TABLE servers (id TEXT PRIMARY KEY, label TEXT, host TEXT, port INTEGER, \
-             username TEXT, auth_method TEXT, private_key_path TEXT)",
+             username TEXT, auth_method TEXT, private_key_path TEXT, key_storage TEXT, public_key TEXT)",
         )
         .execute(&pool)
         .await

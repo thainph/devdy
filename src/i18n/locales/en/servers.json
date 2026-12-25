@@ -12,7 +12,7 @@
     "testTitle": "Test connection",
     "confirmDelete": {
       "title": "Delete server",
-      "message": "Delete server \"{label}\"? This also removes its stored passphrase. This cannot be undone."
+      "message": "Delete server \"{label}\"? This also removes its stored passphrase and the private key kept in the Keychain. This cannot be undone."
     },
     "toast": {
       "deleted": "Deleted",
@@ -43,16 +43,16 @@
     "tags": "Tags",
     "authentication": "Authentication",
     "authOptionAgent": "agent (ssh-agent)",
-    "authOptionKey": "key (private key file)",
+    "authOptionKey": "key (private key)",
     "agentHint": "Uses the running ssh-agent; no key path needed.",
-    "privateKeyFile": "Private key file",
+    "privateKeyFile": "Private key",
     "selectedKeyFile": "Selected key file",
     "storedKeyFile": "Stored key file",
     "noPrivateKey": "No private key selected",
     "change": "Change",
     "choose": "Choose",
     "clearSelectedKey": "Clear selected key",
-    "keyCopiedHint": "The selected key is copied into Devdy app data on save.",
+    "keyCopiedHint": "A selected key is stored in the macOS Keychain on save — Devdy keeps no copy on disk.",
     "passphrase": "Passphrase",
     "passphraseUnchanged": "•••••• (unchanged)",
     "passphraseOptional": "optional",
@@ -70,8 +70,16 @@
     },
     "saveFirstThenTest": "Save the server first, then test its connection.",
     "toast": {
-      "saved": "Saved"
-    }
+      "saved": "Saved",
+      "keyImported": "Key imported into the Keychain"
+    },
+    "keyInKeychain": "Stored in Keychain",
+    "keyMissingInKeychain": "Not in this Mac’s Keychain",
+    "externalKeyFile": "External file",
+    "externalKeyHint": "This server uses a key file on disk. Import it into the Keychain so Devdy no longer needs the file (the file itself is left untouched).",
+    "importKey": "Import into Keychain",
+    "saveBeforeImport": "Save or discard your changes first.",
+    "noPassphraseWarning": "This key has no passphrase. It is safe in the Keychain, but anyone who gets an exported copy (or a device-sync / backup bundle and its password) can use it directly."
   },
   "detail": {
     "newTitle": "New server",
@@ -94,12 +102,21 @@
     "authKey": "Private key",
     "testingHint": "Trying an SSH connection…",
     "neverChecked": "Never checked",
-    "sshCommand": "SSH command",
-    "copy": "Copy"
+    "exportKey": "Export key…",
+    "exportKeyDialog": "Export SSH private key",
+    "toast": {
+      "keyExported": "Key exported (readable only by you)"
+    },
+    "exportError": {
+      "auth_failed": "Authentication failed — the key was not exported.",
+      "auth_unavailable": "This Mac cannot confirm it is you (no Touch ID or password available), so the key was not exported.",
+      "key_missing": "This Mac’s Keychain does not hold this server’s key.",
+      "write_failed": "Could not write the key file."
+    }
   },
   "testError": {
-    "key_missing": "The private key file is not on this machine. Pick the key again (servers synced from another machine need the key synced too, or a key at the same path).",
-    "key_unreadable": "The private key file cannot be used (invalid format or permissions too open).",
+    "key_missing": "The private key is not on this machine. Pick the key again (a server synced from another machine needs its key synced too).",
+    "key_unreadable": "The private key cannot be used (invalid format).",
     "passphrase_needed": "The private key is passphrase-protected, but no passphrase is saved on this machine. Enter it in the server settings.",
     "passphrase_rejected": "The saved passphrase does not unlock the private key. Enter it again.",
     "askpass_unavailable": "Devdy could not unlock the private key (helper unavailable). Restart Devdy and try again.",
@@ -111,6 +128,7 @@
     "unreachable": "Host unreachable or timed out.",
     "timeout": "Host unreachable or timed out.",
     "ssh_unavailable": "Could not run ssh on this machine.",
-    "failed": "Connection failed."
+    "failed": "Connection failed.",
+    "agent_unavailable": "Devdy could not start ssh-agent to load the private key. Try again."
   }
 }

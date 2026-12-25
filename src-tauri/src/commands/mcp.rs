@@ -1675,12 +1675,18 @@ pub async fn set_builtin_mcp_enabled_inner(db: &Db, name: &str, enabled: bool) -
 /// that also carries `devdy` — unless the server script is missing (dev/bundle
 /// mismatch), in which case `mcp` is returned unchanged so the run still works.
 /// A user server literally named `devdy` takes precedence (not overwritten).
+///
+/// `ssh`: the run's ssh config + agent socket (see `ssh_access::run_paths`), so
+/// `vps_run` connects the way the run's own `ssh` does — through the per-run
+/// agent that holds only the project's server keys. Passed explicitly: Codex
+/// starts stdio servers with a minimal env. Paths only, never a secret.
 pub fn with_builtin_devdy(
     mcp: serde_json::Value,
     launch: &McpLaunch,
     script: &std::path::Path,
     db_path: &std::path::Path,
     project_path: &str,
+    ssh: Option<(&std::path::Path, &std::path::Path)>,
 ) -> serde_json::Value {
     if !script.exists() {
         return mcp;
@@ -1693,6 +1699,10 @@ pub fn with_builtin_devdy(
     let mut env = launch.broker_env();
     env.insert("DEVDY_DB_PATH".into(), db_path.to_string_lossy().into());
     env.insert("DEVDY_PROJECT_PATH".into(), project_path.into());
+    if let Some((config, sock)) = ssh {
+        env.insert("DEVDY_SSH_CONFIG".into(), config.to_string_lossy().into());
+        env.insert("DEVDY_SSH_AUTH_SOCK".into(), sock.to_string_lossy().into());
+    }
     map.entry("devdy".to_string()).or_insert_with(|| {
         serde_json::json!({
             "type": "stdio",

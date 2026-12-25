@@ -1392,48 +1392,107 @@ async fn r4_rule_file_edited_after_the_check_is_kept() {
 
 // ---- Review round 5 ----
 
-/// #1 (round 5) + B (round 6): VPS key files. The sync's new key is staged next to the old one;
-/// once the item's transaction ended, only the paths THIS sync staged / replaced are removed,
-/// and only if the server row no longer references them — a key another command staged in the
-/// same folder (K2) is never touched.
+/// VPS keys go through the Keychain: a bundle in the unchanged wire format (old peers included:
+/// `managed_key` + `{passphrase, key_file_name, key_data}`) lands in the server's Keychain entry
+/// by the `ServerKey` compare-and-swap — never a file under `server-keys/` — the row points at
+/// the Keychain with the key's public half, and an undo puts the previous key back.
 #[tokio::test]
-async fn r6_vps_cleanup_removes_only_the_paths_this_sync_staged_or_replaced() {
+async fn vps_sync_writes_the_managed_key_to_the_keychain_and_undo_restores_it() {
+    use base64::Engine as _;
+    crate::secrets::use_memory_store_for_tests();
     let db = test_db().await;
     let dir = temp_dir();
-    let keys = dir.join("server-keys").join("s1");
-    std::fs::create_dir_all(&keys).unwrap();
-    let path = |n: &str| keys.join(n).to_string_lossy().into_owned();
-    let (k0, k1, k2) = (path("k0-id"), path("k1-id"), path("k2-id"));
-    for k in [&k0, &k1, &k2] {
-        std::fs::write(k, "key").unwrap();
-    }
-    let insert = format!(
-        "INSERT INTO servers (id, label, host, username, auth_method, private_key_path, created_at) \
-         VALUES ('s1', 'prod', 'h', 'u', 'key', '{k0}', 'c')"
+    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true };
+    let store = UndoSecrets { save: &keep_mem, get: &kept_mem, forget: &forget_none };
+    // Unique ids / labels: the secret store is global to the test binary.
+    let (id, label) = (format!("s-{}", uuid::Uuid::new_v4()), format!("prod-{}", uuid::Uuid::new_v4()));
+    exec(&db, &[format!(
+        "INSERT INTO servers (id, label, host, port, username, auth_method, created_at, key_storage) \
+         VALUES ('{id}', '{label}', 'h', 22, 'u', 'key', 'c', 'keychain')"
+    )
+    .as_str()])
+    .await;
+    crate::secrets::set_server_key(&id, "id_old", b"old-key-bytes").unwrap();
+    crate::secrets::set_server_secret(&id, "old-pass").unwrap();
+
+    let keys = crate::ssh_keys::tests::temp_dir("sync");
+    let (private, public) = crate::ssh_keys::tests::keygen(&keys, "k", "ed25519", None, "new-pass", &[]);
+    let cats = cats_of(&["vpsServers"]);
+    let mut p = payload(cats.clone(), json!({ "vps_servers": [{
+        "id": "src", "label": label, "host": "h", "port": 22, "username": "u",
+        "auth_method": "key", "private_key_path": null, "managed_key": true, "tags": null
+    }] }));
+    p.secrets.servers.insert(
+        "src".into(),
+        backup::ServerSecretEntry {
+            passphrase: Some("new-pass".into()),
+            key_file_name: Some("id_new".into()),
+            key_data: Some(base64::engine::general_purpose::STANDARD.encode(&private)),
+        },
     );
-    exec(&db, &[insert.as_str()]).await;
-    let e = env(&dir);
-    let mut ctx = WriteCtx::default();
-    let staged = |ctx: &mut WriteCtx| {
-        ctx.cleanup.push(Cleanup::VpsKey { server_id: "s1".into(), staged: Some(k1.clone()), replaced: Some(k0.clone()) })
-    };
-    // Rolled back (the row still points at K0): the staged K1 goes; K0 and the unrelated K2 stay.
-    staged(&mut ctx);
-    run_cleanup(&e, &db, &mut ctx).await;
-    assert!(std::path::Path::new(&k0).exists() && !std::path::Path::new(&k1).exists());
-    assert!(std::path::Path::new(&k2).exists(), "never a file this sync didn't write or replace");
-    // Committed (the row points at K1): only the replaced K0 goes.
-    std::fs::write(&k1, "key").unwrap();
-    exec(&db, &[format!("UPDATE servers SET private_key_path = '{k1}' WHERE id = 's1'").as_str()]).await;
-    staged(&mut ctx);
-    run_cleanup(&e, &db, &mut ctx).await;
-    assert!(!std::path::Path::new(&k0).exists() && std::path::Path::new(&k1).exists() && std::path::Path::new(&k2).exists());
-    // A committed delete removes the key the row used — only that one.
-    exec(&db, &["DELETE FROM servers WHERE id = 's1'"]).await;
-    ctx.cleanup.push(Cleanup::VpsKey { server_id: "s1".into(), staged: None, replaced: Some(k1.clone()) });
-    run_cleanup(&e, &db, &mut ctx).await;
-    assert!(!std::path::Path::new(&k1).exists() && std::path::Path::new(&k2).exists());
+    let local = local_items(&e, &db, &effective(&cats, &p.categories), &K).await.unwrap();
+    let base = load_base(&db, SRC).await.unwrap();
+    let plan = build_plan(p, &cats, SRC, "mac-a", local, &base, &K);
+    let choices = all(&plan, Side::A);
+    let r = apply_plan(&e, &db, plan, &choices, "dev-b", &K, &store).await.unwrap();
+    assert!(r.warnings.is_empty() && r.history_id.is_some(), "{:?}", r.warnings);
+
+    let key = crate::secrets::get_server_key(&id).expect("key in the Keychain");
+    assert_eq!(key.file_name, "id_new");
+    assert_eq!(key.bytes().unwrap().as_slice(), private.as_slice());
+    assert_eq!(crate::secrets::get_server_secret(&id).passphrase.as_deref(), Some("new-pass"));
+    let q = |col: &str| format!("SELECT {col} FROM servers WHERE id = '{id}'");
+    assert_eq!(text(&db, &q("key_storage")).await.as_deref(), Some("keychain"));
+    assert_eq!(count(&db, &format!("SELECT COUNT(*) FROM servers WHERE id = '{id}' AND private_key_path IS NULL")).await, 1);
+    assert_eq!(text(&db, &q("public_key")).await, crate::ssh_keys::normalize_public_key(&public));
+    assert!(!dir.join("server-keys").exists(), "no key file is written");
+
+    // Undo: the previous key and passphrase come back.
+    let undo = undo_sync(&e, &db, &r.history_id.unwrap(), &K, &store).await.unwrap();
+    assert_eq!(undo.restored, 1, "{:?}", undo.warnings);
+    let key = crate::secrets::get_server_key(&id).unwrap();
+    assert_eq!((key.file_name.as_str(), key.bytes().unwrap().as_slice()), ("id_old", b"old-key-bytes".as_slice()));
+    assert_eq!(crate::secrets::get_server_secret(&id).passphrase.as_deref(), Some("old-pass"));
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&keys);
+}
+
+/// A settings backup file written by an older Devdy (managed key as `key_data` in the sealed
+/// secrets) restores the key into the Keychain, not into a file.
+#[tokio::test]
+async fn an_old_backup_restores_the_managed_key_into_the_keychain() {
+    use base64::Engine as _;
+    crate::secrets::use_memory_store_for_tests();
+    let db = test_db().await;
+    let label = format!("old-backup-{}", uuid::Uuid::new_v4());
+    let entry: backup::VpsEntry = serde_json::from_value(json!({
+        "id": "src-id", "label": label, "host": "h", "port": 2222, "username": "root",
+        "auth_method": "key", "managed_key": true
+    }))
+    .unwrap();
+    // The old format exactly as an older build wrote it.
+    let secret: backup::ServerSecretEntry = serde_json::from_value(json!({
+        "passphrase": null, "key_file_name": "id_rsa", "key_data": base64::engine::general_purpose::STANDARD.encode(b"legacy-key")
+    }))
+    .unwrap();
+    let r = backup::import_vps(&db, &entry, Some(&secret), true).await.unwrap();
+    assert_eq!(r, backup::Upsert::Created);
+    let id = text(&db, &format!("SELECT id FROM servers WHERE label = '{label}'")).await.unwrap();
+    let key = crate::secrets::get_server_key(&id).unwrap();
+    assert_eq!((key.file_name.as_str(), key.bytes().unwrap().as_slice()), ("id_rsa", b"legacy-key".as_slice()));
+    assert_eq!(text(&db, &format!("SELECT key_storage FROM servers WHERE id = '{id}'")).await.as_deref(), Some("keychain"));
+    assert_eq!(count(&db, &format!("SELECT COUNT(*) FROM servers WHERE id = '{id}' AND private_key_path IS NULL")).await, 1);
+    // Importing the same backup again changes nothing.
+    assert_eq!(backup::import_vps(&db, &entry, Some(&secret), true).await.unwrap(), backup::Upsert::Unchanged);
+    // A user key file stays a path.
+    let user: backup::VpsEntry = serde_json::from_value(json!({
+        "id": "u", "label": format!("{label}-user"), "host": "h", "port": 22, "username": "u",
+        "auth_method": "key", "private_key_path": "/Users/u/.ssh/id_ed25519"
+    }))
+    .unwrap();
+    backup::import_vps(&db, &user, None, true).await.unwrap();
+    let q = format!("SELECT key_storage || ':' || private_key_path FROM servers WHERE label = '{label}-user'");
+    assert_eq!(text(&db, &q).await.as_deref(), Some("file:/Users/u/.ssh/id_ed25519"));
 }
 
 /// #1: after a side effect may have happened, a failure — even a compare-and-swap mismatch —

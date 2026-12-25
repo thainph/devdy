@@ -1,7 +1,7 @@
 // Pure helpers behind the Servers screen: sidebar filtering (search, tag,
 // status) and grouping by first tag, the status summary chips, a row's
-// `user@host` line, the tag-chip editor's parsing, the SSH command the detail
-// pane and the row's Copy SSH copy, and the "Test all" summary.
+// `user@host` line, the tag-chip editor's parsing, the key storage label, the
+// SSH command the row's Copy SSH copies, and the "Test all" summary.
 import { groupRows, haystack, matchesSearch, splitTags, type RowGroup } from './listGroups.ts'
 
 export type ServerStatus = 'online' | 'offline' | 'unknown'
@@ -99,22 +99,44 @@ function quotePath(path: string): string {
 
 /**
  * The terminal command for a saved server: `-p` only off the default 22, and
- * `-i <key>` for key auth — `private_key_path` is the real file (the copy Devdy
- * keeps in its app data, or a path restored as-is), the same one Devdy's own
- * test passes to `ssh -i`. Agent auth needs no `-i`; a passphrase never goes in.
+ * `-i <key>` only for a key that is the user's own file (`key_storage` 'file').
+ * A Keychain key has no file to point at (load it into an agent first); agent
+ * auth needs no `-i`; a passphrase never goes in.
  */
 export function sshCommand(
   server: Pick<ServerLike, 'host' | 'port' | 'username'> & {
     auth_method?: 'agent' | 'key'
     private_key_path?: string | null
+    key_storage?: 'keychain' | 'file' | null
   },
 ): string {
   const parts = ['ssh']
-  const key = server.auth_method === 'key' ? server.private_key_path?.trim() : ''
+  const key = server.auth_method === 'key' && server.key_storage !== 'keychain' ? server.private_key_path?.trim() : ''
   if (key) parts.push('-i', quotePath(key))
   if (server.port !== 22) parts.push('-p', String(server.port))
   parts.push(shellQuote(`${server.username}@${server.host}`))
   return parts.join(' ')
+}
+
+/** What the detail pane says about a key-auth server's private key. */
+export type KeyState = 'keychain' | 'keychainMissing' | 'file' | 'fileMissing' | 'none'
+
+export interface KeyLike {
+  auth_method: string
+  key_storage?: 'keychain' | 'file' | null
+  key_present?: boolean
+}
+
+export function keyState(server: KeyLike): KeyState {
+  if (server.auth_method !== 'key') return 'none'
+  if (server.key_storage === 'keychain') return server.key_present ? 'keychain' : 'keychainMissing'
+  if (server.key_storage === 'file') return server.key_present ? 'file' : 'fileMissing'
+  return 'none'
+}
+
+/** A key stored without a passphrase deserves a (soft) warning; unknown → no warning. */
+export function keyNeedsPassphraseWarning(server: KeyLike & { key_encrypted?: boolean | null }): boolean {
+  return keyState(server) === 'keychain' && server.key_encrypted === false
 }
 
 /** Counts the results of a "Test all" run (a rejected test counts as offline). */

@@ -10,6 +10,8 @@ import {
   filterServers,
   groupServers,
   joinTags,
+  keyNeedsPassphraseWarning,
+  keyState,
   serverStatus,
   serverTarget,
   shellQuote,
@@ -102,6 +104,23 @@ test('joinTags stores a comma-separated string or null', () => {
   assert.equal(joinTags([]), null)
 })
 
+test('keyState tells where the private key lives', () => {
+  assert.equal(keyState({ auth_method: 'agent', key_storage: null }), 'none')
+  assert.equal(keyState({ auth_method: 'key', key_storage: 'keychain', key_present: true }), 'keychain')
+  assert.equal(keyState({ auth_method: 'key', key_storage: 'keychain', key_present: false }), 'keychainMissing')
+  assert.equal(keyState({ auth_method: 'key', key_storage: 'file', key_present: true }), 'file')
+  assert.equal(keyState({ auth_method: 'key', key_storage: 'file', key_present: false }), 'fileMissing')
+  assert.equal(keyState({ auth_method: 'key' }), 'none')
+})
+
+test('keyNeedsPassphraseWarning only for a Keychain key known to be unencrypted', () => {
+  const k = { auth_method: 'key', key_storage: 'keychain', key_present: true }
+  assert.equal(keyNeedsPassphraseWarning({ ...k, key_encrypted: false }), true)
+  assert.equal(keyNeedsPassphraseWarning({ ...k, key_encrypted: true }), false)
+  assert.equal(keyNeedsPassphraseWarning({ ...k, key_encrypted: null }), false)
+  assert.equal(keyNeedsPassphraseWarning({ auth_method: 'key', key_storage: 'file', key_present: true, key_encrypted: false }), false)
+})
+
 test('sshCommand adds -p only off port 22', () => {
   assert.equal(sshCommand({ host: '1.2.3.4', port: 22, username: 'ops' }), 'ssh ops@1.2.3.4')
   assert.equal(sshCommand({ host: '1.2.3.4', port: 2222, username: 'ops' }), 'ssh -p 2222 ops@1.2.3.4')
@@ -121,6 +140,11 @@ test('sshCommand adds -i for key auth only', () => {
   assert.equal(sshCommand({ ...base, auth_method: 'agent', private_key_path: '/keys/k' }), 'ssh root@vps.example.com')
   assert.equal(sshCommand({ ...base, auth_method: 'key', private_key_path: null }), 'ssh root@vps.example.com')
   assert.equal(sshCommand({ ...base, auth_method: 'key', private_key_path: '  ' }), 'ssh root@vps.example.com')
+  // A Keychain key has no file to point at.
+  assert.equal(
+    sshCommand({ ...base, auth_method: 'key', key_storage: 'keychain', private_key_path: '/keys/k' }),
+    'ssh root@vps.example.com',
+  )
 })
 
 test('sshCommand quotes key paths for the shell', () => {
