@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // Right pane of the Servers screen: one server's form (or a new draft when
 // `server` is null), edited inline and saved with Save / ⌘/Ctrl+S. The header
-// title follows the Label field, like the Skills pane.
+// title follows the Label field, like the Skills pane, and the meta line its
+// tags and auth method. Above the form, a status card (last check + Test), the
+// last test's outcome and the SSH command with Copy.
 // The host keys this component per selection, so the form is seeded once from
 // the props and later store refreshes (e.g. a test updating the status) never
 // overwrite what is being typed. Tests and deletes go through the host, which
@@ -10,7 +12,7 @@ import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { open } from '@tauri-apps/plugin-dialog'
 import {
-  AlertCircle, CheckCircle2, Copy, CopyPlus, KeyRound, Loader2, MoreHorizontal, Plug, Trash2, Upload, X, XCircle,
+  AlertCircle, CheckCircle2, CopyPlus, KeyRound, Loader2, MoreHorizontal, Plug, Trash2, Upload, X, XCircle,
 } from 'lucide-vue-next'
 import { Banner, Button, DropdownItem, DropdownMenu, DropdownSeparator, Input, SegmentedControl } from '@/components/ui'
 import DetailHeader from '@/components/listDetail/DetailHeader.vue'
@@ -18,7 +20,7 @@ import DetailSection from '@/components/listDetail/DetailSection.vue'
 import { useToast } from '@/composables/useToast'
 import { relativeAge } from '@/lib/itemText'
 import { splitTags } from '@/lib/listGroups'
-import { addTags, joinTags, serverStatus, sshCommand } from '@/lib/serverRows'
+import { addTags, joinTags, serverStatus, sshCommand, type ServerStatus } from '@/lib/serverRows'
 import {
   useServersStore,
   type AuthMethod,
@@ -254,17 +256,39 @@ function onKeydown(e: KeyboardEvent) {
 
 // ── Header ──────────────────────────────────────────────────────────────────
 
+// Follows the form, like the title.
 const meta = computed(() => {
-  const s = props.server
-  if (!s) return t('servers.detail.unsavedMeta')
-  const status = serverStatus(s)
-  const parts = [
-    `${s.username}@${s.host}:${s.port}`,
-    status === 'unknown' ? t('servers.list.status.notChecked') : t(`servers.list.status.${status}`),
-  ]
-  if (s.last_checked_at) parts.push(t('servers.detail.checked', { age: relativeAge(s.last_checked_at) }))
-  return parts.join(' · ')
+  if (!props.server) return t('servers.detail.unsavedMeta')
+  const tagText = tags.value.length > 0 ? tags.value.join(', ') : t('servers.detail.noTags')
+  return `${tagText} · ${t(isKey.value ? 'servers.detail.authKey' : 'servers.detail.authAgent')}`
 })
+
+// ── Status card ─────────────────────────────────────────────────────────────
+
+/** The saved server's last check (a draft has none yet). */
+const status = computed<ServerStatus>(() => (props.server ? serverStatus(props.server) : 'unknown'))
+
+const statusTitle = computed(() => {
+  if (props.testing) return t('servers.editor.testing')
+  return status.value === 'unknown' ? t('servers.list.status.notChecked') : t(`servers.list.status.${status.value}`)
+})
+
+const statusLine = computed(() => {
+  const s = props.server
+  if (!s) return t('servers.editor.saveFirstThenTest')
+  if (props.testing) return t('servers.detail.testingHint')
+  return s.last_checked_at
+    ? t('servers.detail.checked', { age: relativeAge(s.last_checked_at) })
+    : t('servers.detail.neverChecked')
+})
+
+// Full class strings so Tailwind can see them; testing reads as neutral.
+const STATUS_TONE: Record<ServerStatus, { card: string; title: string; dot: string }> = {
+  online: { card: 'bg-success/10', title: 'text-success', dot: 'bg-success' },
+  offline: { card: 'bg-destructive/10', title: 'text-destructive', dot: 'bg-destructive' },
+  unknown: { card: 'bg-muted', title: 'text-foreground', dot: 'border-2 border-subtle-foreground' },
+}
+const tone = computed(() => STATUS_TONE[props.testing ? 'unknown' : status.value])
 
 async function copySsh() {
   if (!props.server) return
@@ -276,7 +300,7 @@ async function copySsh() {
   }
 }
 
-const labelClass = 'text-meta font-medium text-muted-foreground uppercase tracking-wider'
+const labelClass = 'text-meta font-medium text-muted-foreground'
 /** Prefix for the field / error-message ids that tie labels and errors to inputs. */
 const fid = useId()
 </script>
@@ -295,10 +319,6 @@ const fid = useId()
               <MoreHorizontal class="h-3.5 w-3.5" :stroke-width="1.75" />
             </Button>
           </template>
-          <DropdownItem @click="copySsh">
-            <Copy class="h-3.5 w-3.5" :stroke-width="1.75" />
-            {{ t('servers.detail.copySsh') }}
-          </DropdownItem>
           <DropdownItem @click="emit('duplicate')">
             <CopyPlus class="h-3.5 w-3.5" :stroke-width="1.75" />
             {{ t('servers.detail.duplicate') }}
@@ -314,6 +334,46 @@ const fid = useId()
 
     <div class="min-h-0 flex-1 overflow-y-auto px-5">
       <div class="max-w-2xl">
+        <!-- Status: the saved server's last check and Test (a draft has to be
+             saved first), then this session's last test outcome. -->
+        <div class="mt-4 flex items-center gap-3 rounded-lg px-3.5 py-3" :class="tone.card">
+          <Loader2 v-if="testing" class="h-3.5 w-3.5 shrink-0 animate-spin text-primary" :stroke-width="2.5" aria-hidden="true" />
+          <span v-else class="h-3.5 w-3.5 shrink-0 rounded-full" :class="tone.dot" aria-hidden="true" />
+          <div class="min-w-0 flex-1" role="status">
+            <div class="text-sm font-semibold" :class="tone.title">{{ statusTitle }}</div>
+            <p class="text-meta text-muted-foreground">{{ statusLine }}</p>
+          </div>
+          <Button
+            variant="outline"
+            size="xs"
+            class="shrink-0"
+            :disabled="isNew || testing"
+            :title="isNew ? t('servers.editor.saveFirst') : t('servers.list.testTitle')"
+            @click="emit('test')"
+          >
+            <Loader2 v-if="testing" class="h-3 w-3 animate-spin" :stroke-width="2" />
+            <Plug v-else class="h-3 w-3" :stroke-width="1.75" />
+            {{ testing ? t('servers.editor.testing') : t('servers.detail.test') }}
+          </Button>
+        </div>
+        <Banner
+          v-if="!isNew && testResult && !testing"
+          class="mt-2"
+          :tone="testResult.ok ? 'success' : 'destructive'"
+          :icon="testResult.ok ? CheckCircle2 : XCircle"
+        >
+          {{ testResult.code && te(`servers.testError.${testResult.code}`) ? t(`servers.testError.${testResult.code}`) : testResult.message }}
+        </Banner>
+
+        <!-- SSH command of the saved settings (read-only), with Copy. -->
+        <div v-if="server" class="mt-2.5 flex items-center gap-2 rounded-md border border-border bg-muted/30 py-1 pl-2.5 pr-1">
+          <span class="sr-only">{{ t('servers.detail.sshCommand') }}</span>
+          <code class="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs">{{ sshCommand(server) }}</code>
+          <Button variant="outline" size="xs" class="shrink-0" :title="t('servers.detail.copySsh')" @click="copySsh">
+            {{ t('servers.detail.copy') }}
+          </Button>
+        </div>
+
         <!-- Connection -->
         <DetailSection :title="t('servers.editor.connection')">
           <div class="space-y-1.5">
@@ -328,47 +388,51 @@ const fid = useId()
             />
             <p v-if="fieldError('label')" :id="`${fid}-label-err`" class="text-meta text-destructive">{{ fieldError('label') }}</p>
           </div>
-          <div class="flex gap-3">
-            <div class="flex-1 space-y-1.5">
-              <label :for="`${fid}-host`" :class="labelClass">{{ t('servers.editor.host') }}</label>
-              <Input
-                :id="`${fid}-host`"
-                v-model="host"
-                size="sm"
-                :placeholder="t('servers.editor.hostPlaceholder')"
-                class="font-mono"
-                :invalid="!!fieldError('host')"
-                :aria-describedby="fieldError('host') ? `${fid}-host-err` : undefined"
-              />
-              <p v-if="fieldError('host')" :id="`${fid}-host-err`" class="text-meta text-destructive">{{ fieldError('host') }}</p>
+          <!-- Host · User · Port on one row (host wide, port narrow); narrow
+               panes put User on its own row below. -->
+          <div class="@container">
+            <div class="grid grid-cols-[minmax(0,1fr)_6rem] gap-3 @md:grid-cols-[minmax(0,1fr)_minmax(0,0.7fr)_6rem]">
+              <div class="space-y-1.5">
+                <label :for="`${fid}-host`" :class="labelClass">{{ t('servers.editor.host') }}</label>
+                <Input
+                  :id="`${fid}-host`"
+                  v-model="host"
+                  size="sm"
+                  :placeholder="t('servers.editor.hostPlaceholder')"
+                  class="font-mono"
+                  :invalid="!!fieldError('host')"
+                  :aria-describedby="fieldError('host') ? `${fid}-host-err` : undefined"
+                />
+                <p v-if="fieldError('host')" :id="`${fid}-host-err`" class="text-meta text-destructive">{{ fieldError('host') }}</p>
+              </div>
+              <div class="order-last col-span-full space-y-1.5 @md:order-none @md:col-span-1">
+                <label :for="`${fid}-user`" :class="labelClass">{{ t('servers.editor.username') }}</label>
+                <Input
+                  :id="`${fid}-user`"
+                  v-model="username"
+                  size="sm"
+                  :placeholder="t('servers.editor.usernamePlaceholder')"
+                  class="font-mono"
+                  :invalid="!!fieldError('username')"
+                  :aria-describedby="fieldError('username') ? `${fid}-user-err` : undefined"
+                />
+                <p v-if="fieldError('username')" :id="`${fid}-user-err`" class="text-meta text-destructive">{{ fieldError('username') }}</p>
+              </div>
+              <div class="space-y-1.5">
+                <label :for="`${fid}-port`" :class="labelClass">{{ t('servers.editor.port') }}</label>
+                <Input
+                  :id="`${fid}-port`"
+                  v-model="port"
+                  size="sm"
+                  type="number"
+                  placeholder="22"
+                  class="font-mono"
+                  :invalid="!!fieldError('port')"
+                  :aria-describedby="fieldError('port') ? `${fid}-port-err` : undefined"
+                />
+              </div>
             </div>
-            <div class="w-24 space-y-1.5">
-              <label :for="`${fid}-port`" :class="labelClass">{{ t('servers.editor.port') }}</label>
-              <Input
-                :id="`${fid}-port`"
-                v-model="port"
-                size="sm"
-                type="number"
-                placeholder="22"
-                class="font-mono"
-                :invalid="!!fieldError('port')"
-                :aria-describedby="fieldError('port') ? `${fid}-port-err` : undefined"
-              />
-            </div>
-          </div>
-          <p v-if="fieldError('port')" :id="`${fid}-port-err`" class="-mt-1.5 text-meta text-destructive">{{ fieldError('port') }}</p>
-          <div class="space-y-1.5">
-            <label :for="`${fid}-user`" :class="labelClass">{{ t('servers.editor.username') }}</label>
-            <Input
-              :id="`${fid}-user`"
-              v-model="username"
-              size="sm"
-              :placeholder="t('servers.editor.usernamePlaceholder')"
-              class="font-mono"
-              :invalid="!!fieldError('username')"
-              :aria-describedby="fieldError('username') ? `${fid}-user-err` : undefined"
-            />
-            <p v-if="fieldError('username')" :id="`${fid}-user-err`" class="text-meta text-destructive">{{ fieldError('username') }}</p>
+            <p v-if="fieldError('port')" :id="`${fid}-port-err`" class="mt-1.5 text-meta text-destructive">{{ fieldError('port') }}</p>
           </div>
         </DetailSection>
 
@@ -463,38 +527,6 @@ const fid = useId()
               @blur="commitTagInput"
             >
           </div>
-        </DetailSection>
-
-        <!-- Test connection (same row layout as the MCP detail's Status section):
-             tests the saved server, so a draft has to be saved first. -->
-        <DetailSection :title="t('servers.list.testTitle')">
-          <div class="flex items-center gap-3">
-            <div class="min-w-0 flex-1">
-              <div class="text-xs font-medium">{{ t('servers.detail.lastTest') }}</div>
-              <p class="text-meta text-muted-foreground">
-                {{ isNew ? t('servers.editor.saveFirstThenTest') : testing ? t('servers.editor.testing') : testResult ? t('servers.detail.testHint') : t('servers.detail.notTested') }}
-              </p>
-            </div>
-            <Button
-              variant="outline"
-              size="xs"
-              class="shrink-0"
-              :disabled="isNew || testing"
-              :title="isNew ? t('servers.editor.saveFirst') : t('servers.list.testTitle')"
-              @click="emit('test')"
-            >
-              <Loader2 v-if="testing" class="h-3 w-3 animate-spin" :stroke-width="2" />
-              <Plug v-else class="h-3 w-3" :stroke-width="1.75" />
-              {{ testing ? t('servers.editor.testing') : t('servers.detail.test') }}
-            </Button>
-          </div>
-          <Banner
-            v-if="!isNew && testResult"
-            :tone="testResult.ok ? 'success' : 'destructive'"
-            :icon="testResult.ok ? CheckCircle2 : XCircle"
-          >
-            {{ testResult.code && te(`servers.testError.${testResult.code}`) ? t(`servers.testError.${testResult.code}`) : testResult.message }}
-          </Banner>
         </DetailSection>
       </div>
     </div>

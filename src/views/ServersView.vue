@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // Servers screen, laid out like the Notes window: the sidebar lists the VPS
 // servers (search; tag filter, sort and folders by first tag in the search
-// menu; Test all in ⋯) and the
-// right pane edits the selected one inline (ServerDetail). The selection lives
+// menu; status chips under the search box; Test all in the header; each row's
+// status dot and last check, with Test / Copy SSH on hover) and the right pane
+// edits the selected one inline (ServerDetail). The selection lives
 // in the URL query — `?id=<id>` a server, `?new=1` a blank draft — so a
 // reload reopens it.
 import { computed, onMounted, reactive, ref, watch } from 'vue'
@@ -10,8 +11,8 @@ import { byNewest, byText, splitTags, type ListSort } from '@/lib/listGroups'
 import type { ListFilterDef, ListFilterValues } from '@/lib/listSidebarView'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { Activity, HardDrive } from 'lucide-vue-next'
-import { DropdownItem } from '@/components/ui'
+import { Activity, Copy, HardDrive, Loader2, Plug } from 'lucide-vue-next'
+import { Button } from '@/components/ui'
 import { provideListPane } from '@/composables/useListPane'
 import ListDetailSidebar from '@/components/listDetail/ListDetailSidebar.vue'
 import DetailEmpty from '@/components/listDetail/DetailEmpty.vue'
@@ -19,11 +20,17 @@ import ServerDetail, { type ServerPrefill } from '@/components/servers/ServerDet
 import { useActivatedRefresh } from '@/composables/useActivatedRefresh'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
+import { relativeAge } from '@/lib/itemText'
 import {
   allServerTags,
+  countStatuses,
   filterServers,
   groupServers,
+  serverStatus,
+  serverTarget,
+  sshCommand,
   summarizeTests,
+  type ServerStatus,
 } from '@/lib/serverRows'
 import { useServersStore, type TestConnectionResult, type VpsServer } from '@/stores/servers'
 
@@ -60,9 +67,32 @@ const filterDefs = computed<ListFilterDef[]>(() => {
   }]
 })
 
+/** The status chip pressed under the search box: '' = every status. Kept out of
+ * `filters` (no menu section), so it survives the menu's prune and reset. */
+const statusFilter = ref<ServerStatus | ''>('')
+
+/** Search + tag only: the chips count what the list would show for each status. */
+const searched = computed(() =>
+  filterServers(store.items, { search: search.value, tag: filters.value.tag ?? '' }),
+)
+
+const statusCounts = computed(() => countStatuses(searched.value))
+
+// A chip with nothing to count is hidden, unless it is the one pressed (so it
+// can still be released).
+const statusChips = computed(() =>
+  (['online', 'offline', 'unknown'] as const)
+    .map((status) => ({ status, count: statusCounts.value[status] }))
+    .filter((c) => c.count > 0 || c.status === statusFilter.value),
+)
+
+function toggleStatus(status: ServerStatus) {
+  statusFilter.value = statusFilter.value === status ? '' : status
+}
+
 const groups = computed(() =>
   groupServers(
-    filterServers(store.items, { search: search.value, tag: filters.value.tag ?? '' }),
+    statusFilter.value ? searched.value.filter((s) => serverStatus(s) === statusFilter.value) : searched.value,
     t('servers.list.untagged'),
   ),
 )
@@ -222,6 +252,42 @@ async function runTest(id: string): Promise<TestConnectionResult> {
   }
 }
 
+/** A row's hover Test: the dot shows the outcome; a toast names it too, since
+ * the server may not be the one open in the detail pane. */
+async function testRow(server: VpsServer) {
+  if (testingIds.has(server.id)) return
+  try {
+    const result = await runTest(server.id)
+    const status = t(`servers.list.status.${result.ok ? 'online' : 'offline'}`)
+    const message = t('servers.list.toast.testResult', { label: server.label, status })
+    if (result.ok) toast.success(message)
+    else toast.error(message)
+  } catch (e) {
+    toast.error(String(e))
+  }
+}
+
+async function copySsh(server: VpsServer) {
+  try {
+    await navigator.clipboard.writeText(sshCommand(server))
+    toast.success(t('servers.detail.sshCopied'))
+  } catch (e) {
+    toast.error(String(e))
+  }
+}
+
+/** A row's right-hand note: when it was last checked. */
+function checkedLabel(server: VpsServer): string {
+  if (testingIds.has(server.id)) return t('servers.editor.testing')
+  return server.last_checked_at ? relativeAge(server.last_checked_at) : t('servers.list.status.notChecked')
+}
+
+const DOT_CLASS: Record<ServerStatus, string> = {
+  online: 'bg-success',
+  offline: 'bg-destructive',
+  unknown: 'border-[1.5px] border-subtle-foreground',
+}
+
 async function testSelected() {
   if (!selectedId.value) return
   // The detail pane shows the outcome inline.
@@ -286,22 +352,89 @@ async function handleDelete(server: VpsServer) {
       :empty-store="loaded && store.items.length === 0"
       :empty-title="t('servers.list.empty.title')"
       :empty-hint="t('servers.list.empty.hint')"
-      :busy="testingAll ? t('servers.list.testAll') : null"
+      row-actions-overlay
       @select="select"
       @add="openDraft(null)"
       @reload="refresh"
     >
-      <template #menu>
-        <DropdownItem :disabled="testingAll || store.items.length === 0" @click="testAll">
-          <Activity class="h-3.5 w-3.5" :stroke-width="1.75" />
-          {{ t('servers.list.testAll') }}
-        </DropdownItem>
+      <!-- Test all, in plain sight; its spinner doubles as the busy indicator. -->
+      <template #header-actions>
+        <Button
+          variant="outline"
+          size="xs"
+          class="shrink-0"
+          :disabled="testingAll || store.items.length === 0"
+          :title="t('servers.list.testAll')"
+          @click="testAll"
+        >
+          <Loader2 v-if="testingAll" class="h-3 w-3 animate-spin" :stroke-width="2" />
+          <Activity v-else class="h-3 w-3" :stroke-width="1.75" />
+          {{ t('servers.list.testAllShort') }}
+        </Button>
+      </template>
+      <template v-if="statusChips.length > 0" #below-search>
+        <div class="flex flex-wrap gap-1.5" role="group" :aria-label="t('servers.list.statusFilter')">
+          <button
+            v-for="c in statusChips"
+            :key="c.status"
+            type="button"
+            class="flex cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-2xs tabular-nums transition-colors"
+            :class="statusFilter === c.status
+              ? 'border-transparent bg-primary/10 text-foreground'
+              : 'border-border/60 text-muted-foreground hover:bg-accent/50 hover:text-foreground'"
+            :aria-pressed="statusFilter === c.status"
+            @click="toggleStatus(c.status)"
+          >
+            <span class="h-2 w-2 shrink-0 rounded-full" :class="DOT_CLASS[c.status]" aria-hidden="true" />
+            {{ t(`servers.list.summary.${c.status}`, { n: c.count }) }}
+          </button>
+        </div>
       </template>
       <template #row="{ row }">
-        <span class="min-w-0 truncate text-sm font-medium leading-snug">{{ row.label }}</span>
-        <span class="mt-1 truncate font-mono text-meta text-subtle-foreground">
-          {{ row.username }}@{{ row.host }}:{{ row.port }}
+        <span class="flex w-full min-w-0 items-center gap-1.5">
+          <Loader2
+            v-if="testingIds.has(row.id)"
+            class="h-2.5 w-2.5 shrink-0 animate-spin text-primary"
+            :stroke-width="2.5"
+            aria-hidden="true"
+          />
+          <span v-else class="h-2 w-2 shrink-0 rounded-full" :class="DOT_CLASS[serverStatus(row)]" aria-hidden="true" />
+          <span class="sr-only">
+            {{ testingIds.has(row.id)
+              ? t('servers.editor.testing')
+              : t(`servers.list.status.${serverStatus(row) === 'unknown' ? 'notChecked' : serverStatus(row)}`) }}
+          </span>
+          <span class="min-w-0 flex-1 truncate text-sm font-medium leading-snug">{{ row.label }}</span>
+          <span
+            class="shrink-0 text-2xs"
+            :class="serverStatus(row) === 'offline' && !testingIds.has(row.id) ? 'text-destructive' : 'text-subtle-foreground'"
+          >
+            {{ checkedLabel(row) }}
+          </span>
         </span>
+        <span class="mt-1 truncate pl-3.5 font-mono text-meta text-subtle-foreground">{{ serverTarget(row) }}</span>
+      </template>
+      <!-- Outside the row's click area, so they never select it. -->
+      <template #row-actions="{ row }">
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          :disabled="testingIds.has(row.id)"
+          :title="t('servers.list.testTitle')"
+          :aria-label="t('servers.list.testTitle')"
+          @click="testRow(row)"
+        >
+          <Plug class="h-3 w-3" :stroke-width="1.75" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          :title="t('servers.detail.copySsh')"
+          :aria-label="t('servers.detail.copySsh')"
+          @click="copySsh(row)"
+        >
+          <Copy class="h-3 w-3" :stroke-width="1.75" />
+        </Button>
       </template>
     </ListDetailSidebar>
 

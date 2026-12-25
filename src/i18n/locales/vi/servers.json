@@ -16,12 +16,20 @@
     },
     "toast": {
       "deleted": "Đã xóa",
-      "testAllSummary": "{online} trực tuyến / {offline} ngoại tuyến"
+      "testAllSummary": "{online} trực tuyến / {offline} ngoại tuyến",
+      "testResult": "{label}: {status}"
     },
     "searchPlaceholder": "Tìm nhãn, host, user, thẻ",
     "untagged": "Chưa gắn thẻ",
     "testAll": "Kiểm tra tất cả kết nối",
-    "noSelection": "Chọn một server, hoặc tạo server mới"
+    "noSelection": "Chọn một server, hoặc tạo server mới",
+    "testAllShort": "Kiểm tra hết",
+    "statusFilter": "Lọc theo trạng thái",
+    "summary": {
+      "online": "{n} trực tuyến",
+      "offline": "{n} ngoại tuyến",
+      "unknown": "{n} chưa kiểm tra"
+    }
   },
   "editor": {
     "saving": "Đang lưu…",
@@ -77,13 +85,17 @@
     "copyLabel": "{label} bản sao",
     "tagsHint": "Thẻ đầu tiên dùng để nhóm server ở thanh bên.",
     "tagsPlaceholder": "Thêm thẻ (Enter hoặc dấu phẩy)",
-    "testHint": "Kiểm tra SSH với cấu hình đã lưu.",
-    "lastTest": "Kết quả kiểm tra gần nhất",
-    "notTested": "Chưa kiểm tra trong phiên này.",
     "discardTitle": "Bỏ thay đổi?",
     "discardMessage": "Server này có thay đổi chưa lưu. Bỏ các thay đổi đó?",
     "discard": "Bỏ thay đổi",
-    "saveHint": "Lưu (⌘/Ctrl+S)"
+    "saveHint": "Lưu (⌘/Ctrl+S)",
+    "noTags": "Chưa có thẻ",
+    "authAgent": "SSH agent",
+    "authKey": "Private key",
+    "testingHint": "Đang thử kết nối SSH…",
+    "neverChecked": "Chưa kiểm tra lần nào",
+    "sshCommand": "Lệnh SSH",
+    "copy": "Sao chép"
   },
   "testError": {
     "key_missing": "Không có file private key trên máy này. Hãy chọn lại key (server đồng bộ từ máy khác cần đồng bộ cả key, hoặc key phải nằm đúng đường dẫn đó).",

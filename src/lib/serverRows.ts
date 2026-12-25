@@ -1,6 +1,7 @@
 // Pure helpers behind the Servers screen: sidebar filtering (search, tag,
-// status) and grouping by first tag, the tag-chip editor's parsing, the SSH
-// command for the ⋯ menu, and the "Test all" summary.
+// status) and grouping by first tag, the status summary chips, a row's
+// `user@host` line, the tag-chip editor's parsing, the SSH command the detail
+// pane and the row's Copy SSH copy, and the "Test all" summary.
 import { groupRows, haystack, matchesSearch, splitTags, type RowGroup } from './listGroups.ts'
 
 export type ServerStatus = 'online' | 'offline' | 'unknown'
@@ -20,6 +21,8 @@ export interface ServerFilters {
   search: string
   /** '' = every tag. */
   tag: string
+  /** '' or omitted = every status. */
+  status?: ServerStatus | ''
 }
 
 /** A never-tested server (null status) counts as unknown. */
@@ -30,12 +33,28 @@ export function serverStatus(server: Pick<ServerLike, 'status'>): ServerStatus {
 export function matchesServer(server: ServerLike, filters: ServerFilters): boolean {
   const tags = splitTags(server.tags)
   if (filters.tag && !tags.includes(filters.tag)) return false
+  if (filters.status && serverStatus(server) !== filters.status) return false
   const hay = haystack(server.label, server.host, server.username, ...tags)
   return matchesSearch(hay, filters.search)
 }
 
 export function filterServers<T extends ServerLike>(servers: readonly T[], filters: ServerFilters): T[] {
   return servers.filter((s) => matchesServer(s, filters))
+}
+
+export type ServerStatusCounts = Record<ServerStatus, number>
+
+/** How many servers are online / offline / never checked (the sidebar's summary chips). */
+export function countStatuses(servers: readonly Pick<ServerLike, 'status'>[]): ServerStatusCounts {
+  const counts: ServerStatusCounts = { online: 0, offline: 0, unknown: 0 }
+  for (const s of servers) counts[serverStatus(s)]++
+  return counts
+}
+
+/** A row's second line: `user@host`, with `:port` only off the default 22. */
+export function serverTarget(server: Pick<ServerLike, 'host' | 'port' | 'username'>): string {
+  const target = `${server.username}@${server.host}`
+  return server.port === 22 ? target : `${target}:${server.port}`
 }
 
 /** Every tag in use, A–Z. */
@@ -63,8 +82,39 @@ export function joinTags(tags: readonly string[]): string | null {
   return clean.length > 0 ? clean.join(', ') : null
 }
 
-export function sshCommand(server: Pick<ServerLike, 'host' | 'port' | 'username'>): string {
-  return `ssh -p ${server.port} ${server.username}@${server.host}`
+/** Characters a POSIX shell takes literally, so a word made of them needs no quotes. */
+const SHELL_SAFE = /^[A-Za-z0-9_@%+=:,./-]+$/
+
+/** `value` as one shell word: bare when safe, else single-quoted (`'` → `'\''`). */
+export function shellQuote(value: string): string {
+  if (SHELL_SAFE.test(value)) return value
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+/** A key path as a shell word; a stored leading `~/` stays outside the quotes so
+ * the terminal still expands it (Devdy's own copies are absolute paths). */
+function quotePath(path: string): string {
+  return path.startsWith('~/') ? `~/${shellQuote(path.slice(2))}` : shellQuote(path)
+}
+
+/**
+ * The terminal command for a saved server: `-p` only off the default 22, and
+ * `-i <key>` for key auth — `private_key_path` is the real file (the copy Devdy
+ * keeps in its app data, or a path restored as-is), the same one Devdy's own
+ * test passes to `ssh -i`. Agent auth needs no `-i`; a passphrase never goes in.
+ */
+export function sshCommand(
+  server: Pick<ServerLike, 'host' | 'port' | 'username'> & {
+    auth_method?: 'agent' | 'key'
+    private_key_path?: string | null
+  },
+): string {
+  const parts = ['ssh']
+  const key = server.auth_method === 'key' ? server.private_key_path?.trim() : ''
+  if (key) parts.push('-i', quotePath(key))
+  if (server.port !== 22) parts.push('-p', String(server.port))
+  parts.push(shellQuote(`${server.username}@${server.host}`))
+  return parts.join(' ')
 }
 
 /** Counts the results of a "Test all" run (a rejected test counts as offline). */

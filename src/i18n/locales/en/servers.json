@@ -16,12 +16,20 @@
     },
     "toast": {
       "deleted": "Deleted",
-      "testAllSummary": "{online} online / {offline} offline"
+      "testAllSummary": "{online} online / {offline} offline",
+      "testResult": "{label}: {status}"
     },
     "searchPlaceholder": "Search label, host, user, tag",
     "untagged": "Untagged",
     "testAll": "Test all connections",
-    "noSelection": "Select a server, or create a new one"
+    "noSelection": "Select a server, or create a new one",
+    "testAllShort": "Test all",
+    "statusFilter": "Filter by status",
+    "summary": {
+      "online": "{n} online",
+      "offline": "{n} offline",
+      "unknown": "{n} not checked"
+    }
   },
   "editor": {
     "saving": "Saving…",
@@ -77,13 +85,17 @@
     "copyLabel": "{label} copy",
     "tagsHint": "The first tag groups the server in the sidebar.",
     "tagsPlaceholder": "Add a tag (Enter or comma)",
-    "testHint": "Tests SSH with the saved settings.",
-    "lastTest": "Last test result",
-    "notTested": "Not tested yet in this session.",
     "discardTitle": "Discard changes?",
     "discardMessage": "This server has unsaved changes. Discard them?",
     "discard": "Discard",
-    "saveHint": "Save (⌘/Ctrl+S)"
+    "saveHint": "Save (⌘/Ctrl+S)",
+    "noTags": "No tags",
+    "authAgent": "SSH agent",
+    "authKey": "Private key",
+    "testingHint": "Trying an SSH connection…",
+    "neverChecked": "Never checked",
+    "sshCommand": "SSH command",
+    "copy": "Copy"
   },
   "testError": {
     "key_missing": "The private key file is not on this machine. Pick the key again (servers synced from another machine need the key synced too, or a key at the same path).",

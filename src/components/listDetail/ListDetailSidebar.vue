@@ -14,7 +14,10 @@
 // host's sorts, "Group by …" and "Reset to defaults". The "+ New" ▾ holds
 // `newItemLabel` plus the host's other ways to add (`#create`: import…), then
 // Reload, the host's list actions (`#menu`) and Hide the list. `busy` spins a small
-// icon in the header while such an action runs.
+// icon in the header while such an action runs; `#header-actions` puts a
+// list action in plain sight before "+ New" (Servers' Test all), and
+// `#below-search` adds a strip between the search box and the list (Servers'
+// status chips).
 //
 // Sort and folders are remembered in localStorage under `${collapseKey}.view`
 // (lib/listSidebarView), the collapsed folders under `collapseKey`; filters
@@ -80,6 +83,11 @@ const props = withDefaults(
     defaultGrouped?: boolean
     /** Tooltip of a spinner in the header while a list action (import, test all…) runs. */
     busy?: string | null
+    /** Show the `row-actions` slot at all times instead of on hover (e.g. a switch). */
+    rowActionsVisible?: boolean
+    /** Float the hover `row-actions` over the row's top-right corner instead of
+     *  reserving their width, so the row's own right-hand text keeps the space. */
+    rowActionsOverlay?: boolean
   }>(),
   {
     newTitle: undefined,
@@ -97,6 +105,8 @@ const props = withDefaults(
     groupedLabel: '',
     defaultGrouped: false,
     busy: null,
+    rowActionsVisible: false,
+    rowActionsOverlay: false,
   },
 )
 
@@ -117,6 +127,10 @@ const emit = defineEmits<{
 defineSlots<{
   /** Other ways to add, in the "Create" group of the "+ New" ▾ menu (import…). */
   create?: () => unknown
+  /** Controls in the header before "+ New" (Button size="xs"), e.g. a list action kept in plain sight. */
+  'header-actions'?: () => unknown
+  /** A strip between the search box and the list (e.g. quick filter chips). */
+  'below-search'?: () => unknown
   /** List actions of the ▾ menu (DropdownItem / DropdownSeparator), after Reload. */
   menu?: () => unknown
   /** A row's content (inside the clickable, selectable area). */
@@ -127,6 +141,8 @@ defineSlots<{
   'group-actions'?: (p: { group: RowGroup<T> }) => unknown
   /** Content between a folder's header and its rows (when expanded); without folders, above the one list (key `FLAT_GROUP`). */
   'group-below-header'?: (p: { group: RowGroup<T> }) => unknown
+  /** Content after a folder's rows (when expanded); without folders, below the one list (key `FLAT_GROUP`). */
+  'group-footer'?: (p: { group: RowGroup<T> }) => unknown
 }>()
 
 const { t } = useI18n()
@@ -253,8 +269,15 @@ const showRowGroup = computed(() => flat.value && props.groups.length > 1)
       <template v-if="$slots.create" #create>
         <slot name="create" />
       </template>
-      <template v-if="busy" #actions>
-        <span class="flex h-8 w-5 shrink-0 items-center justify-center text-muted-foreground" :title="busy" role="status" :aria-label="busy">
+      <template v-if="busy || $slots['header-actions']" #actions>
+        <slot name="header-actions" />
+        <span
+          v-if="busy"
+          class="flex h-8 w-5 shrink-0 items-center justify-center text-muted-foreground"
+          :title="busy"
+          role="status"
+          :aria-label="busy"
+        >
           <RefreshCw class="h-3.5 w-3.5 animate-spin" :stroke-width="1.75" />
         </span>
       </template>
@@ -314,6 +337,10 @@ const showRowGroup = computed(() => flat.value && props.groups.length > 1)
           </DropdownItem>
         </template>
       </ListSearchBox>
+    </div>
+
+    <div v-if="$slots['below-search']" class="shrink-0 px-2.5 pb-1.5">
+      <slot name="below-search" />
     </div>
 
     <ListFilterSummary :parts="summary" @clear="clearFilters" />
@@ -387,13 +414,19 @@ const showRowGroup = computed(() => flat.value && props.groups.length > 1)
               </button>
               <div
                 v-if="$slots['row-actions']"
-                class="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover/row:opacity-100"
+                class="flex shrink-0 items-center gap-0.5"
+                :class="[
+                  !rowActionsVisible && 'opacity-0 transition-opacity focus-within:opacity-100 group-hover/row:opacity-100',
+                  rowActionsOverlay && 'pointer-events-none absolute right-2 top-2 rounded-md bg-background p-0.5 shadow-sm ring-1 ring-border/60 focus-within:pointer-events-auto group-hover/row:pointer-events-auto',
+                ]"
               >
                 <slot name="row-actions" :row="row" />
               </div>
             </div>
           </li>
         </ul>
+
+        <slot v-if="(!showHeaders || !collapsed.has(g.key)) && $slots['group-footer']" name="group-footer" :group="g" />
       </template>
     </div>
   </aside>
