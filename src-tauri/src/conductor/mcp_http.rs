@@ -183,11 +183,20 @@ fn tool_result_ok(value: Value) -> Value {
 /// claude / codex / node missing, installing…) keeps its structure:
 /// `{ "error": { code, engine, message } }`.
 fn tool_result_err(msg: &str) -> Value {
-    let error = crate::runs::sidecar::parse_engine_error(msg).unwrap_or_else(|| json!(msg));
+    let error = crate::runs::sidecar::parse_engine_error(msg)
+        .or_else(|| memory_pressure_error(msg))
+        .unwrap_or_else(|| json!(msg));
     json!({
         "content": [{ "type": "text", "text": json!({ "error": error }).to_string() }],
         "isError": true,
     })
+}
+
+/// A spawn refused for memory pressure keeps its structure too:
+/// `{ code: "memory_pressure", level, message }`.
+fn memory_pressure_error(msg: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(msg).ok()?;
+    (v.get("code")?.as_str()? == tools::MEMORY_PRESSURE).then_some(v)
 }
 
 /// Stream a `session_wait` call as Server-Sent Events: emit `notifications/progress`
@@ -343,7 +352,7 @@ fn tool_specs() -> Value {
     json!([
         {
             "name": "session_spawn",
-            "description": "Spawn a new worker session to do a piece of the work. Returns { worker_id }.",
+            "description": "Spawn a new worker session to do a piece of the work. Returns { worker_id }. Each worker costs roughly 200+ MB of RAM. Under macOS memory pressure the result carries `memory_warning` (pressure level, available RAM, live / idle runs): tell the human. Under critical pressure the spawn is refused with error code `memory_pressure`: don't retry in a loop — wait for workers to finish or cancel some, or pass `force: true` only if the human explicitly wants it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -357,7 +366,8 @@ fn tool_specs() -> Value {
                     "pr": { "type": "string", "description": "GitHub PR to review (URL or owner/repo#number, e.g. from pr_inbox_list). The worker becomes that PR's review session: it runs in the project tracking the repo with the PR fetched into its task file, and the PR Inbox shows it as under review. A worker without `todo_id` / `pr` / `mention` whose prompt names exactly one PR of the PR Inbox (link or owner/repo#number) gets this too. One PR per worker: a worker given several PRs is linked to none. Not with `todo_id` / `mention`." },
                     "mention": { "type": "string", "description": "GitHub mention to work on: its `key` from mentions_list (or owner/repo#number when only one listed mention is there). The worker becomes that mention's \"Check with AI\" session: it runs in the project tracking the repo with the issue / PR fetched into its task file, and GitHub Mentions shows it linked. Not with `todo_id` / `pr`." },
                     "project": { "type": "string", "description": "Project id or name to run the worker in, or a tracked GitHub repo (owner/repo) for the project tracking it (default: the todo's project, else yours)." },
-                    "worktree": { "type": "boolean", "description": "Run in a fresh git worktree of the project (own branch from the latest remote base) so workers can edit one repo in parallel." }
+                    "worktree": { "type": "boolean", "description": "Run in a fresh git worktree of the project (own branch from the latest remote base) so workers can edit one repo in parallel." },
+                    "force": { "type": "boolean", "description": "Spawn even under critical memory pressure (otherwise refused with `memory_pressure`). Only when the human explicitly asks for it." }
                 },
                 "required": []
             }
@@ -458,5 +468,23 @@ mod tests {
         let plain = tool_result_err("worker cap reached");
         let body: Value = serde_json::from_str(plain["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(body["error"], "worker cap reached");
+    }
+
+    #[test]
+    fn memory_pressure_refusals_keep_their_code() {
+        let err = json!({ "code": "memory_pressure", "level": "critical", "message": "m" }).to_string();
+        let v = tool_result_err(&err);
+        let body: Value = serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error"]["code"], "memory_pressure");
+        assert_eq!(body["error"]["level"], "critical");
+        // Other JSON-looking messages stay plain strings.
+        let other = tool_result_err(r#"{"code":"x","message":"m"}"#);
+        let body: Value = serde_json::from_str(other["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(body["error"].is_string());
+        // The schema documents the override and the outcomes.
+        let spawn = &tool_specs()[0];
+        assert!(spawn["inputSchema"]["properties"]["force"].is_object());
+        let desc = spawn["description"].as_str().unwrap();
+        assert!(desc.contains("memory_warning") && desc.contains("memory_pressure"));
     }
 }

@@ -14,7 +14,9 @@
 //!
 //! Released on: idle timeout ([`IDLE_TIMEOUT`]), eviction past [`MAX_WARM`]
 //! (oldest first), a config mismatch on resume, cancel / delete of the run, an
-//! account or MCP change ([`release_all`]), and app quit ([`kill_all`]).
+//! account or MCP change ([`release_all`]), macOS memory pressure
+//! ([`release_for_pressure`]: warn keeps only the newest, critical none — polled
+//! while the pool is non-empty), and app quit ([`kill_all`]).
 //!
 //! Engine leases: a process keeps the engine versions it runs on
 //! (`crate::engines::EngineLease`) pinned against GC until it has really
@@ -182,6 +184,15 @@ impl Pool {
         (token, out)
     }
 
+    /// Remove the entries memory pressure `level` lets go of, oldest first.
+    fn take_for_pressure(&mut self, level: crate::runs::mem_pressure::Pressure) -> Vec<Parked> {
+        let n = crate::runs::mem_pressure::warm_release_count(level, self.entries.len());
+        let mut by_age: Vec<(Instant, String)> =
+            self.entries.iter().map(|(id, p)| (p.since, id.clone())).collect();
+        by_age.sort();
+        by_age.into_iter().take(n).filter_map(|(_, id)| self.entries.remove(&id)).collect()
+    }
+
     /// Remove `run_id`'s entry only while it is still the one parked as `token`.
     fn unpark(&mut self, run_id: &str, token: u64) -> Option<Parked> {
         if self.entries.get(run_id).is_some_and(|p| p.token == token) {
@@ -213,7 +224,74 @@ const RELEASE_WAIT: Duration = Duration::from_secs(5);
 pub fn park(run_id: &str, info: ParkInfo) -> u64 {
     let (token, evicted) = lock(&POOL).park(run_id, info, Instant::now(), MAX_WARM);
     release_entries(evicted);
+    watch_pressure();
     token
+}
+
+// ---- memory pressure --------------------------------------------------------
+
+/// How often the pool checks memory pressure while it holds anything.
+const PRESSURE_POLL: Duration = Duration::from_secs(5);
+
+/// Whether a pressure watcher task is running (one at most).
+static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Release parked processes for memory pressure `level`, oldest first (see
+/// [`mem_pressure::warm_release_count`]: warn keeps the newest one, critical
+/// keeps none). Returns how many were released.
+///
+/// [`mem_pressure::warm_release_count`]: crate::runs::mem_pressure::warm_release_count
+pub fn release_for_pressure(level: crate::runs::mem_pressure::Pressure) -> usize {
+    let removed = lock(&POOL).take_for_pressure(level);
+    let n = removed.len();
+    if n > 0 {
+        tracing::info!(
+            event = "warm_sidecar_memory_pressure",
+            level = level.as_str(),
+            released = n,
+            kept = count(),
+        );
+    }
+    release_entries(removed);
+    n
+}
+
+/// Warm processes parked right now.
+pub fn count() -> usize {
+    lock(&POOL).entries.len()
+}
+
+/// Start the pressure watcher unless one runs: it polls only while the pool
+/// holds something and stops once it is empty. macOS only (nothing to read
+/// elsewhere), and only inside a tokio runtime.
+fn watch_pressure() {
+    use std::sync::atomic::Ordering;
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let Ok(rt) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    if WATCHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    rt.spawn(async {
+        loop {
+            tokio::time::sleep(PRESSURE_POLL).await;
+            if count() == 0 {
+                WATCHING.store(false, Ordering::Release);
+                // A park between the check and the store saw WATCHING still set
+                // and started nothing: keep watching for it.
+                if count() == 0 || WATCHING.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+            }
+            let level = crate::runs::mem_pressure::current();
+            if level != crate::runs::mem_pressure::Pressure::Normal {
+                release_for_pressure(level);
+            }
+        }
+    });
 }
 
 /// The drain gives its entry up (idle timeout, process exited). False when it
@@ -495,6 +573,24 @@ mod tests {
         assert!(pool.entries.contains_key("b") && pool.entries.contains_key("c"));
         assert!(matches!(rxs[0].try_recv(), Ok(Ctl::Release(_))), "evicted drain told to release");
         assert!(rxs[1].try_recv().is_err());
+    }
+
+    #[test]
+    fn memory_pressure_releases_oldest_first() {
+        use crate::runs::mem_pressure::Pressure;
+        let mut pool = Pool::default();
+        let t0 = Instant::now();
+        for (i, run) in ["a", "b", "c", "d"].iter().enumerate() {
+            let (inf, _rx) = info(key("m"));
+            pool.park(run, inf, t0 + Duration::from_secs(i as u64), MAX_WARM);
+        }
+        assert!(pool.take_for_pressure(Pressure::Normal).is_empty());
+        let warn: Vec<_> = pool.take_for_pressure(Pressure::Warn).into_iter().map(|p| p.since).collect();
+        assert_eq!(warn.len(), 3, "warn keeps one");
+        assert_eq!(pool.entries.keys().collect::<Vec<_>>(), vec!["d"], "the newest is kept");
+        assert!(pool.take_for_pressure(Pressure::Warn).is_empty(), "warn never drops the last one");
+        assert_eq!(pool.take_for_pressure(Pressure::Critical).len(), 1);
+        assert!(pool.entries.is_empty());
     }
 
     #[test]

@@ -108,12 +108,37 @@ impl SidecarLaunch {
 
     fn command_with_login_path(&self, login: Option<&str>) -> tokio::process::Command {
         let mut cmd = tokio::process::Command::new(&self.node.bin);
+        cmd.args(sidecar_node_flags(self.engine.engine.as_str()));
         cmd.arg(&self.script);
         apply_login_path(&mut cmd, login);
         apply_node_env(&mut cmd, &self.node);
         apply_engine_env(&mut cmd, &self.engine);
         inherit_lease_fds(&mut cmd, &[&self.node, &self.engine]);
         cmd
+    }
+}
+
+/// V8 flags for Devdy's own Node processes, passed as argv — never through
+/// `NODE_OPTIONS`, which would reach the user's MCP servers and whatever the
+/// agent runs (`npm test`, …).
+///
+/// A 1 MB semi-space keeps the young generation from growing to V8's default
+/// (16 MB semi-spaces): measured on node 26 it trims the Agent SDK sidecar
+/// after two turns from 45.7 to 44.3 MB and `sidecar-mcp` after ~70 tool calls
+/// from 22.4 to 21.1 MB, with no measurable CPU or latency cost. It did nothing
+/// for `sidecar-codex` (with the fixture app server) or `google.mjs` at idle,
+/// so they don't get it. `--optimize-for-size` saved about as much but cost
+/// startup time (+8 ms) and CPU; no old-space cap (no win at these heap sizes,
+/// and a long transcript must not OOM the sidecar).
+pub const OWN_NODE_FLAGS: &[&str] = &["--max-semi-space-size=1"];
+
+/// The [`OWN_NODE_FLAGS`] a run sidecar for `engine` ("claude" / "codex") gets.
+/// Part of the warm key (see `commands::runs::warm_key_of`).
+pub fn sidecar_node_flags(engine: &str) -> &'static [&'static str] {
+    if engine == "claude" {
+        OWN_NODE_FLAGS
+    } else {
+        &[]
     }
 }
 
@@ -4521,7 +4546,7 @@ mod turn_end_tests {
         assert!(launch.node.bin.starts_with("/e/node/26.15.0"));
         assert_eq!(
             cmd.as_std().get_args().collect::<Vec<_>>(),
-            vec![std::ffi::OsStr::new("/app/sidecar/index.mjs")]
+            vec![std::ffi::OsStr::new("--max-semi-space-size=1"), std::ffi::OsStr::new("/app/sidecar/index.mjs")]
         );
         assert_eq!(env_of(&cmd, "DEVDY_NODE_BIN"), Some(launch.node_bin()));
         assert_eq!(env_of(&cmd, "DISABLE_AUTOUPDATER").as_deref(), Some("1"));
@@ -4545,6 +4570,11 @@ mod turn_end_tests {
             script: PathBuf::from("/app/sidecar-codex/index.mjs"),
         };
         let cmd = launch.command_with_login_path(None);
+        assert_eq!(
+            cmd.as_std().get_args().collect::<Vec<_>>(),
+            vec![std::ffi::OsStr::new("/app/sidecar-codex/index.mjs")],
+            "no V8 flags for the codex sidecar"
+        );
         assert_eq!(env_of(&cmd, "DEVDY_NODE_BIN"), Some(launch.node_bin()));
         assert_eq!(
             env_of(&cmd, "DEVDY_CODEX_PATH"),

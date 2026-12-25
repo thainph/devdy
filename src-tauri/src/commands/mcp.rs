@@ -1774,6 +1774,7 @@ pub async fn set_builtin_mcp_enabled_inner(db: &Db, name: &str, enabled: bool) -
 /// that also carries `devdy` — unless the server script is missing (dev/bundle
 /// mismatch), in which case `mcp` is returned unchanged so the run still works.
 /// A user server literally named `devdy` takes precedence (not overwritten).
+/// Runs with `OWN_NODE_FLAGS` as argv (in the map, so part of the warm key).
 ///
 /// `ssh`: the run's ssh config + agent socket (see `ssh_access::run_paths`), so
 /// `vps_run` connects the way the run's own `ssh` does — through the per-run
@@ -1802,11 +1803,13 @@ pub fn with_builtin_devdy(
         env.insert("DEVDY_SSH_CONFIG".into(), config.to_string_lossy().into());
         env.insert("DEVDY_SSH_AUTH_SOCK".into(), sock.to_string_lossy().into());
     }
+    let script = script.to_string_lossy();
+    let args = [crate::runs::sidecar::OWN_NODE_FLAGS, &[script.as_ref()]].concat();
     map.entry("devdy".to_string()).or_insert_with(|| {
         serde_json::json!({
             "type": "stdio",
             "command": launch.node_bin,
-            "args": [script.to_string_lossy()],
+            "args": args,
             "env": env,
         })
     });
@@ -1993,6 +1996,16 @@ mod tests {
         let none = McpLaunch { lazy_script: None, ..launch() };
         assert_eq!(none.maybe_lazy(cfg("npx"), &stdio_server("npx", None), &secret, "npx", &args), cfg("npx"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_builtin_devdy_server_runs_with_devdys_node_flags() {
+        let script = std::env::current_exe().unwrap(); // any existing file
+        let mcp = super::with_builtin_devdy(serde_json::Value::Null, &launch(), &script, std::path::Path::new("/db"), "/p", None);
+        let args = mcp["devdy"]["args"].as_array().unwrap();
+        assert_eq!(args.len(), crate::runs::sidecar::OWN_NODE_FLAGS.len() + 1);
+        assert_eq!(args[0], "--max-semi-space-size=1");
+        assert_eq!(args.last().unwrap(), &serde_json::json!(script.to_string_lossy()));
     }
 
     #[test]
