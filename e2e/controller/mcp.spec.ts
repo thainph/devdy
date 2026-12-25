@@ -1,9 +1,9 @@
 // The MCP servers screen on a Host with `mcp_admin` (fixture mcp): the
 // desktop's sidebar and detail panes over the Host's list. Secret values are
 // write-only (key names and a "stored" badge only), what the Host executes is
-// read-only (an existing server's command / args / URL, a new stdio server, a
-// stdio catalog entry, Import / Export), and switches, edits, deletes and
-// Test connection go to the Host.
+// read-only (an existing server's command / args / URL, a new stdio server,
+// Import / Export), and switches (in the pane and on each row), edits,
+// deletes and Test connection go to the Host.
 import { expect, test, type Page } from '@playwright/test'
 import { prepare } from './helpers'
 
@@ -40,11 +40,13 @@ test('the sidebar has MCP on a Host that serves it, not on an older one', async 
   await expect(row).toBeVisible()
   await row.click()
   await expect(pane(page)).toBeVisible()
-  // The desktop's rows: built-ins, servers by transport, then the catalog.
-  for (const g of ['Built-in', 'stdio · local process', 'http · remote', 'sse · remote', 'Recommended servers']) {
-    await expect(pane(page).getByText(g, { exact: true }).first()).toBeVisible()
+  // The desktop's rows: one "My MCP" folder (built-ins, then servers), each
+  // row with its transport chip; no folders by transport, no catalog.
+  await expect(pane(page).getByText('My MCP', { exact: true })).toBeVisible()
+  for (const g of ['stdio · local process', 'http · remote', 'sse · remote', 'Recommended servers']) {
+    await expect(pane(page).getByText(g, { exact: true })).toHaveCount(0)
   }
-  await expect(pane(page).getByRole('button', { name: /^Enabled notion npx -y @notionhq\/notion-mcp-server --api-key \*\*\*/ })).toBeVisible()
+  await expect(pane(page).getByRole('button', { name: /^Enabled notion stdio npx -y @notionhq\/notion-mcp-server --api-key \*\*\*/i })).toBeVisible()
   // sse on a Codex default engine is Claude-only, as on the desktop.
   await expect(pane(page).getByText('Claude only').first()).toBeVisible()
 
@@ -98,7 +100,7 @@ test('a stdio server: target read-only, values write-only, the edit sends no tar
 test('switches: a server and a built-in, applied on the Host', async ({ page }) => {
   await open(page, '#/mcp?id=srv-notion')
   const detail = pane(page)
-  await detail.getByRole('switch', { name: 'Disable' }).click()
+  await detail.getByRole('switch', { name: 'Disable', exact: true }).click()
   await expect(page.getByText('Disabled', { exact: true }).first()).toBeVisible()
   expect(await sent(page, 'mcp_server_set_enabled')).toEqual([
     expect.objectContaining({ item_id: 'srv-notion', enabled: false }),
@@ -108,7 +110,7 @@ test('switches: a server and a built-in, applied on the Host', async ({ page }) 
   await sidebarRow(page, 'google').click()
   await expect(pane(page).getByText('Built-in · no account').first()).toBeVisible()
   await expect(pane(page).getByRole('button', { name: 'Google settings' })).toHaveCount(0)
-  await pane(page).getByRole('switch', { name: 'Disable' }).click()
+  await pane(page).getByRole('switch', { name: 'Disable', exact: true }).click()
   expect(await sent(page, 'mcp_builtin_set_enabled')).toEqual([
     expect.objectContaining({ item_id: 'google', enabled: false }),
   ])
@@ -116,7 +118,7 @@ test('switches: a server and a built-in, applied on the Host', async ({ page }) 
 
 test('a new server: http / sse only, saved with a client_msg_id, then selected', async ({ page }) => {
   await open(page)
-  await expect(pane(page).getByText('Built-in', { exact: true }).first()).toBeVisible()
+  await expect(pane(page).getByText('My MCP', { exact: true })).toBeVisible()
   await pane(page).getByRole('button', { name: 'New' }).first().click()
   const detail = pane(page)
   await expect(detail.getByText('stdio servers run a process on the Host')).toBeVisible()
@@ -140,15 +142,27 @@ test('a new server: http / sse only, saved with a client_msg_id, then selected',
   await expect(page).toHaveURL(/#\/mcp\?id=srv-new$/)
 })
 
-test('the catalog: an http entry adds here, a stdio one only on the desktop', async ({ page }) => {
-  await open(page, '#/mcp?id=catalog%3Aplaywright')
-  await expect(pane(page).getByRole('button', { name: 'Add', exact: true })).toBeDisabled()
-  await expect(pane(page).getByRole('button', { name: 'Add', exact: true })).toHaveAttribute('title', /added in the Devdy desktop app/)
+test('each "My MCP" row has its own switch, always shown, applied on the Host', async ({ page }) => {
+  await open(page)
+  // Shown without hovering, on built-ins and servers alike.
+  const devdy = pane(page).getByRole('switch', { name: /^(Enable|Disable) devdy$/ })
+  await expect(devdy).toBeVisible()
+  const notion = pane(page).getByRole('switch', { name: 'Disable notion' })
+  await expect(notion).toBeVisible()
+  await expect(notion).toHaveAttribute('aria-checked', 'true')
 
-  await sidebarRow(page, 'context7').click()
-  await pane(page).getByRole('button', { name: 'Add', exact: true }).click()
-  await expect(page.getByText('Added "context7" — finish its setup here')).toBeVisible()
-  expect((await sent(page, 'mcp_server_create'))[0].mcp).toMatchObject({ name: 'context7', transport: 'http' })
+  // Switching a row does not select it.
+  await notion.click()
+  await expect(page.getByText('Disabled', { exact: true }).first()).toBeVisible()
+  expect(await sent(page, 'mcp_server_set_enabled')).toEqual([
+    expect.objectContaining({ item_id: 'srv-notion', enabled: false }),
+  ])
+  await expect(page).toHaveURL(/#\/mcp$/)
+
+  await pane(page).getByRole('switch', { name: 'Disable google' }).click()
+  expect(await sent(page, 'mcp_builtin_set_enabled')).toEqual([
+    expect.objectContaining({ item_id: 'google', enabled: false }),
+  ])
 })
 
 test('Test connection runs on the Host with only the typed values of stored keys', async ({ page }) => {

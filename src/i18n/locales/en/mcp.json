@@ -20,14 +20,11 @@
     "disable": "Disable",
     "enable": "Enable",
     "exportTitle": "Export JSON (includes secrets)",
-    "recommended": "Recommended servers",
-    "adding": "Adding…",
     "confirmDelete": {
       "title": "Delete MCP server",
       "message": "Delete MCP server \"{name}\"? This also removes its stored secrets. This cannot be undone."
     },
     "toast": {
-      "added": "Added \"{name}\" — finish its setup here",
       "imported": "Imported",
       "exported": "Exported",
       "deleted": "Deleted",
@@ -36,18 +33,22 @@
     },
     "searchPlaceholder": "Search name, command, URL…",
     "groups": {
+      "mine": "My MCP",
       "builtin": "Built-in",
       "connector": "claude.ai connectors",
       "stdio": "stdio · local process",
       "http": "http · remote",
       "sse": "sse · remote"
     },
+    "unconnected": {
+      "title": "Not connected on claude.ai",
+      "hint": "Connect them at claude.ai/settings/connectors, then reload."
+    },
     "noSelection": "Select an MCP server, or create a new one",
     "status": {
       "enabled": "Enabled",
       "disabled": "Disabled",
       "warning": "Needs attention",
-      "catalog": "Not added yet",
       "disconnected": "Not connected"
     }
   },
@@ -98,7 +99,6 @@
     "addedOn": "Added {date}",
     "notSaved": "Not saved yet",
     "builtin": "Built-in",
-    "notAdded": "Recommended · not added",
     "moreActions": "More actions",
     "duplicate": "Duplicate",
     "duplicated": "Secret values aren't copied — fill them in before saving",
@@ -108,10 +108,6 @@
     "builtinHint": "Injected at run launch, not stored as a server — it can be turned off but not deleted.",
     "perProject": "Per project",
     "perProjectHint": "Turn it off for a single project in that project's MCP tab. When it is off here, it is off for every project. Takes effect on the next run.",
-    "command": "Command",
-    "secretsToFill": "Secrets to fill in",
-    "noSecrets": "No secrets needed",
-    "addHint": "Adds it with empty secret values; finish the setup here.",
     "generalHint": "Define an MCP server once, then enable it per project from the project's page.",
     "secretsHint": "Values live in the OS Keychain and are never shown; leave a stored one blank to keep it.",
     "confirmDiscard": {
@@ -159,7 +155,6 @@
     "toolsAskPerm": "ask for permission as the session's mode says",
     "setAll": "Set all",
     "setAllLabel": "Level of every connected connector",
-    "custom": "Custom",
     "empty": "No connectors yet. Connect one on claude.ai, then reload the list.",
     "strictOffHint": "\"Only use Devdy-managed MCP servers\" is off: Claude loads every connector of the account, like the Claude CLI, and the choices on the MCP page have no effect. Permissions still follow the session's mode.",
     "openSettings": "Open settings",

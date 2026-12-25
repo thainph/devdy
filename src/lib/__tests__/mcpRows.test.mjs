@@ -3,21 +3,23 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  GROUP_BUILTIN,
-  GROUP_CATALOG,
-  MCP_CATALOG,
-  availableCatalog,
+  GROUP_CONNECTOR,
+  GROUP_MINE,
+  MCP_TYPES,
   blankForm,
   builtinState,
   builtinTone,
   builtinRow,
-  catalogRow,
+  compareMcpRows,
+  connectorRow,
   copyName,
+  displayLine,
   duplicateForm,
   formFromServer,
   formPayload,
   formSnapshot,
   groupMcpRows,
+  isUnconnected,
   mcpRowType,
   matchesMcpRow,
   parseArgs,
@@ -53,18 +55,13 @@ const remote = {
   enabled: false,
 }
 
-const labels = { builtin: 'Built-in', catalog: 'Recommended', transport: (t) => t.toUpperCase() }
+const labels = { mine: 'My MCP', connector: 'Connectors' }
+const conn = (id, name, access, status) => connectorRow({ id, name, access, accounts: status ? [{ status }] : [] })
 
 test('serverLine joins command + args, or shows the URL', () => {
   assert.equal(serverLine(fs), 'npx -y @modelcontextprotocol/server-filesystem')
   assert.equal(serverLine(remote), 'https://mcp.example.com/mcp')
   assert.equal(serverLine({ transport: 'stdio', command: null, args: [], url: null }), '')
-})
-
-test('availableCatalog hides names already taken', () => {
-  const left = availableCatalog(MCP_CATALOG, [{ name: 'context7' }])
-  assert.equal(left.length, MCP_CATALOG.length - 1)
-  assert.ok(!left.some((c) => c.name === 'context7'))
 })
 
 test('matchesMcpRow searches name/line/description', () => {
@@ -74,7 +71,7 @@ test('matchesMcpRow searches name/line/description', () => {
   assert.equal(matchesMcpRow(on, 'LOCAL npx'), true)
   assert.equal(matchesMcpRow(off, 'example.com'), true)
   assert.equal(matchesMcpRow(on, 'sora'), false)
-  assert.equal(matchesMcpRow(catalogRow(MCP_CATALOG[0]), ''), true)
+  assert.equal(matchesMcpRow(on, ''), true)
 })
 
 test('builtin rows count as enabled only when active', () => {
@@ -85,11 +82,11 @@ test('builtin rows count as enabled only when active', () => {
   assert.equal(setup.enabled, false)
 })
 
-test('groupMcpRows: built-in first, transports in fixed order, catalog last', () => {
+test('groupMcpRows: two folders, built-ins before servers in "mine"', () => {
   const sse = { ...serverRow(remote), id: 'c3', transport: 'sse' }
   const rows = [
-    catalogRow(MCP_CATALOG[1]),
     sse,
+    conn('x', 'Gmail', 'read', 'connected'),
     serverRow(remote),
     serverRow(fs),
     builtinRow({ name: 'devdy', tools: 'mcp__devdy__*', tone: 'success' }, ''),
@@ -97,14 +94,47 @@ test('groupMcpRows: built-in first, transports in fixed order, catalog last', ()
   assert.deepEqual(
     groupMcpRows(rows, labels).map((g) => [g.key, g.label, g.rows.map((r) => r.id)]),
     [
-      [GROUP_BUILTIN, 'Built-in', ['builtin:devdy']],
-      ['stdio', 'STDIO', ['a1']],
-      ['http', 'HTTP', ['b2']],
-      ['sse', 'SSE', ['c3']],
-      [GROUP_CATALOG, 'Recommended', ['catalog:context7']],
+      [GROUP_MINE, 'My MCP', ['builtin:devdy', 'c3', 'b2', 'a1']],
+      [GROUP_CONNECTOR, 'Connectors', ['connector:x']],
     ],
   )
-  assert.deepEqual(groupMcpRows([serverRow(fs)], labels).map((g) => g.key), ['stdio'])
+  // No connector label: no connector folder; the connector folder stays even empty.
+  assert.deepEqual(groupMcpRows(rows, { mine: 'M' }).map((g) => g.key), [GROUP_MINE])
+  assert.deepEqual(groupMcpRows([], labels).map((g) => [g.key, g.rows.length]), [[GROUP_CONNECTOR, 0]])
+  assert.deepEqual(groupMcpRows([], { mine: 'M' }), [])
+})
+
+test('compareMcpRows: built-ins, servers A–Z; connectors failed, on, off, rest', () => {
+  const rows = [
+    conn('u', 'Unknown', 'off'),
+    conn('n', 'Needs', 'off', 'needs-auth'),
+    conn('off', 'Gmail', 'off', 'connected'),
+    conn('on2', 'Docs', 'full', 'connected'),
+    conn('on1', 'Calendar', 'read', 'connected'),
+    conn('f', 'Notion', 'read', 'failed'),
+    serverRow(remote),
+    serverRow(fs),
+    builtinRow({ name: 'google', tools: 'mcp__google__*', tone: 'success' }, ''),
+    builtinRow({ name: 'devdy', tools: 'mcp__devdy__*', tone: 'success' }, ''),
+  ]
+  assert.deepEqual(
+    [...rows].sort(compareMcpRows).map((r) => r.name),
+    ['devdy', 'google', 'context', 'filesystem', 'Notion', 'Calendar', 'Docs', 'Gmail', 'Needs', 'Unknown'],
+  )
+})
+
+test('isUnconnected: only connectors that need a claude.ai sign-in', () => {
+  assert.equal(isUnconnected(conn('n', 'N', 'off', 'needs-auth')), true)
+  assert.equal(isUnconnected(conn('f', 'F', 'read', 'failed')), false)
+  assert.equal(isUnconnected(conn('u', 'U', 'off')), false)
+  assert.equal(isUnconnected(serverRow(fs)), false)
+})
+
+test('displayLine drops the scheme of http/sse URLs only', () => {
+  assert.equal(displayLine(serverRow(remote)), 'mcp.example.com/mcp')
+  assert.equal(displayLine({ ...serverRow(remote), transport: 'sse', line: 'http://x.test/sse' }), 'x.test/sse')
+  assert.equal(displayLine(serverRow(fs)), 'npx -y @modelcontextprotocol/server-filesystem')
+  assert.equal(displayLine(builtinRow({ name: 'devdy', tools: 'mcp__devdy__*', tone: 'success' }, '')), 'mcp__devdy__*')
 })
 
 test('formFromServer marks stored secrets as existing with no value', () => {
@@ -179,11 +209,12 @@ test('formSnapshot tracks edits and optionally the enabled switch', () => {
   assert.notEqual(formSnapshot(blankForm(), true), formSnapshot({ ...blankForm(), name: 'x' }, true))
 })
 
-test('mcpRowType maps rows to their sidebar folder', () => {
+test('mcpRowType maps rows to their Type filter value', () => {
   const builtin = { id: 'builtin:devdy', kind: 'builtin', transport: 'stdio' }
-  const catalog = { id: 'catalog:x', kind: 'catalog', transport: 'http' }
+  const connector = { id: 'connector:x', kind: 'connector', transport: null }
   const server = { id: 's1', kind: 'server', transport: 'sse' }
-  assert.deepEqual([builtin, catalog, server].map(mcpRowType), ['builtin', 'catalog', 'sse'])
+  assert.deepEqual([builtin, connector, server].map(mcpRowType), ['builtin', 'connector', 'sse'])
+  assert.deepEqual(MCP_TYPES, ['builtin', 'stdio', 'http', 'sse'])
 })
 
 test('builtinState: google needs a client and an account, devdy only its switch', () => {

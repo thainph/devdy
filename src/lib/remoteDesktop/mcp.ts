@@ -141,11 +141,6 @@ export function webCanDuplicate(s: McpServerWire): boolean {
   return s.transport !== 'stdio' && !s.masked
 }
 
-/** Whether the web may add a catalog entry (a new stdio process is desktop-only). */
-export function webCanAddTransport(transport: McpTransport): boolean {
-  return transport !== 'stdio'
-}
-
 // ---- Commands -----------------------------------------------------------------------
 
 /** One env / header row on the wire: no `value` = keep the stored one. */

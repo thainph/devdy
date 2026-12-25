@@ -1,12 +1,12 @@
 <script setup lang="ts">
 // The web layout's MCP servers screen: the desktop's McpServersView over the
 // Host's `mcp_servers` list (host feature `mcp_admin`, ../sources/mcp). Same
-// sidebar (built-ins, servers by transport, recommended catalog), the shared
-// detail panes (McpServerDetailView / McpInfoDetail) and the same toasts.
+// sidebar ("My MCP": built-ins then servers, each with an on/off switch), the
+// shared detail panes (McpServerDetailView / McpInfoDetail) and the same toasts.
 //
 // What the Host keeps desktop-only is shown but locked, with why: an existing
 // server's transport / command / args / URL, a new stdio server (the draft
-// offers http / sse; a stdio catalog entry's Add), Import / Export (a file
+// offers http / sse), Import / Export (a file
 // with secrets), Duplicate of a stdio server and Google sign-in. Secret values
 // are write-only: a key shows "stored" only when the Host has a value for it.
 // Test connection runs on the Host against the saved target (a draft is saved
@@ -17,7 +17,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Plus, Server, Upload } from 'lucide-vue-next'
-import { Button, DropdownItem } from '@/components/ui'
+import { Button, DropdownItem, ToggleSwitch } from '@/components/ui'
 import { provideListPane } from '@/composables/useListPane'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
@@ -26,19 +26,16 @@ import DetailEmpty from '@/components/listDetail/DetailEmpty.vue'
 import McpServerDetailView from '@/components/mcp/McpServerDetailView.vue'
 import McpInfoDetail from '@/components/mcp/McpInfoDetail.vue'
 import McpRowContent from '@/components/mcp/McpRowContent.vue'
-import { byText, type ListSort } from '@/lib/listGroups'
+import type { ListSort } from '@/lib/listGroups'
 import type { ListFilterDef, ListFilterValues } from '@/lib/listSidebarView'
 import {
   BUILTIN_PREFIX,
   DEVDY_TOOL_GROUPS,
-  GROUP_CATALOG,
-  MCP_CATALOG,
   MCP_TYPES,
-  availableCatalog,
   builtinRow,
   builtinState,
   builtinTone,
-  catalogRow,
+  compareMcpRows,
   copyName,
   duplicateForm,
   formFromServer,
@@ -47,11 +44,10 @@ import {
   mcpRowType,
   serverRow,
   type BuiltinInfo,
-  type CatalogEntry,
   type McpForm,
   type McpRow,
 } from '@/lib/mcpRows'
-import { keyHasValue, serverFromWire, webCanAddTransport, webCanDuplicate } from '@/lib/remoteDesktop/mcp'
+import { keyHasValue, serverFromWire, webCanDuplicate } from '@/lib/remoteDesktop/mcp'
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 import { createMcpSource } from '../sources/mcp'
@@ -71,7 +67,6 @@ const desktopOnly = computed(() => t('remoteDesktop.projects.errors.desktop_only
 
 const deletingId = ref<string | null>(null)
 const togglingId = ref<string | null>(null)
-const addingName = ref<string | null>(null)
 
 const servers = computed(() => source.state.info?.servers ?? [])
 const fullServers = computed(() => servers.value.map(serverFromWire))
@@ -116,16 +111,12 @@ const search = ref('')
 const filters = ref<ListFilterValues>({ type: '' })
 
 function typeLabel(type: string): string {
-  if (type === GROUP_CATALOG) return t('mcp.list.recommended')
   return t(`mcp.list.groups.${type}`)
 }
-
-const catalog = computed(() => availableCatalog(MCP_CATALOG, servers.value))
 
 const allRows = computed<McpRow[]>(() => [
   ...builtins.value.map((b) => builtinRow(b, b.description)),
   ...fullServers.value.map(serverRow),
-  ...catalog.value.map(catalogRow),
 ])
 
 const filterDefs = computed<ListFilterDef[]>(() => {
@@ -143,15 +134,18 @@ const filterDefs = computed<ListFilterDef[]>(() => {
 const groups = computed(() =>
   groupMcpRows(
     allRows.value.filter((r) => (!filters.value.type || mcpRowType(r) === filters.value.type) && matchesMcpRow(r, search.value)),
-    {
-      builtin: t('mcp.list.groups.builtin'),
-      catalog: t('mcp.list.recommended'),
-      transport: (tr) => t(`mcp.list.groups.${tr}`),
-    },
+    { mine: t('mcp.list.groups.mine') },
   ),
 )
 
-const sorts = computed<ListSort<McpRow>[]>(() => [{ value: 'name', label: t('common.sortByName'), compare: byText((r) => r.name) }])
+const sorts = computed<ListSort<McpRow>[]>(() => [{ value: 'name', label: t('common.sortByName'), compare: compareMcpRows }])
+
+/** The row's on/off switch (built-ins and the user's servers). */
+function rowSwitch(row: McpRow): { on: boolean; toggle: () => void } | null {
+  if (row.kind === 'server') return { on: row.enabled, toggle: () => void handleToggleEnabled(row.id, row.enabled) }
+  const b = row.kind === 'builtin' ? builtins.value.find((x) => x.name === row.name) : undefined
+  return b ? { on: b.enabled, toggle: () => void handleToggleBuiltin(b) } : null
+}
 
 const defaultIsCodex = computed(() => source.state.info?.default_engine === 'codex')
 
@@ -175,9 +169,6 @@ function setSelection(id: string | null) {
 const selectedWire = computed(() => servers.value.find((s) => s.id === selectedId.value) ?? null)
 const selectedServer = computed(() => (selectedWire.value ? serverFromWire(selectedWire.value) : null))
 const selectedRow = computed(() => allRows.value.find((r) => r.id === selectedId.value) ?? null)
-const selectedEntry = computed(() =>
-  selectedRow.value?.kind === 'catalog' ? (MCP_CATALOG.find((c) => c.name === selectedRow.value?.name) ?? null) : null,
-)
 const selectedBuiltin = computed(() =>
   selectedRow.value?.kind === 'builtin' ? (builtins.value.find((b) => b.name === selectedRow.value?.name) ?? null) : null,
 )
@@ -206,8 +197,8 @@ async function startNew(seed: McpForm | null = null): Promise<boolean> {
   return true
 }
 
-// The selected row vanished (deleted elsewhere, or a catalog entry got added
-// under the same name): clear the selection once the list has settled.
+// The selected row vanished (deleted elsewhere): clear the selection once the
+// list has settled.
 watch(
   () => [source.state.info, allRows.value] as const,
   ([info]) => {
@@ -266,32 +257,6 @@ function handleDuplicate() {
   })
 }
 
-// One-click add from the catalog (http / sse only here): a stub with empty
-// secret values, selected right away so the user finishes it in the detail pane.
-async function addFromCatalog(item: CatalogEntry) {
-  if (!webCanAddTransport(item.transport)) return
-  addingName.value = item.name
-  try {
-    const id = await source.create({
-      name: item.name,
-      description: item.description,
-      transport: item.transport,
-      command: null,
-      args: [],
-      url: item.url ?? null,
-      env: [],
-      headers: [],
-      enabled: true,
-    })
-    toast.success(t('mcp.list.toast.added', { name: item.name }))
-    setSelection(id)
-  } catch (e) {
-    toast.error(e instanceof Error ? e.message : String(e))
-  } finally {
-    addingName.value = null
-  }
-}
-
 function onSaved(id: string) {
   if (id !== selectedId.value || isNew.value) setSelection(id)
 }
@@ -321,11 +286,13 @@ const lockedActions = computed(() => ({
         :filter-defs="filterDefs"
         :sorts="sorts"
         default-sort="name"
+        default-grouped
         :grouped-label="t('listPane.groupByType')"
         :search-placeholder="t('mcp.list.searchPlaceholder')"
         :loading="source.state.loading"
         :error="source.state.loadFailed ? t('controller.data.loadFailed') : null"
         :flat-when-single="false"
+        row-actions-visible
         @select="select"
         @add="startNew()"
         @reload="source.load()"
@@ -339,6 +306,17 @@ const lockedActions = computed(() => ({
 
         <template #row="{ row }">
           <McpRowContent :row="row" :default-is-codex="defaultIsCodex" />
+        </template>
+
+        <template #row-actions="{ row }">
+          <ToggleSwitch
+            v-if="rowSwitch(row)"
+            :checked="rowSwitch(row)!.on"
+            :loading="togglingId === row.id"
+            :disabled="togglingId === row.id"
+            :label="`${rowSwitch(row)!.on ? t('mcp.list.disable') : t('mcp.list.enable')} ${row.name}`"
+            @toggle="rowSwitch(row)!.toggle()"
+          />
         </template>
       </ListDetailSidebar>
 
@@ -377,18 +355,14 @@ const lockedActions = computed(() => ({
         @delete="handleDelete(selectedServer.id, selectedServer.name)"
       />
       <McpInfoDetail
-        v-else-if="selectedRow && selectedRow.kind !== 'server'"
+        v-else-if="selectedRow && selectedRow.kind === 'builtin'"
         :key="selectedRow.id"
         :row="selectedRow"
-        :entry="selectedEntry"
         :status-label="selectedBuiltin?.status ?? ''"
         :enabled="selectedBuiltin?.enabled"
         :toggling="togglingId === selectedRow.id"
         :configurable="false"
         :tool-groups="selectedBuiltin?.toolGroups"
-        :adding="addingName === selectedRow.name"
-        :add-locked-reason="selectedEntry && !webCanAddTransport(selectedEntry.transport) ? t('remoteDesktop.mcp.stdioOnDesktop') : null"
-        @add="selectedEntry && addFromCatalog(selectedEntry)"
         @toggle="selectedBuiltin && handleToggleBuiltin(selectedBuiltin)"
       />
       <DetailEmpty

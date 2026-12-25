@@ -41,7 +41,7 @@ const PAGE_PARAM_KEYS: Record<WebPageKind, readonly string[]> = {
   // The selected item (or `new=1`, a draft), as the desktop's `?id=` / `?new=1`.
   skills: ['id', 'new'],
   rules: ['id', 'new'],
-  // The selected server or built-in / catalog row (never anything secret).
+  // The selected server or built-in row (never anything secret).
   mcp: ['id'],
 }
 

@@ -51,7 +51,7 @@ const options = computed(() =>
         size="xs"
         :model-value="current"
         :options="options"
-        :placeholder="t('mcp.connector.custom')"
+        placeholder="—"
         :label="t('mcp.connector.setAllLabel')"
         @update:model-value="emit('setAll', $event as ConnectorAccess)"
       />

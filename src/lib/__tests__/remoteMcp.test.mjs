@@ -11,7 +11,6 @@ import {
   mcpServerTestCmd,
   mcpServerUpdateCmd,
   serverFromWire,
-  webCanAddTransport,
   webCanDuplicate,
 } from '../remoteDesktop/mcp.ts'
 import { remoteHiddenRoutes } from '../sidebarLayout.ts'
@@ -108,9 +107,7 @@ test('a test sends only values typed for stored keys', () => {
   assert.deepEqual(cmd, { kind: 'cmd', action: 'mcp_server_test', item_id: 's1', mcp: { env: [{ key: 'NOTION_TOKEN', value: 'typed' }] } })
 })
 
-test('what the web may add or copy', () => {
-  assert.equal(webCanAddTransport('stdio'), false)
-  assert.equal(webCanAddTransport('http'), true)
+test('what the web may copy', () => {
   assert.equal(webCanDuplicate(stdioWire), false)
   assert.equal(webCanDuplicate({ ...stdioWire, transport: 'http', masked: false }), true)
   assert.equal(webCanDuplicate({ ...stdioWire, transport: 'http', masked: true }), false)

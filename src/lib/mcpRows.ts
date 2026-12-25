@@ -1,5 +1,5 @@
-// Pure helpers behind the MCP servers screen: the recommended catalog, the
-// sidebar rows (user servers, the built-in native servers, catalog entries),
+// Pure helpers behind the MCP servers screen: the sidebar rows (user servers,
+// the built-in native servers, claude.ai connectors),
 // their filtering + grouping, and the editor form's parsing / validation /
 // dirty snapshot. Secret VALUEs only ever pass through in memory here — never
 // into a row, a URL or a log.
@@ -47,47 +47,12 @@ export interface McpTestResult {
   message: string
 }
 
-/**
- * One-click catalog of commonly useful third-party MCP servers. Adding one
- * creates a stub (empty secret values) the user finishes in the detail pane.
- */
-export interface CatalogEntry {
-  name: string
-  description: string
-  transport: McpTransport
-  command?: string
-  args?: string[]
-  url?: string
-  env?: string[]
-}
-
-export const MCP_CATALOG: CatalogEntry[] = [
-  { name: 'sequential-thinking', description: 'Structured step-by-step reasoning scratchpad.', transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-sequential-thinking'] },
-  { name: 'context7', description: 'Up-to-date library docs to reduce hallucinated APIs.', transport: 'http', url: 'https://mcp.context7.com/mcp' },
-  { name: 'slack', description: 'Read Slack channels & threads (user token, xoxp-).', transport: 'stdio', command: 'npx', args: ['-y', 'slack-mcp-server@latest', '--transport', 'stdio'], env: ['SLACK_MCP_XOXP_TOKEN'] },
-  { name: 'notion', description: 'Search & edit Notion pages and databases (integration secret).', transport: 'stdio', command: 'npx', args: ['-y', '@notionhq/notion-mcp-server'], env: ['NOTION_TOKEN'] },
-  { name: 'atlassian', description: 'Jira issues & Confluence pages. Requires uv (uvx).', transport: 'stdio', command: 'uvx', args: ['mcp-atlassian'], env: ['JIRA_URL', 'JIRA_USERNAME', 'JIRA_API_TOKEN', 'CONFLUENCE_URL', 'CONFLUENCE_USERNAME', 'CONFLUENCE_API_TOKEN'] },
-  { name: 'figma', description: 'Design context from Figma Desktop (enable the MCP server in Dev Mode).', transport: 'http', url: 'http://127.0.0.1:3845/mcp' },
-  { name: 'chrome-devtools', description: 'Inspect console, network & performance in a live Chrome.', transport: 'stdio', command: 'npx', args: ['-y', 'chrome-devtools-mcp@latest'] },
-  { name: 'playwright', description: 'Drive a real browser for testing & scraping.', transport: 'stdio', command: 'npx', args: ['-y', '@playwright/mcp@latest'] },
-]
-
-/** Catalog entries whose name is not taken yet (server names are unique). */
-export function availableCatalog(
-  catalog: readonly CatalogEntry[],
-  servers: readonly Pick<McpServerLike, 'name'>[],
-): CatalogEntry[] {
-  const taken = new Set(servers.map((s) => s.name))
-  return catalog.filter((c) => !taken.has(c.name))
-}
-
 // ── Sidebar rows ────────────────────────────────────────────────────────────
 
 /** Row ids of the non-server rows; they never collide with server UUIDs. */
 export const BUILTIN_PREFIX = 'builtin:'
-export const CATALOG_PREFIX = 'catalog:'
 
-export type McpRowKind = 'server' | 'builtin' | 'catalog' | 'connector'
+export type McpRowKind = 'server' | 'builtin' | 'connector'
 export type BuiltinTone = 'success' | 'neutral' | 'warning'
 
 export interface McpRow {
@@ -98,7 +63,7 @@ export interface McpRow {
   line: string
   description: string
   transport: McpTransport | null
-  /** Built-ins: injected right now; catalog: false (not added). */
+  /** Built-ins: injected right now. */
   enabled: boolean
   /** Built-ins only. */
   tone?: BuiltinTone
@@ -178,46 +143,63 @@ export function builtinRow(b: BuiltinInfo, description: string): McpRow {
   }
 }
 
-export function catalogRow(c: CatalogEntry): McpRow {
-  return {
-    id: CATALOG_PREFIX + c.name,
-    kind: 'catalog',
-    name: c.name,
-    line: serverLine({ transport: c.transport, command: c.command ?? null, args: c.args ?? [], url: c.url ?? null }),
-    description: c.description,
-    transport: c.transport,
-    enabled: false,
-  }
-}
-
 export function matchesMcpRow(row: McpRow, search: string): boolean {
   return matchesSearch(haystack(row.name, row.line, row.description), search)
 }
 
+/** Type filter values (see {@link mcpRowType}). */
 export const GROUP_BUILTIN = 'builtin'
-export const GROUP_CATALOG = 'catalog'
 export const GROUP_CONNECTOR = 'connector'
+/** Sidebar folder: the built-ins and the user's own servers, together. */
+export const GROUP_MINE = 'mine'
 export const CONNECTOR_PREFIX = 'connector:'
 const TRANSPORT_ORDER: McpTransport[] = ['stdio', 'http', 'sse']
 
-/** The sidebar folder a row sits in: builtin, a transport, catalog, or connector. */
+/** A row's type for the search menu's Type filter: builtin, a transport, or connector. */
 export function mcpRowType(row: McpRow): string {
   if (row.kind === 'builtin') return GROUP_BUILTIN
-  if (row.kind === 'catalog') return GROUP_CATALOG
   if (row.kind === 'connector') return GROUP_CONNECTOR
   return row.transport ?? ''
 }
 
-/** The type dropdown's order ('' = all types). Connector group excluded — desktop-only. */
-export const MCP_TYPES: string[] = [GROUP_BUILTIN, ...TRANSPORT_ORDER, GROUP_CATALOG]
+/** The type dropdown's order ('' = all types). Connector excluded — desktop-only. */
+export const MCP_TYPES: string[] = [GROUP_BUILTIN, ...TRANSPORT_ORDER]
 
 export interface McpGroupLabels {
-  builtin: string
-  catalog: string
-  /** When present, the connector group sits between builtin and transport groups, even
-   *  empty: its header and reload must not go away with its rows. */
+  mine: string
+  /** When present, the connector folder follows, even empty: its header and
+   *  reload must not go away with its rows. */
   connector?: string
-  transport: (t: McpTransport) => string
+}
+
+/** A connector no account has signed in to on claude.ai: nothing to do with it here. */
+export function isUnconnected(row: Pick<McpRow, 'kind' | 'connectorState'>): boolean {
+  return row.kind === 'connector' && row.connectorState === 'needs-auth'
+}
+
+/**
+ * Sort order inside a folder: built-ins before the user's servers; connectors
+ * that failed first (they need attention), then on, then off, then the rest;
+ * A–Z within each.
+ */
+function rowRank(r: Pick<McpRow, 'kind' | 'access' | 'connectorState'>): number {
+  if (r.kind === 'builtin') return 0
+  if (r.kind === 'server') return 1
+  if (r.connectorState === 'failed') return 2
+  if (r.connectorState === 'connected') return r.access && r.access !== 'off' ? 3 : 4
+  return 5
+}
+
+export function compareMcpRows(
+  a: Pick<McpRow, 'kind' | 'name' | 'access' | 'connectorState'>,
+  b: Pick<McpRow, 'kind' | 'name' | 'access' | 'connectorState'>,
+): number {
+  return rowRank(a) - rowRank(b) || a.name.localeCompare(b.name)
+}
+
+/** What a row's second line shows: an http/sse URL without its scheme. */
+export function displayLine(row: Pick<McpRow, 'kind' | 'transport' | 'line'>): string {
+  return row.kind === 'server' && row.transport !== 'stdio' ? row.line.replace(/^https?:\/\//, '') : row.line
 }
 
 export function connectorRow(c: { id: string; name: string; access: ConnectorAccess; accounts: { status: string }[] }): McpRow {
@@ -239,23 +221,17 @@ export function connectorIdFromRowId(rowId: string): string {
 }
 
 /**
- * Sidebar folders: Built-in first, Connectors, then the user's servers by transport
- * (stdio, http, sse — a fixed order, not A–Z), Recommended last. Other empty
- * folders are dropped; rows keep their input order.
+ * Two sidebar folders: the user's MCP (built-ins, then their own servers) and
+ * the claude.ai connectors. An empty "mine" folder is dropped; rows keep their
+ * input order (the sidebar sorts them, see {@link compareMcpRows}).
  */
 export function groupMcpRows(rows: readonly McpRow[], labels: McpGroupLabels): RowGroup<McpRow>[] {
   const out: RowGroup<McpRow>[] = []
-  const push = (key: string, label: string, list: McpRow[]) => {
-    if (list.length > 0) out.push({ key, label, rows: list })
-  }
-  push(GROUP_BUILTIN, labels.builtin, rows.filter((r) => r.kind === 'builtin'))
+  const mine = [...rows.filter((r) => r.kind === 'builtin'), ...rows.filter((r) => r.kind === 'server')]
+  if (mine.length > 0) out.push({ key: GROUP_MINE, label: labels.mine, rows: mine })
   if (labels.connector) {
     out.push({ key: GROUP_CONNECTOR, label: labels.connector, rows: rows.filter((r) => r.kind === 'connector') })
   }
-  for (const t of TRANSPORT_ORDER) {
-    push(t, labels.transport(t), rows.filter((r) => r.kind === 'server' && r.transport === t))
-  }
-  push(GROUP_CATALOG, labels.catalog, rows.filter((r) => r.kind === 'catalog'))
   return out
 }
 

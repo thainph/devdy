@@ -3,32 +3,33 @@
 //
 //   ┌ sidebar: MCP n · + New · ⋯ (import)  │ detail: name / transport · enabled │
 //   │ search (type · sort · folders menu)  │ · added   [switch][Test][Save][⋯]  │
-//   │ Built-in · stdio · http · sse ·      │ General / Process+Environment or   │
-//   │ Recommended folders                  │ Endpoint+Headers                   │
+//   │ My MCP (built-ins, then servers) ·   │ General / Process+Environment or   │
+//   │ claude.ai connectors folders         │ Endpoint+Headers                   │
 //   └──────────────────────────────────────┴────────────────────────────────────┘
 //
-// Folders are by transport: it decides the whole shape of a server's config
-// (process + env vs. URL + headers) and Codex support (sse is Claude-only);
-// the search menu's Type section narrows to one folder. The built-in native
-// servers and the not-yet-added catalog are rows too, with a read-only pane.
+// Two folders: the user's own MCP (each row with its transport chip and an
+// on/off switch) and the claude.ai connectors (not-connected ones folded into
+// a sub-folder); the search menu's Type section narrows to one transport. The
+// built-in native servers are rows too, with a read-only pane.
 //
-// Selection lives in the URL (`?id=` a server or a `builtin:` / `catalog:`
+// Selection lives in the URL (`?id=` a server or a `builtin:` / `connector:`
 // row, `?new=1` a blank draft) — never anything secret.
 import { computed, onMounted, ref, watch } from 'vue'
-import { byText, FLAT_GROUP, type ListSort } from '@/lib/listGroups'
+import { FLAT_GROUP, type ListSort } from '@/lib/listGroups'
 import type { ListFilterDef, ListFilterValues } from '@/lib/listSidebarView'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { Plus, Server, Upload } from 'lucide-vue-next'
-import { Button, DropdownItem } from '@/components/ui'
+import { Button, DropdownItem, ToggleSwitch } from '@/components/ui'
 import { provideListPane } from '@/composables/useListPane'
 import ListDetailSidebar from '@/components/listDetail/ListDetailSidebar.vue'
 import DetailEmpty from '@/components/listDetail/DetailEmpty.vue'
 import McpServerDetail from '@/components/mcp/McpServerDetail.vue'
 import McpInfoDetail from '@/components/mcp/McpInfoDetail.vue'
 import McpRowContent from '@/components/mcp/McpRowContent.vue'
+import UnconnectedConnectors from '@/components/mcp/UnconnectedConnectors.vue'
 import { useActivatedRefresh } from '@/composables/useActivatedRefresh'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
@@ -37,12 +38,10 @@ import { useAppSettingsStore } from '@/stores/appSettings'
 import {
   BUILTIN_PREFIX,
   DEVDY_TOOL_GROUPS,
-  MCP_CATALOG,
   builtinState,
   builtinTone,
-  availableCatalog,
   builtinRow,
-  catalogRow,
+  compareMcpRows,
   connectorRow,
   connectorIdFromRowId,
   CONNECTOR_PREFIX,
@@ -50,15 +49,14 @@ import {
   duplicateForm,
   formFromServer,
   groupMcpRows,
+  isUnconnected,
   mcpRowType,
   MCP_TYPES,
   GROUP_BUILTIN,
-  GROUP_CATALOG,
   GROUP_CONNECTOR,
   matchesMcpRow,
   serverRow,
   type BuiltinInfo,
-  type CatalogEntry,
   type McpForm,
   type McpRow,
 } from '@/lib/mcpRows'
@@ -85,7 +83,6 @@ const { t } = useI18n()
 const deletingId = ref<string | null>(null)
 const togglingId = ref<string | null>(null)
 const importing = ref(false)
-const addingName = ref<string | null>(null)
 
 // ── Built-in native servers ─────────────────────────────────────────────────
 
@@ -152,21 +149,17 @@ const builtins = computed<Builtin[]>(() => {
 // ── Sidebar rows ────────────────────────────────────────────────────────────
 
 const search = ref('')
-/** `type`: '' = all types, else a folder key (see mcpRowType). */
+/** `type`: '' = all types, else a row type (see mcpRowType). */
 const filters = ref<ListFilterValues>({ type: '' })
 
 function typeLabel(type: string): string {
-  if (type === GROUP_CATALOG) return t('mcp.list.recommended')
   return t(`mcp.list.groups.${type}`)
 }
-
-const catalog = computed(() => availableCatalog(MCP_CATALOG, store.items))
 
 const allRows = computed<McpRow[]>(() => [
   ...builtins.value.map((b) => builtinRow(b, b.description)),
   ...(connectorStore.list?.connectors ?? []).map(connectorRow),
   ...store.items.map(serverRow),
-  ...catalog.value.map(catalogRow),
 ])
 
 /** Built-in, connectors (this screen only, not on the web), then the rest. */
@@ -194,19 +187,32 @@ const showConnectors = computed(() =>
 
 const groups = computed(() =>
   groupMcpRows(
-    shownRows.value,
+    shownRows.value.filter((r) => !isUnconnected(r)),
     {
-      builtin: t('mcp.list.groups.builtin'),
+      mine: t('mcp.list.groups.mine'),
       connector: showConnectors.value ? t('mcp.list.groups.connector') : undefined,
-      catalog: t('mcp.list.recommended'),
-      transport: (tr) => t(`mcp.list.groups.${tr}`),
     },
   ),
 )
+/** Connectors not signed in to on claude.ai: folded into their own sub-folder. */
+const unconnectedRows = computed(() => shownRows.value.filter(isUnconnected).sort(compareMcpRows))
 
 const sorts = computed<ListSort<McpRow>[]>(() => [
-  { value: 'name', label: t('common.sortByName'), compare: byText((r) => r.name) },
+  { value: 'name', label: t('common.sortByName'), compare: compareMcpRows },
 ])
+
+/** The row's on/off switch (built-ins and the user's servers). */
+function rowSwitch(row: McpRow): { on: boolean; toggle: () => void } | null {
+  if (row.kind === 'server') {
+    const server = store.items.find((s) => s.id === row.id)
+    return server ? { on: server.enabled, toggle: () => void handleToggleEnabled(server) } : null
+  }
+  if (row.kind === 'builtin') {
+    const b = builtins.value.find((x) => x.name === row.name)
+    return b ? { on: b.enabled, toggle: () => void handleToggleBuiltin(b) } : null
+  }
+  return null
+}
 
 // The MCP list is global (not project-scoped). Codex supports stdio and
 // streamable HTTP; legacy SSE remains Claude-only.
@@ -275,9 +281,6 @@ const selectedConnector = computed(() => {
   const realId = connectorIdFromRowId(selectedRow.value.id)
   return connectorStore.list?.connectors.find((c) => c.id === realId) ?? null
 })
-const selectedEntry = computed(() =>
-  selectedRow.value?.kind === 'catalog' ? MCP_CATALOG.find((c) => c.name === selectedRow.value?.name) ?? null : null,
-)
 const selectedBuiltin = computed(() =>
   selectedRow.value?.kind === 'builtin' ? builtins.value.find((b) => b.name === selectedRow.value?.name) ?? null : null,
 )
@@ -307,8 +310,8 @@ async function startNew(seed: McpForm | null = null): Promise<boolean> {
   return true
 }
 
-// The selected row vanished (deleted elsewhere, or a catalog entry got added
-// under the same name): clear the selection once the store has settled.
+// The selected row vanished (deleted elsewhere): clear the selection once the
+// store has settled.
 watch(
   () => [store.loading, allRows.value, connectorStore.loading] as const,
   ([loading]) => {
@@ -452,31 +455,6 @@ function handleDuplicate(server: McpServer) {
   })
 }
 
-// One-click add from the catalog: a stub with empty secret values, selected
-// right away so the user finishes it in the detail pane.
-async function addFromCatalog(item: CatalogEntry) {
-  addingName.value = item.name
-  try {
-    const server = await store.createServer({
-      name: item.name,
-      description: item.description,
-      transport: item.transport,
-      command: item.command ?? null,
-      args: item.args ?? [],
-      url: item.url ?? null,
-      env: (item.env ?? []).map(key => ({ key, value: '' })),
-      headers: [],
-      enabled: true,
-    })
-    toast.success(t('mcp.list.toast.added', { name: item.name }))
-    void select(server.id)
-  } catch (e) {
-    toast.error(String(e))
-  } finally {
-    addingName.value = null
-  }
-}
-
 function openSettings(row: McpRow) {
   const section = builtins.value.find((b) => b.name === row.name)?.section
   if (section) router.push({ path: '/settings', query: { section } })
@@ -521,6 +499,7 @@ function onSaved(id: string) {
       :error="store.error"
       :flat-when-single="false"
       :busy="importing ? t('mcp.list.importing') : null"
+      row-actions-visible
       @select="select"
       @add="startNew()"
       @reload="refresh"
@@ -545,8 +524,29 @@ function onSaved(id: string) {
         />
       </template>
 
+      <template #group-footer="{ group }">
+        <UnconnectedConnectors
+          v-if="showConnectors && (group.key === GROUP_CONNECTOR || group.key === FLAT_GROUP)"
+          :rows="unconnectedRows"
+          :selected-id="isNew ? null : selectedId"
+          :force-open="!!search.trim()"
+          @select="select"
+        />
+      </template>
+
       <template #row="{ row }">
         <McpRowContent :row="row" :default-is-codex="defaultIsCodex" />
+      </template>
+
+      <template #row-actions="{ row }">
+        <ToggleSwitch
+          v-if="rowSwitch(row)"
+          :checked="rowSwitch(row)!.on"
+          :loading="togglingId === row.id"
+          :disabled="togglingId === row.id"
+          :label="`${rowSwitch(row)!.on ? t('mcp.list.disable') : t('mcp.list.enable')} ${row.name}`"
+          @toggle="rowSwitch(row)!.toggle()"
+        />
       </template>
     </ListDetailSidebar>
 
@@ -586,17 +586,14 @@ function onSaved(id: string) {
       @refresh="connectorStore.refresh()"
     />
     <McpInfoDetail
-      v-else-if="selectedRow && selectedRow.kind !== 'server' && selectedRow.kind !== 'connector'"
+      v-else-if="selectedRow && selectedRow.kind === 'builtin'"
       :key="selectedRow.id"
       :row="selectedRow"
-      :entry="selectedEntry"
       :status-label="selectedBuiltin?.status ?? ''"
       :enabled="selectedBuiltin?.enabled"
       :toggling="togglingId === selectedRow.id"
       :configurable="!!selectedBuiltin?.section"
       :tool-groups="selectedBuiltin?.toolGroups"
-      :adding="addingName === selectedRow.name"
-      @add="selectedEntry && addFromCatalog(selectedEntry)"
       @settings="openSettings(selectedRow)"
       @toggle="selectedBuiltin && handleToggleBuiltin(selectedBuiltin)"
     />

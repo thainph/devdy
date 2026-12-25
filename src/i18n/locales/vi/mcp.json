@@ -20,14 +20,11 @@
     "disable": "Tắt",
     "enable": "Bật",
     "exportTitle": "Xuất JSON (gồm cả secret)",
-    "recommended": "Server đề xuất",
-    "adding": "Đang thêm…",
     "confirmDelete": {
       "title": "Xóa MCP server",
       "message": "Xóa MCP server \"{name}\"? Thao tác này cũng xóa các secret đã lưu. Không thể hoàn tác."
     },
     "toast": {
-      "added": "Đã thêm \"{name}\" — hoàn tất thiết lập tại đây",
       "imported": "Đã nhập",
       "exported": "Đã xuất",
       "deleted": "Đã xóa",
@@ -36,18 +33,22 @@
     },
     "searchPlaceholder": "Tìm theo tên, lệnh, URL…",
     "groups": {
+      "mine": "MCP của tôi",
       "builtin": "Tích hợp sẵn",
       "connector": "Connector claude.ai",
       "stdio": "stdio · tiến trình cục bộ",
       "http": "http · từ xa",
       "sse": "sse · từ xa"
     },
+    "unconnected": {
+      "title": "Chưa kết nối trên claude.ai",
+      "hint": "Kết nối tại claude.ai/settings/connectors rồi tải lại."
+    },
     "noSelection": "Chọn một MCP server, hoặc tạo server mới",
     "status": {
       "enabled": "Đang bật",
       "disabled": "Đang tắt",
       "warning": "Cần xử lý",
-      "catalog": "Chưa thêm",
       "disconnected": "Chưa kết nối"
     }
   },
@@ -98,7 +99,6 @@
     "addedOn": "Thêm ngày {date}",
     "notSaved": "Chưa lưu",
     "builtin": "Tích hợp sẵn",
-    "notAdded": "Đề xuất · chưa thêm",
     "moreActions": "Thao tác khác",
     "duplicate": "Nhân bản",
     "duplicated": "Giá trị secret không được sao chép — hãy điền lại trước khi lưu",
@@ -108,10 +108,6 @@
     "builtinHint": "Được chèn khi khởi chạy run, không lưu như một server — có thể tắt nhưng không xoá được.",
     "perProject": "Theo project",
     "perProjectHint": "Tắt riêng cho từng project trong tab MCP của project đó. Khi tắt ở đây thì mọi project đều tắt. Có hiệu lực từ run kế tiếp.",
-    "command": "Lệnh",
-    "secretsToFill": "Secret cần điền",
-    "noSecrets": "Không cần secret",
-    "addHint": "Thêm với giá trị secret rỗng; hoàn tất thiết lập tại đây.",
     "generalHint": "Định nghĩa một MCP server một lần, sau đó bật cho từng dự án ở trang của dự án.",
     "secretsHint": "Giá trị được lưu trong OS Keychain và không bao giờ hiển thị; để trống giá trị đã lưu để giữ nguyên.",
     "confirmDiscard": {
@@ -159,7 +155,6 @@
     "toolsAskPerm": "hỏi quyền theo chế độ của session",
     "setAll": "Đặt tất cả",
     "setAllLabel": "Mức của mọi connector đã kết nối",
-    "custom": "Tuỳ chỉnh",
     "empty": "Chưa có connector nào. Kết nối trên claude.ai rồi tải lại danh sách.",
     "strictOffHint": "“Chỉ dùng MCP server do Devdy quản lý” đang tắt: Claude nạp mọi connector của tài khoản như Claude CLI, và lựa chọn ở trang MCP không còn tác dụng. Quyền vẫn theo chế độ của session.",
     "openSettings": "Mở cài đặt",
