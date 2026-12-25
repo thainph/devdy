@@ -112,10 +112,16 @@ pub(crate) struct SyncPayload {
     /// Built-in MCP servers switched off per project, keyed by the source's project NAME.
     #[serde(default)]
     pub(crate) builtin_mcp_disabled: BTreeMap<String, Vec<String>>,
-    /// Home directory on the source machine, used to rewrite stdio MCP server
-    /// command/args paths on the destination. Set when building, `None` on restore.
+    /// The portable setting keys the source knows (sent with the settings): one of them missing from
+    /// `bundle.settings` is at its default there, and taking that resets it here. `None` (an older
+    /// source): nothing is inferred from a missing key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) settings_keys: Option<Vec<String>>,
+    /// The source read its secrets (Keychain) for this bundle: an item without a secret then has
+    /// none there (an MCP server's values / a VPS passphrase removed), and taking it removes it here.
+    /// False for an older source: a missing secret is never taken as a removal.
     #[serde(default)]
-    pub(crate) source_home: Option<String>,
+    pub(crate) secrets_included: bool,
 }
 
 // ---- Build -------------------------------------------------------------------
@@ -133,7 +139,6 @@ pub async fn build_sync_bundle(
     // sealed end to end, only the user's own devices open it).
     // Source project ids + repo keys, for the puller's project matcher.
     crate::device_sync::project_match::enrich_bundle(db, &mut bundle).await?;
-    let source_home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
     let builtin_mcp_disabled = if cats.projects {
         collect_builtin_disabled(db).await?
     } else {
@@ -146,12 +151,24 @@ pub async fn build_sync_bundle(
         bundle,
         secrets,
         builtin_mcp_disabled,
-        source_home,
+        settings_keys: cats.settings.then(sync_setting_keys),
+        secrets_included: true,
     };
     let key = *key;
     tokio::task::spawn_blocking(move || seal_payload(&payload, &key))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Every setting key a device sync carries ([`is_sync_setting`]).
+///
+/// [`is_sync_setting`]: crate::commands::settings::is_sync_setting
+pub(crate) fn sync_setting_keys() -> Vec<String> {
+    crate::commands::settings::PORTABLE_SETTING_KEYS
+        .iter()
+        .filter(|k| crate::commands::settings::is_sync_setting(k))
+        .map(|k| k.to_string())
+        .collect()
 }
 
 pub(crate) async fn collect_builtin_disabled(db: &Db) -> Result<BTreeMap<String, Vec<String>>, String> {

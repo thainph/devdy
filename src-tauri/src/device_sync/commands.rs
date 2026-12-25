@@ -326,7 +326,7 @@ async fn analyze_with_key(
 }
 
 /// Apply an analysed plan with the user's choices (conflict id → `"a"` / `"b"`; a conflict left
-/// out keeps the local copy). Records the undo history and the new base.
+/// out takes its suggested side). Records the undo history and the new base.
 #[tauri::command]
 pub async fn device_sync_apply(
     app: AppHandle,

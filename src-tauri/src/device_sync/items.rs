@@ -202,6 +202,39 @@ impl Item {
     }
 }
 
+/// A portable setting the source explicitly does not have (at its default there): taking it
+/// removes the local row, so the setting falls back to its default here too.
+pub(crate) fn unset_setting(key: &str, hmac: &[u8; 32]) -> Item {
+    Item::new("settings", key.to_string(), key.to_string(), None, Value::Null, Value::Null, None, hmac)
+}
+
+/// An "unset" setting ([`unset_setting`]).
+pub(crate) fn is_unset(item: &Item) -> bool {
+    item.kind == "settings" && item.entry.is_null()
+}
+
+/// Kinds a rename on the source is applied to as a rename here (the local row keeps its id, so its
+/// Keychain secrets, project links and sessions stay): keyed by a label / name the user can change,
+/// stored in SQLite only.
+pub(crate) const RENAME_KINDS: [&str; 10] = [
+    "githubAccounts",
+    "gitlabAccounts",
+    "awsAccounts",
+    "azureAccounts",
+    "cloudflareAccounts",
+    "googleAccounts",
+    "claudeAccounts",
+    "codexAccounts",
+    "mcpServers",
+    "vpsServers",
+];
+
+/// The source's row id of an item (its bundle entry's `id`), remembered in the base to tell a
+/// rename from a delete + create.
+pub(crate) fn source_id(item: &Item) -> Option<String> {
+    item.entry.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
 /// [`Item::full`] of an entry with its secret part as hashed (a VPS server: `{passphrase, key_data}`).
 fn full_fingerprint(entry: &Value, secret: Option<&Value>, hmac: &[u8; 32]) -> String {
     match secret {

@@ -2554,7 +2554,8 @@ pub(crate) fn remap_home(path: &str, from: Option<&str>, to: Option<&str>) -> St
     }
 }
 
-/// Rewrite every project path of the bundle for this machine's home directory.
+/// Rewrite every project path (and stdio MCP server command / args) of the bundle for this
+/// machine's home directory.
 pub(crate) fn remap_bundle_paths(bundle: &mut Bundle, local_home: Option<&str>) {
     let from = bundle.home_dir.clone();
     let remap = |p: &mut String| *p = remap_home(p, from.as_deref(), local_home);
@@ -2577,6 +2578,16 @@ pub(crate) fn remap_bundle_paths(bundle: &mut Bundle, local_home: Option<&str>) 
         );
     for project in refs {
         remap(&mut project.path);
+    }
+    // A stdio MCP server's command / args under the exporting home (`~/.local/bin/x`, a script
+    // in a checkout) point at the same place under this machine's home.
+    for server in bundle.mcp_servers.iter_mut().filter(|s| s.transport == "stdio") {
+        if let Some(cmd) = server.command.as_mut() {
+            remap(cmd);
+        }
+        for arg in &mut server.args {
+            remap(arg);
+        }
     }
 }
 

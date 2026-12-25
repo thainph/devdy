@@ -175,10 +175,11 @@
     "aws_profile_renamed": "AWS profile '{from}' of account '{account}' was added here as '{profile}', so this machine keeps its own default profile. The account now uses '{profile}'.",
     "aws_profile_not_carried": "AWS profile '{profile}' (account '{account}') was not carried and is not in ~/.aws on this machine: set it up here (sync with secrets to carry access keys).",
     "other": "{message}",
+    "retry_next_sync": "{n} item(s) need attention: written only partly or not at all (listed below). The next sync retries them automatically.",
     "changed_meanwhile": "{section} '{name}': edited here during the sync, left as it is.",
     "undo_edited_since": "{section} '{name}': edited after the sync, not undone.",
     "undo_later_sync": "{section} '{name}': changed again by a later sync, not undone.",
-    "item_partial": "{section} '{name}': written, but not exactly like the other machine's copy (something it refers to is not on this machine, or a merge-only field). The next sync will ask again.",
+    "item_partial": "{section} '{name}': written, but not exactly like the other machine's copy (something it refers to is not on this machine, or a merge-only field). The next sync retries it automatically.",
     "history_failed": "{section} '{name}': could not save the undo copy ({error}), so it was not changed.",
     "undo_partial": "{section} '{name}': put back, but not exactly as before.",
     "undo_secret_missing": "{section} '{name}': its previous secret is no longer kept, not undone.",
@@ -263,14 +264,14 @@
       "take": "Update",
       "delete": "Delete",
       "keep": "Keep local",
-      "stayDeleted": "Stay deleted",
+      "stayDeleted": "Kept deleted",
       "conflicts": "Conflicts"
     },
     "nothing": "Already in sync — nothing to change.",
     "notSent": "{name} did not send {list}: nothing of it changes here. Update Devdy on {name} to sync it."
   },
   "conflicts": {
-    "title": "{n} items changed on both machines",
+    "title": "{n} items need your choice",
     "help": "Choose which copy to keep for each. Nothing is written until you apply; cancel writes nothing.",
     "there": "On {name}",
     "here": "This machine",
@@ -283,7 +284,8 @@
       "deleted_there": "Deleted on {name}, changed here",
       "deleted_here": "Deleted here, changed on {name}",
       "first_sync": "Different on the two machines",
-      "breaks_local": "Taking it would sign out accounts only on this machine"
+      "breaks_local": "Taking it would sign out accounts only on this machine",
+      "missing_here": "Deleted here, unchanged on {name}: brought back unless you keep it deleted"
     },
     "deleted": "Deleted",
     "notHere": "Not on this machine",

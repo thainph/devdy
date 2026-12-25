@@ -9,6 +9,7 @@ import {
   canUndo,
   chooseCategory,
   choiceCounts,
+  defaultSide,
   conflictFields,
   conflictsByCategory,
   initialChoices,
@@ -281,8 +282,20 @@ test('choices start on the suggested side and switch per category', () => {
   assert.deepEqual(allA, { 'notes/n1': 'a', 'notes/n2': 'a', 'todos/t1': 'b' })
   // The input is not mutated.
   assert.equal(start['notes/n2'], 'b')
-  // No choice = keep this machine's.
-  assert.deepEqual(choiceCounts({}, list), { a: 0, b: 3 })
+  // No choice = the suggested side.
+  assert.deepEqual(choiceCounts({}, list), { a: 1, b: 2 })
+})
+
+test('a conflict without a suggestion defaults to the other machine, an explicit choice is kept', () => {
+  // An older Host may send no suggestion: the source's copy (a pull makes this machine like it).
+  const bare = { ...conflict('settings/theme', 'settings', 'a'), suggested: undefined }
+  assert.equal(defaultSide(bare), 'a')
+  assert.equal(defaultSide(conflict('notes/n', 'notes', 'b')), 'b')
+  assert.deepEqual(initialChoices([bare]), { 'settings/theme': 'a' })
+  assert.deepEqual(choiceCounts({}, [bare]), { a: 1, b: 0 })
+  // The user's pick survives a re-analysis; a new conflict starts on its default.
+  assert.deepEqual(carryChoices({ 'settings/theme': 'b' }, [bare, conflict('notes/n', 'notes', 'a')]), { 'settings/theme': 'b', 'notes/n': 'a' })
+  assert.deepEqual(choiceCounts({ 'settings/theme': 'b' }, [bare]), { a: 0, b: 1 })
 })
 
 test('conflictsByCategory follows the dialog order', () => {

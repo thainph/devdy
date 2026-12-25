@@ -235,18 +235,20 @@ async fn second_sync_follows_every_row_of_the_decision_table() {
         ("both_diff", Decision::Conflict(BothChanged)),
         ("a_del", Decision::Delete),
         ("a_del_b_changed", Decision::Conflict(DeletedThere)),
-        ("b_del", Decision::Keep),
+        ("b_del", Decision::Conflict(MissingHere)),
         ("both_del", Decision::Forget),
     ];
     for (id, d) in expect {
         assert_eq!(decision_of(&plan, &format!("notes/{id}")), d, "{id}");
     }
     let c = plan.summary().categories[0].clone();
-    assert_eq!((c.take, c.keep, c.delete, c.stay_deleted, c.conflicts), (1, 1, 1, 1, 2));
+    assert_eq!((c.take, c.keep, c.delete, c.stay_deleted, c.conflicts), (1, 1, 1, 0, 3));
 
-    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    // Every conflict kept local (the user's explicit choice).
+    let choices = all(&plan, Side::B);
+    let report = apply(&db, &dir, plan, choices).await;
     let n = counts(&report, "notes");
-    assert_eq!((n.updated, n.deleted, n.kept, n.skipped, n.resolved_b), (1, 1, 1, 1, 2));
+    assert_eq!((n.updated, n.deleted, n.kept, n.skipped, n.resolved_b), (1, 1, 1, 0, 3));
     let content = |id: &'static str| {
         let db = db.clone();
         async move { text(&db, &format!("SELECT content FROM notes WHERE id = '{id}'")).await }
@@ -256,7 +258,7 @@ async fn second_sync_follows_every_row_of_the_decision_table() {
     assert_eq!(content("both_diff").await.as_deref(), Some("local"));
     assert_eq!(content("a_del").await, None);
     assert_eq!(content("a_del_b_changed").await.as_deref(), Some("local"));
-    // Deleted here, unchanged there: not re-created.
+    // Deleted here, unchanged there, kept deleted: not re-created.
     assert_eq!(content("b_del").await, None);
 
     // Same source data again: nothing left to do, the kept conflicts don't come back.
@@ -499,11 +501,12 @@ async fn todos_resolve_projects_by_name_and_local_only_todos_stay() {
     ]});
     let report = sync(&db, &dir, payload(cats.clone(), todos), &cats, Side::A).await;
     let c = counts(&report, "todos");
-    // t1's project isn't here: written with its local project kept, reported as partial, no
-    // base recorded.
+    // t1's project isn't here: written with its local project kept, reported as partial, never
+    // recorded as agreed (a "partial" base: the next sync retries it).
     assert_eq!((c.created, c.partial, c.deleted), (1, 1, 0));
     assert!(report.warnings.contains(&SyncWarning::new("item_partial", &[("section", "todos"), ("name", "new")])));
-    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'todos' AND key = 't1'").await, 0);
+    let t1_base = text(&db, "SELECT hash FROM device_sync_base WHERE kind = 'todos' AND key = 't1'").await;
+    assert!(t1_base.is_some_and(|h| h.starts_with(PARTIAL_BASE)));
     assert_eq!(count(&db, "SELECT COUNT(*) FROM todos WHERE id = 't-local'").await, 1);
     let t1: (String, Option<String>, Option<String>, String) =
         sqlx::query_as("SELECT text, project_id, due_time, due_date FROM todos WHERE id = 't1'")
@@ -719,11 +722,13 @@ async fn p1_kept_local_copy_is_never_taken_or_deleted_later() {
     exec(&db, &["UPDATE notes SET content = 'mine' WHERE id = 'n'"]).await;
     let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "a1", "u"), other.clone()] })), &cats).await;
     assert_eq!(decision_of(&plan, "notes/n"), Decision::Conflict(BothChanged));
-    // Keep local (no choice = keep).
-    apply(&db, &dir, plan, HashMap::new()).await;
+    // Keep local (explicit choice).
+    let choices = all(&plan, Side::B);
+    apply(&db, &dir, plan, choices).await;
     assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'n'").await.as_deref(), Some("mine"));
 
-    // The source edits again: asked, suggested keep local — never an automatic take.
+    // The source edits again: asked, suggested keep local — never an automatic take (applying
+    // without a choice takes that suggestion).
     let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "a2", "u"), other.clone()] })), &cats).await;
     assert_eq!(decision_of(&plan, "notes/n"), Decision::Conflict(BothChanged));
     assert_eq!(plan.summary().conflicts[0].suggested, Side::B);
@@ -803,12 +808,13 @@ async fn p1_deleting_a_linked_group_or_grouped_rule_asks_and_undo_restores_links
     let summary = plan.summary();
     let core = summary.conflicts.iter().find(|c| c.id == "skillGroups/core").unwrap();
     assert_eq!(core.impact, vec![Impact { kind: "project".into(), name: "shop".into() }]);
-    assert_eq!(core.suggested, Side::B);
+    // The source deleted it: its copy suggested, the links it takes along shown.
+    assert_eq!(core.suggested, Side::A);
     let git = summary.conflicts.iter().find(|c| c.id == "rules/git").unwrap();
     assert_eq!(git.impact, vec![Impact { kind: "ruleGroup".into(), name: "Common".into() }]);
 
     // Delete the group anyway; the undo brings back the group AND its project link.
-    let choices = HashMap::from([("skillGroups/core".to_string(), Side::A)]);
+    let choices = HashMap::from([("skillGroups/core".to_string(), Side::A), ("rules/git".to_string(), Side::B)]);
     let report = apply(&db, &dir, plan, choices).await;
     assert_eq!(count(&db, "SELECT COUNT(*) FROM skill_groups WHERE name = 'core'").await, 0);
     assert_eq!(count(&db, "SELECT COUNT(*) FROM project_skill_groups").await, 0);
@@ -901,11 +907,11 @@ async fn p2_groups_replace_members_and_lossy_writes_are_partial() {
         .unwrap();
     assert_eq!(members, vec!["s1".to_string()]);
     assert_eq!(counts(&report, "skillGroups").updated, 1);
-    // Its project isn't here: partial, the old base stays.
+    // Its project isn't here: partial, not recorded as agreed (retried by the next sync).
     assert_eq!(counts(&report, "notes").partial, 1);
     let local_base = text(&db, "SELECT local_hash FROM device_sync_base WHERE key = 'n'").await;
     let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "c", "u")], "skill_groups": [group(json!(["a"]))] })), &cats).await;
-    assert_eq!(decision_of(&plan, "notes/n"), Decision::Keep);
+    assert_eq!(decision_of(&plan, "notes/n"), Decision::Take);
     assert!(local_base.is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2856,4 +2862,295 @@ async fn an_item_that_arrived_without_its_project_is_relinked_once_the_project_e
     let plan = analyze(&db, &dir, mk(), &cats).await;
     assert_eq!(decision_of(&plan, "notes/n1"), Decision::Conflict(FirstSync));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Engine semantics: B becomes like A, never silently losing B's data ----------------
+
+fn mcp(id: &str, name: &str, command: &str) -> Value {
+    json!({
+        "id": id, "name": name, "description": "", "transport": "stdio", "command": command, "args": [],
+        "url": null, "env_keys": [], "header_keys": [], "enabled": true, "created_at": "c",
+    })
+}
+
+fn settings_payload(cats: &SyncCategories, settings: Value) -> SyncPayload {
+    let mut p = payload(cats.clone(), json!({ "settings": settings }));
+    p.settings_keys = Some(crate::device_sync::bundle::sync_setting_keys());
+    p
+}
+
+/// #1: a conflict on an item without `updated_at` suggests the source's copy, and applying
+/// without a choice takes that suggestion; an explicit choice and a copy kept before win.
+#[tokio::test]
+async fn conflicts_without_dates_default_to_the_source_and_explicit_choices_stay() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["settings", "mcpServers"]);
+    exec(&db, &[
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('language', 'en')",
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('translate_style', 'casual')",
+        "INSERT INTO mcp_servers (id, name, transport, command, created_at) VALUES ('m1', 'slack', 'stdio', 'mine', 'c')",
+    ]).await;
+    let p = || payload(cats.clone(), json!({
+        "settings": { "language": "vi", "translate_style": "formal" },
+        "mcp_servers": [mcp("src-m1", "slack", "theirs")],
+    }));
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    let summary = plan.summary();
+    assert_eq!(summary.conflicts.len(), 3);
+    assert!(summary.conflicts.iter().all(|c| c.suggested == Side::A), "{:?}", summary.conflicts.iter().map(|c| (&c.id, c.suggested)).collect::<Vec<_>>());
+    // No choice sent for 'language' / the MCP server: their suggestion (A); explicit B kept.
+    let choices = HashMap::from([("settings/translate_style".to_string(), Side::B)]);
+    let report = apply(&db, &dir, plan, choices).await;
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await.as_deref(), Some("vi"));
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'translate_style'").await.as_deref(), Some("casual"));
+    assert_eq!(text(&db, "SELECT command FROM mcp_servers WHERE name = 'slack'").await.as_deref(), Some("theirs"));
+    assert_eq!((counts(&report, "settings").resolved_a, counts(&report, "settings").resolved_b), (1, 1));
+
+    // Both changed later, no dates: A suggested — except the one kept here on purpose.
+    exec(&db, &[
+        "UPDATE settings SET value = 'ja' WHERE key = 'language'",
+        "UPDATE settings SET value = 'terse' WHERE key = 'translate_style'",
+    ]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({
+        "settings": { "language": "fr", "translate_style": "polite" },
+        "mcp_servers": [mcp("src-m1", "slack", "theirs")],
+    })), &cats).await;
+    let s = plan.summary();
+    let side = |id: &str| s.conflicts.iter().find(|c| c.id == id).unwrap().suggested;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Conflict(BothChanged));
+    assert_eq!(side("settings/language"), Side::A);
+    assert_eq!(side("settings/translate_style"), Side::B);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #2: an item deleted here but unchanged on the source is listed "missing here" and brought
+/// back by default; kept deleted on request, it is not asked again.
+#[tokio::test]
+async fn an_item_deleted_here_only_is_brought_back_unless_kept_deleted() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    let p = || payload(cats.clone(), json!({ "notes": [note("back", "v0", "u0"), note("gone", "v0", "u0")] }));
+    sync(&db, &dir, p(), &cats, Side::A).await;
+    exec(&db, &["DELETE FROM notes"]).await;
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/back"), Decision::Conflict(MissingHere));
+    let s = plan.summary();
+    assert!(s.conflicts.iter().all(|c| c.suggested == Side::A && c.b.is_none() && c.reason == MissingHere));
+    assert_eq!((s.categories[0].conflicts, s.categories[0].stay_deleted), (2, 0));
+    // 'gone' unticked (kept deleted), 'back' on its default.
+    let report = apply(&db, &dir, plan, HashMap::from([("notes/gone".to_string(), Side::B)])).await;
+    let n = counts(&report, "notes");
+    assert_eq!((n.resolved_a, n.resolved_b), (1, 1));
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'back'").await.as_deref(), Some("v0"));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM notes WHERE id = 'gone'").await, 0);
+    // Next sync: nothing asked; 'gone' counts as kept deleted.
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/gone"), Decision::Keep);
+    assert_eq!(decision_of(&plan, "notes/back"), Decision::Keep);
+    assert_eq!(plan.summary().categories[0].stay_deleted, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #3: a rename on the source renames the local copy (same row: secrets, links and sessions stay)
+/// instead of leaving both; its undo renames it back. Detected by the source id the base
+/// remembers (MCP: the name is part of the hash) or equal content (accounts).
+#[tokio::test]
+async fn a_rename_there_renames_here_and_undo_renames_back() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["mcpServers", "accounts", "projects"]);
+    exec(&db, &["INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/here/shop', 'c')"]).await;
+    sync(&db, &dir, payload(cats.clone(), json!({
+        "mcp_servers": [mcp("src-m1", "slack", "x")],
+        "github_accounts": [{ "id": "src-g1", "label": "work", "username": "me" }],
+    })), &cats, Side::A).await;
+    let mcp_id = text(&db, "SELECT id FROM mcp_servers WHERE name = 'slack'").await.unwrap();
+    let gh_id = text(&db, "SELECT id FROM github_accounts WHERE label = 'work'").await.unwrap();
+    let link = format!("INSERT INTO project_mcp_servers (project_id, server_id, enabled_at) VALUES ('p1', '{mcp_id}', 'c')");
+    exec(&db, &[link.as_str()]).await;
+    assert!(text(&db, "SELECT source_id FROM device_sync_base WHERE kind = 'mcpServers' AND key = 'slack'").await.is_some());
+
+    // The account's base predates source ids: matched by its content (same id or not).
+    exec(&db, &["UPDATE device_sync_base SET source_id = NULL WHERE kind = 'githubAccounts'"]).await;
+    let renamed = payload(cats.clone(), json!({
+        "mcp_servers": [mcp("src-m1", "slack-work", "x")],
+        "github_accounts": [{ "id": "other", "label": "job", "username": "me" }],
+    }));
+    let plan = analyze(&db, &dir, renamed, &cats).await;
+    assert_eq!(decision_of(&plan, "mcpServers/slack-work"), Decision::Rename);
+    assert_eq!(decision_of(&plan, "githubAccounts/job"), Decision::Rename);
+    assert!(plan.items.iter().all(|i| i.key != "slack" && i.key != "work"), "{:?}", decisions(&plan));
+    assert!(plan.summary().conflicts.is_empty());
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(counts(&report, "mcpServers").updated, 1, "{report:?}");
+    // One row each, same ids, new names; the project link kept.
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM mcp_servers").await, 1);
+    assert_eq!(text(&db, "SELECT id FROM mcp_servers WHERE name = 'slack-work'").await, Some(mcp_id.clone()));
+    assert_eq!(text(&db, "SELECT id FROM github_accounts WHERE label = 'job'").await, Some(gh_id.clone()));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM github_accounts").await, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM project_mcp_servers WHERE project_id = 'p1'").await, 1);
+    // The base follows the new name.
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'mcpServers' AND key = 'slack'").await, 0);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'mcpServers' AND key = 'slack-work'").await, 1);
+
+    let undo = undo_sync(&env(&dir), &db, &report.history_id.unwrap(), &K, &no_store()).await.unwrap();
+    assert_eq!((undo.restored, undo.skipped), (2, 0), "{:?}", undo.warnings);
+    assert_eq!(text(&db, "SELECT id FROM mcp_servers WHERE name = 'slack'").await, Some(mcp_id));
+    assert_eq!(text(&db, "SELECT id FROM github_accounts WHERE label = 'work'").await, Some(gh_id));
+    // After the undo the next sync doesn't silently rename again or re-create the new name.
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({
+        "mcp_servers": [mcp("src-m1", "slack-work", "x")],
+        "github_accounts": [{ "id": "other", "label": "job", "username": "me" }],
+    })), &cats).await;
+    assert_eq!(decision_of(&plan, "mcpServers/slack-work"), Decision::Keep);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #3: a rename whose local copy was edited meanwhile stays a delete + create (asked); a
+/// deletion there of a copy edited here suggests the source's (deleting it).
+#[tokio::test]
+async fn a_rename_of_an_edited_copy_is_asked_and_deleted_there_suggests_the_source() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["mcpServers"]);
+    sync(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [mcp("s1", "slack", "x"), mcp("s2", "jira", "x")] })), &cats, Side::A).await;
+    exec(&db, &["UPDATE mcp_servers SET command = 'edited'"]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [mcp("s1", "slack-2", "x")] })), &cats).await;
+    assert_eq!(decision_of(&plan, "mcpServers/slack-2"), Decision::Create);
+    // Another server created there under a new name with another id is no rename either.
+    exec(&db, &["UPDATE mcp_servers SET command = 'x'"]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [mcp("s1", "slack", "x"), mcp("s9", "linear", "x")] })), &cats).await;
+    assert_eq!(decision_of(&plan, "mcpServers/linear"), Decision::Create);
+    assert_eq!(decision_of(&plan, "mcpServers/jira"), Decision::Delete);
+    assert_eq!(decision_of(&plan, "mcpServers/slack"), Decision::Conflict(DeletedThere));
+    assert_eq!(decision_of(&plan, "mcpServers/jira"), Decision::Conflict(DeletedThere));
+    assert!(plan.summary().conflicts.iter().all(|c| c.suggested == Side::A));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #4: a portable setting reset to its default on the source (no row there) is reset here too;
+/// an older source (no key list) never resets anything; a later value there is taken again.
+#[tokio::test]
+async fn a_setting_reset_there_is_reset_here() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["settings"]);
+    sync(&db, &dir, settings_payload(&cats, json!({ "language": "vi", "translate_style": "formal" })), &cats, Side::A).await;
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await.as_deref(), Some("vi"));
+
+    // An older source without the key list: a missing key means nothing.
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "settings": { "translate_style": "formal" } })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Keep);
+
+    // 'language' reset there.
+    let plan = analyze(&db, &dir, settings_payload(&cats, json!({ "translate_style": "formal" })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Take);
+    // Keys unset on both sides are unchanged, never written.
+    assert!(plan.items.iter().filter(|i| i.key != "language").all(|i| matches!(i.decision, Decision::RecordBase | Decision::Keep)));
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(counts(&report, "settings").updated, 1, "{report:?}");
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await, None);
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'translate_style'").await.as_deref(), Some("formal"));
+    // In sync now; then set again there: taken, not a conflict.
+    let plan = analyze(&db, &dir, settings_payload(&cats, json!({ "translate_style": "formal" })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Keep);
+    let plan = analyze(&db, &dir, settings_payload(&cats, json!({ "language": "ja", "translate_style": "formal" })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Take);
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await.as_deref(), Some("ja"));
+
+    // Reset there while changed here: asked (A suggested); undo puts the local value back.
+    exec(&db, &["UPDATE settings SET value = 'de' WHERE key = 'language'"]).await;
+    let plan = analyze(&db, &dir, settings_payload(&cats, json!({ "translate_style": "formal" })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Conflict(BothChanged));
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await, None);
+    let undo = undo_sync(&env(&dir), &db, &report.history_id.unwrap(), &K, &no_store()).await.unwrap();
+    assert_eq!(undo.restored, 1, "{:?}", undo.warnings);
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await.as_deref(), Some("de"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #4: first sync, a custom value here while the source has the default: asked, source suggested.
+#[tokio::test]
+async fn first_sync_custom_setting_against_a_default_there_is_asked() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["settings"]);
+    exec(&db, &["INSERT OR REPLACE INTO settings (key, value) VALUES ('language', 'en')"]).await;
+    let plan = analyze(&db, &dir, settings_payload(&cats, json!({})), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Conflict(FirstSync));
+    let s = plan.summary();
+    assert_eq!(s.conflicts.len(), 1);
+    assert_eq!(s.conflicts[0].suggested, Side::A);
+    // Creating a setting new to this machine is still a plain create.
+    let plan = analyze(&db, &dir, settings_payload(&cats, json!({ "language": "en", "translate_style": "formal" })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/translate_style"), Decision::Create);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #7: an item written only partly (here: its project link target missing) is retried by the
+/// next sync on its own — not asked as a conflict — and the report says what needs attention.
+#[tokio::test]
+async fn a_partial_item_is_retried_next_sync() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["projects"]);
+    exec(&db, &["INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/nowhere/shop', 'c')"]).await;
+    let p = || payload(cats.clone(), json!({ "projects": [{
+        "id": "src", "name": "shop", "path": "/a/shop", "default_engine": "codex", "created_at": "c",
+        "mcp_servers": ["slack"],
+    }]}));
+    let report = sync(&db, &dir, p(), &cats, Side::A).await;
+    assert_eq!(counts(&report, "projects").partial, 1, "{report:?}");
+    assert_eq!(report.warnings[0], SyncWarning::new("retry_next_sync", &[("n", "1")]));
+    assert!(report.warnings.contains(&SyncWarning::new("item_partial", &[("section", "projects"), ("name", "shop")])));
+    // Never recorded as agreed.
+    let base = text(&db, "SELECT hash FROM device_sync_base WHERE kind = 'projects'").await.unwrap();
+    assert!(base.starts_with(PARTIAL_BASE));
+    // The missing MCP server appears; the same source data again: taken again, not a conflict.
+    exec(&db, &["INSERT INTO mcp_servers (id, name, transport, created_at) VALUES ('m1', 'slack', 'stdio', 'c')"]).await;
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "projects/shop"), Decision::Take);
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(counts(&report, "projects").updated, 1, "{report:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM project_mcp_servers WHERE project_id = 'p1'").await, 1);
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "projects/shop"), Decision::Keep);
+    // A local edit after a partial write is asked, never overwritten silently.
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #3: a deletion that also unlinks something is not refused when the same sync already removed
+/// some of those links (e.g. a group it updated): fewer links than approved is fine.
+#[test]
+fn a_deletion_may_take_along_fewer_links_than_approved() {
+    let imp = |kind: &str, name: &str| Impact { kind: kind.into(), name: name.into() };
+    let approved = vec![imp("skillGroup", "core"), imp("project", "shop")];
+    assert!(impact_approved(&[imp("project", "shop")], &approved));
+    assert!(impact_approved(&[], &approved));
+    assert!(!impact_approved(&[imp("project", "other")], &approved));
+}
+
+/// #5: a secret the source explicitly doesn't have (it read its secrets) is removed here when its
+/// copy is taken; a source that didn't say so leaves the local one.
+#[test]
+fn a_secret_removed_there_is_removed_here_only_when_explicit() {
+    // MCP server without values there.
+    assert_eq!(secret_write("mcpServers", None, true), Some(None));
+    assert_eq!(secret_write("mcpServers", None, false), None);
+    // VPS server: its managed key travels, the passphrase is gone there.
+    let key_only = json!({ "passphrase": null, "key_data": "a2V5" });
+    assert_eq!(secret_write("vpsServers", Some(&key_only), true), Some(None));
+    assert_eq!(secret_write("vpsServers", Some(&key_only), false), None);
+    let with = json!({ "passphrase": "p" });
+    assert_eq!(secret_write("vpsServers", Some(&with), false), Some(Some(json!("p"))));
+    // The bundle flag the writer follows: set by a current source, absent from an older one.
+    let old: SyncPayload = serde_json::from_value(json!({
+        "format": "devdy-device-sync", "version": 1, "categories": SyncCategories::default(),
+        "bundle": { "format": "devdy-settings-backup", "version": 1, "exported_at": "" },
+    })).unwrap();
+    assert!(!old.secrets_included && old.settings_keys.is_none());
 }
