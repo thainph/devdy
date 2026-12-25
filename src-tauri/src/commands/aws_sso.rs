@@ -537,6 +537,7 @@ pub fn start_url(def: &AwsProfileDef) -> Option<&String> {
 
 /// Reject anything that could break out of a section or line when written, or
 /// that would not give a usable profile: `def` and every profile of its chain.
+#[cfg(test)]
 fn validate_def(name: &str, def: &AwsProfileDef) -> Result<(), String> {
     if def.sources.values().any(|d| !d.sources.is_empty()) {
         return Err("invalid source profile".to_string());
@@ -696,6 +697,7 @@ fn rewrite_section(
 /// Merge profile `name` into config `text`, append-only. Returns the new text
 /// when something was appended. Existing sections are never changed: a
 /// same-named section with different values is a conflict and nothing is written.
+#[cfg(test)]
 pub fn merge_profile_def(
     text: &str,
     name: &str,
@@ -965,6 +967,7 @@ fn validate_keys(keys: &AwsStaticKeys) -> Result<(), String> {
 
 /// Merge the access keys of profile `name` into credentials `text`, like
 /// [`merge_profile_def`]: append when missing, never change an existing section.
+#[cfg(test)]
 pub fn merge_credentials(
     text: &str,
     name: &str,
@@ -1394,6 +1397,7 @@ fn write_backup(link: &Path, original: &str) -> Result<(), String> {
 }
 
 /// [`ensure_profiles_at`] for plain items (append-only, no chain keys, no alias).
+#[cfg(test)]
 pub fn ensure_profile_defs_at(
     path: &Path,
     items: &[ProfileItem],
@@ -1711,6 +1715,7 @@ sso_registration_scopes = sso:account:access
         let legacy = AwsProfileDef {
             profile: def().profile,
             sso_session: None,
+            sources: BTreeMap::new(),
         };
         assert!(!serde_json::to_string(&legacy)
             .unwrap()

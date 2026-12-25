@@ -2577,7 +2577,7 @@ fn replacing_the_google_client_is_asked_when_local_only_accounts_use_it() {
         let b_client = local.iter().find(|i| i.kind == "googleClient").unwrap().hash.clone();
         let base = HashMap::from([(
             ikey("googleClient", "client"),
-            BaseRow { hash: "old-source".into(), local_hash: Some(b_client), diverged: false },
+            BaseRow { hash: "old-source".into(), local_hash: Some(b_client), diverged: false, source_id: None },
         )]);
         build_plan(source(), &cats, SRC, "mac-a", index(local), &base, &K)
     };
