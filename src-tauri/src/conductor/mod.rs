@@ -834,6 +834,7 @@ mod tests {
             project_id: "p".into(),
             run_id: "c1".into(),
             browser: None,
+            lazy_script: None,
         }
     }
 

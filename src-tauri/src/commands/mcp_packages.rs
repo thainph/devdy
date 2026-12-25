@@ -318,6 +318,51 @@ pub fn direct_launch(
     Some(launch_argv(&bin, node_bin, call.args))
 }
 
+/// Identity of the installed package a launch path points into (a bin under
+/// `<root>/<spec>/…`): the spec dir, each direct dependency's resolved version
+/// and the install time. Changes whenever the package is (re)installed, so it
+/// can key caches of what the server answers. None outside the install root.
+pub fn install_fingerprint(path: &str) -> Option<String> {
+    install_fingerprint_in(ROOT.get()?, Path::new(path))
+}
+
+fn install_fingerprint_in(root: &Path, path: &Path) -> Option<String> {
+    let spec_dir = path.strip_prefix(root).ok()?.components().next()?;
+    let dir = root.join(spec_dir);
+    let installed_at = std::fs::metadata(dir.join(MARKER))
+        .and_then(|m| m.modified())
+        .ok()?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("package.json")).ok()?).ok()?;
+    let mut versions: Vec<String> = manifest
+        .get("dependencies")
+        .and_then(|d| d.as_object())
+        .map(|deps| {
+            deps.keys()
+                .map(|name| {
+                    let v = std::fs::read_to_string(
+                        dir.join("node_modules").join(name).join("package.json"),
+                    )
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .and_then(|m| m.get("version").and_then(|v| v.as_str()).map(str::to_string))
+                    .unwrap_or_default();
+                    format!("{name}@{v}")
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    versions.sort();
+    Some(format!(
+        "{}|{}|{installed_at}",
+        spec_dir.as_os_str().to_string_lossy(),
+        versions.join(",")
+    ))
+}
+
 /// Install `spec` into `dir` in the background (once at a time per spec).
 /// Failures are logged; runs keep using `npx` until an install succeeds.
 fn schedule_install(spec: String, dir: PathBuf, node_bin: String) {
@@ -586,6 +631,26 @@ mod tests {
         );
         assert!(!is_stale(&dir));
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn install_fingerprint_names_the_resolved_version_and_changes_on_reinstall() {
+        let root = std::env::temp_dir().join(format!("devdy-fp-{}", std::process::id()));
+        let dir = root.join("@x+mcp@latest");
+        let pkg = dir.join("node_modules").join("@x").join("mcp");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"dependencies":{"@x/mcp":"^1.2.3"}}"#).unwrap();
+        std::fs::write(pkg.join("package.json"), r#"{"version":"1.2.3"}"#).unwrap();
+        std::fs::write(dir.join(MARKER), "x").unwrap();
+        let bin = dir.join("node_modules").join(".bin").join("mcp");
+        let a = install_fingerprint_in(&root, &bin).unwrap();
+        assert!(a.starts_with("@x+mcp@latest|@x/mcp@1.2.3|"), "{a}");
+        assert_eq!(install_fingerprint_in(&root, Path::new("/usr/bin/node")), None);
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(dir.join(MARKER), "x").unwrap();
+        let b = install_fingerprint_in(&root, &bin).unwrap();
+        assert_ne!(a, b, "a reinstall changes the fingerprint");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
