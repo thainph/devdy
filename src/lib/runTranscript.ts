@@ -211,7 +211,7 @@ export class RunTranscript {
         if (this.disposed) off()
         else this.unlisten = off
       })
-    void this.openLatest().finally(() => this.resolveReady())
+    void this.openLatest({ why: 'start' }).finally(() => this.resolveReady())
   }
 
   dispose(): void {
@@ -388,11 +388,20 @@ export class RunTranscript {
 
   // ── Windows ─────────────────────────────────────────────────────────────
 
+  /**
+   * Diagnostics (temporary, see `useScrollJumpDiag`): the last window
+   * replacements and why — each one re-mounts the whole transcript.
+   */
+  readonly replaces: { at: number; why: string }[] = []
+
   private replaceWindow(
+    why: string,
     parsed: StreamState,
     cursor: LogReadCursor,
     at: { top: number | null; hasOlder: boolean; bottom: number | null; revision: RunLogRevision | null },
   ): void {
+    this.replaces.push({ at: Date.now(), why: `${why} gate=${this.gate.state} n=${this.state.entries.length}->${parsed.entries.length}` })
+    if (this.replaces.length > 5) this.replaces.shift()
     // Items waiting for a frame belong to the window being replaced; the new
     // one covers them (they arrived before its read).
     this.frame = []
@@ -418,13 +427,13 @@ export class RunTranscript {
     metaFromEntries(parsed.entries, this.meta)
   }
 
-  private replaceWithAttachPage(a: Extract<RunAttach, { live: true }>): void {
+  private replaceWithAttachPage(why: string, a: Extract<RunAttach, { live: true }>): void {
     const seed = modelFromPreamble(a.page.preamble)
     const cursor = newLogCursor()
     const parsed = parseStreamLogWindow(a.page.records, { seedModel: seed, cursor })
     this.preambleModel = seed
     this.legacyText.value = ''
-    this.replaceWindow(parsed, cursor, { top: a.page.cursor, hasOlder: a.page.has_more, bottom: a.end, revision: a.page.revision })
+    this.replaceWindow(why, parsed, cursor, { top: a.page.cursor, hasOlder: a.page.has_more, bottom: a.end, revision: a.page.revision })
     this.hasStream.value = true
   }
 
@@ -432,7 +441,8 @@ export class RunTranscript {
    * Show the newest part of the run: synced with its live events when it is
    * live, else its log's tail. The first window, and "latest" after a jump.
    */
-  async openLatest(opts: { quiet?: boolean } = {}): Promise<void> {
+  async openLatest(opts: { quiet?: boolean; why?: string } = {}): Promise<void> {
+    const why = `openLatest(${opts.why ?? 'view'})`
     await this.listening
     if (this.disposed) return
     const gen = ++this.gen
@@ -450,14 +460,14 @@ export class RunTranscript {
       })
       if (r === null) return
       if (r.ok && r.value.live) {
-        this.replaceWithAttachPage(r.value)
+        this.replaceWithAttachPage(why, r.value)
         this.goLive(r.value.seq, r.value.end)
         return
       }
       // Couldn't tell (a busy drain answers with an error): live, most likely.
       const unsure = !r.ok
       if (!r.ok) this.error.value = String(r.error)
-      await this.readTail(stale)
+      await this.readTail(stale, why)
       if (stale()) return
       // The run went live while the log was read, or may be live: catch up.
       if (unsure || this.gate.buffered > 0) void this.catchUp()
@@ -473,11 +483,11 @@ export class RunTranscript {
   }
 
   /** The log's tail, for a run that isn't live. */
-  private async readTail(stale: () => boolean): Promise<void> {
+  private async readTail(stale: () => boolean, why: string): Promise<void> {
     if (this.deps.skipDisk?.(this.runId)) {
       this.legacyText.value = ''
       this.hasStream.value = false
-      this.replaceWindow(emptyState(), newLogCursor(), { top: 0, hasOlder: false, bottom: 0, revision: null })
+      this.replaceWindow(`${why}/skipDisk`, emptyState(), newLogCursor(), { top: 0, hasOlder: false, bottom: 0, revision: null })
       return
     }
     const page = await this.deps.api.getRunLogPage(this.runId, undefined, TRANSCRIPT_PAGE_INITIAL)
@@ -489,7 +499,7 @@ export class RunTranscript {
     if (parsed.entries.length || !page.records.length) {
       this.legacyText.value = ''
       this.hasStream.value = parsed.entries.length > 0
-      this.replaceWindow(parsed, cursor, {
+      this.replaceWindow(`${why}/tail`, parsed, cursor, {
         top: page.cursor, hasOlder: page.has_more, bottom: page.revision.size, revision: page.revision,
       })
       return
@@ -498,7 +508,7 @@ export class RunTranscript {
     // the only case that still needs the whole file.
     const content = await this.deps.api.getRunLog(this.runId)
     if (stale()) return
-    this.replaceWindow(emptyState(), newLogCursor(), { top: 0, hasOlder: false, bottom: null, revision: page.revision })
+    this.replaceWindow(`${why}/legacy`, emptyState(), newLogCursor(), { top: 0, hasOlder: false, bottom: null, revision: page.revision })
     this.hasStream.value = false
     this.legacyText.value = content
   }
@@ -555,7 +565,10 @@ export class RunTranscript {
         // start elsewhere): the tail at the sync point. Reads of the window it
         // replaces must not land on it.
         this.gen++
-        this.replaceWithAttachPage(a)
+        this.replaceWithAttachPage(
+          `catchUp(bottom=${this.bottom} end=${a.end} sameLog=${sameLog} legacy=${!!this.legacyText.value})`,
+          a,
+        )
       }
       this.legacyText.value = ''
       this.hasStream.value = true
@@ -610,7 +623,7 @@ export class RunTranscript {
     }
     const gen = this.gen
     const res = await this.readForward(this.bottom, undefined, CATCH_UP_PAGES, () => this.disposed || gen !== this.gen)
-    if (res === 'rewritten') void this.openLatest({ quiet: true })
+    if (res === 'rewritten') void this.openLatest({ quiet: true, why: 'readOn:rewritten' })
   }
 
   /** "Show earlier": the window just older than the loaded one. */
@@ -622,7 +635,7 @@ export class RunTranscript {
       const page = await this.deps.api.getRunLogPage(this.runId, this.cursor, TRANSCRIPT_PAGE_STEP)
       if (this.disposed || gen !== this.gen) return
       if (this.revision && !sameFile(this.revision, page.revision)) {
-        void this.openLatest({ quiet: true })
+        void this.openLatest({ quiet: true, why: 'loadOlder:rewritten' })
         return
       }
       const parsed = parseStreamLogWindow(page.records, { seedModel: this.preambleModel })
@@ -645,7 +658,7 @@ export class RunTranscript {
   async loadNewer(): Promise<void> {
     if (!this.hasNewer.value || this.loadingMore.value) return
     if (this.bottom === null) {
-      await this.openLatest({ quiet: true })
+      await this.openLatest({ quiet: true, why: 'loadNewer:noBottom' })
       return
     }
     this.loadingMore.value = true
@@ -662,7 +675,7 @@ export class RunTranscript {
           this.gate.close('idle')
         }
       })
-      if (reread) await this.openLatest({ quiet: true })
+      if (reread) await this.openLatest({ quiet: true, why: 'loadNewer:rewritten' })
       else if (!this.hasNewer.value && this.gate.state === 'idle') void this.catchUp()
     } catch {
       /* leave what's already loaded on screen */
@@ -683,7 +696,7 @@ export class RunTranscript {
       const parsed = parseStreamLogWindow(page.records, { seedModel: this.preambleModel, cursor })
       // Off the end: live events no longer continue this window.
       this.detach()
-      this.replaceWindow(parsed, cursor, { top: offset, hasOlder: offset > 0, bottom: page.cursor, revision: page.revision })
+      this.replaceWindow('jumpTo', parsed, cursor, { top: offset, hasOlder: offset > 0, bottom: page.cursor, revision: page.revision })
       this.firstLoadedSeq.value = seq
       this.hasNewer.value = page.has_more
       if (!page.has_more) {
@@ -705,7 +718,7 @@ export class RunTranscript {
     if (this.gate.state !== 'idle' || this.loading.value) return
     const prev = this.revision
     if (!prev) {
-      if (!this.hasStream.value) await this.openLatest({ quiet: true })
+      if (!this.hasStream.value) await this.openLatest({ quiet: true, why: 'refresh:noRevision' })
       return
     }
     try {
@@ -713,7 +726,7 @@ export class RunTranscript {
       if (this.disposed || this.gate.state !== 'idle') return
       if (sameRevision(rev, prev)) return
       if (!this.hasStream.value) {
-        await this.openLatest({ quiet: true })
+        await this.openLatest({ quiet: true, why: 'refresh:noStream' })
         return
       }
       const appended = rev.source === prev.source && sameFile(rev, prev) && rev.size >= prev.size
@@ -766,7 +779,7 @@ export class RunTranscript {
     this.live.value = false
     this.legacyText.value = ''
     this.hasStream.value = false
-    this.replaceWindow(emptyState(), newLogCursor(), { top: 0, hasOlder: false, bottom: 0, revision: null })
+    this.replaceWindow('restart', emptyState(), newLogCursor(), { top: 0, hasOlder: false, bottom: 0, revision: null })
   }
 }
 

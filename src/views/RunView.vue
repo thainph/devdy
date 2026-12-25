@@ -695,6 +695,8 @@ const scrollDiag = useScrollJumpDiag({
     newerToLoad: tHasNewer.value,
     entries: tEntries.value.length,
     split: isSplit.value,
+    // Window replacements (each re-mounts the transcript), newest last.
+    replaces: (transcriptRef.value?.replaces ?? []).map((r) => `-${Date.now() - r.at}ms ${r.why}`),
   }),
 })
 const sessionListEl = computed(() => historyRailRef.value?.listEl ?? null)
@@ -2049,7 +2051,7 @@ async function scrollToLatest() {
   jumpGuard.allow()
   if (tr && tr.hasNewer.value) {
     const runId = tr.runId
-    await tr.openLatest()
+    await tr.openLatest({ why: 'latest' })
     if (currentRunId.value !== runId) return
   }
   scrollOutputToBottom()
@@ -3419,7 +3421,7 @@ async function handleSendFollowUp() {
     // the newest part first if the window sits mid-log). The run's own record
     // of it — streamed back once sent, or read from its log — replaces it.
     const tr = transcriptRef.value?.runId === id ? transcriptRef.value : null
-    if (tr?.hasNewer.value) await tr.openLatest({ quiet: true })
+    if (tr?.hasNewer.value) await tr.openLatest({ quiet: true, why: 'send:hasNewer' })
     tr?.echoUser(prompt, images)
     scrollOutputToBottom() // show the echo immediately
     follow.onSend() // keep following as the reply streams in
