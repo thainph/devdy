@@ -39,7 +39,7 @@ use crate::secrets;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 // ---- Report ----------------------------------------------------------------------
 
@@ -574,6 +574,9 @@ pub(crate) struct WriteCtx {
     written_files: Option<Value>,
     /// File cleanup to run once the item's transaction ended (committed or rolled back).
     pub(crate) cleanup: Vec<Cleanup>,
+    /// Home directory of the source machine (from `SyncPayload::source_home`), used to
+    /// rewrite stdio MCP server paths during import.
+    pub(crate) source_home: Option<String>,
 }
 
 /// File cleanup deferred until the item's transaction ended, decided from what the database
@@ -776,8 +779,52 @@ async fn write_item(
             Ok(Written::Done(outcome))
         }
         "mcpServers" => {
-            let server: mcp::McpServer = de(entry)?;
+            let mut server: mcp::McpServer = de(entry)?;
+            // Rewrite the source machine's home-dir prefix to this machine's.
+            if server.transport == "stdio" {
+                if let Some(src_home) = ctx.source_home.as_deref().filter(|h| !h.is_empty()) {
+                    let dst_home = std::env::var("HOME").unwrap_or_default();
+                    if !dst_home.is_empty() && src_home != dst_home {
+                        let rewrite = |s: &str| -> String {
+                            if let Some(tail) = s.strip_prefix(src_home) {
+                                format!("{}{}", dst_home, tail)
+                            } else {
+                                s.to_string()
+                            }
+                        };
+                        if let Some(cmd) = server.command.as_deref() {
+                            server.command = Some(rewrite(cmd));
+                        }
+                        server.args = server.args.iter().map(|a| rewrite(a)).collect();
+                    }
+                }
+            }
             let r = mcp::import_backup_mcp(db, &server.id, &server, None).await?;
+            // Warn when the resolved command is not found on this machine (skip bare
+            // tool names that are looked up via PATH, and remote servers).
+            if server.transport == "stdio" {
+                if let Some(cmd) = server.command.as_deref().filter(|c| !c.is_empty()) {
+                    let bare_tools = ["npx", "node", "npm", "uv", "uvx", "python", "python3", "deno", "bun", "pnpm", "yarn"];
+                    let is_bare = bare_tools.contains(&cmd) || (!cmd.contains('/') && !cmd.contains('\\'));
+                    if !is_bare && !std::path::Path::new(cmd).exists() {
+                        ctx.warnings.push(SyncWarning::new(
+                            "mcp_command_missing",
+                            &[("name", key), ("command", cmd)],
+                        ));
+                    }
+                }
+            }
+            // Warn about remote servers with no stored credentials: they likely need OAuth login.
+            if matches!(server.transport.as_str(), "http" | "sse")
+                && server.env_keys.is_empty()
+                && server.header_keys.is_empty()
+                && r == crate::commands::settings_backup::Upsert::Created
+            {
+                ctx.warnings.push(SyncWarning::new(
+                    "mcp_oauth_login_needed",
+                    &[("name", key)],
+                ));
+            }
             swap_secret(env, db, kind, key, expected, secret, restore, ctx).await?;
             Ok(Written::Done(r))
         }
@@ -1738,6 +1785,7 @@ pub(crate) async fn apply_plan(
 ) -> Result<SyncReport, String> {
     let mut counts: BTreeMap<String, SyncCounts> = BTreeMap::new();
     let mut ctx = WriteCtx::default();
+    ctx.source_home = plan.payload.source_home.clone();
     // (index into plan.items, op, resolved side)
     let mut ops: Vec<(usize, Op, Option<Side>)> = Vec::new();
     for (i, item) in plan.items.iter().enumerate() {
@@ -1864,7 +1912,7 @@ pub(crate) async fn apply_plan(
                 state.enqueue(id, false);
             }
         }
-        emit_changed(app);
+        emit_changed(app, db);
     }
 
     // ---- History summary (or no entry at all when nothing changed)
@@ -2443,13 +2491,30 @@ async fn drop_history_item(db: &Db, id: &str) -> Result<(), String> {
 }
 
 /// Every list a sync or an undo may have changed.
-fn emit_changed(app: &tauri::AppHandle) {
+fn emit_changed(app: &tauri::AppHandle, db: &Db) {
     crate::focus::emit_todos_changed(app);
     crate::item_links::emit_changed(app, Some(crate::item_links::ItemKind::Note));
     crate::slack_threads::emit_all_changed(app);
     crate::remote::live_lists::emit_appearance_changed(app);
     // Settings rows are written directly: re-apply Devdy Browser's.
     crate::browser::settings_imported();
+    // Inbox API: apply any `inbox_api_enabled` change.
+    crate::inbox_api::settings_imported(app.clone());
+    // Radar: broadcast the new settings so open windows pick them up.
+    let app_clone = app.clone();
+    let db_clone = db.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(Some(raw)) = sqlx::query_scalar::<_, String>(
+            "SELECT value FROM settings WHERE key = 'radar_settings'",
+        )
+        .fetch_optional(&db_clone)
+        .await
+        {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let _ = app_clone.emit(crate::remote::radar::SETTINGS_CHANGED_EVENT, v);
+            }
+        }
+    });
 }
 
 // ---- History -----------------------------------------------------------------------
@@ -2758,7 +2823,7 @@ pub(crate) async fn undo_sync(
     }
     report.warnings.extend(ctx.warnings);
     if let Some(app) = env.app {
-        emit_changed(app);
+        emit_changed(app, db);
     }
     Ok(report)
 }

@@ -67,6 +67,7 @@ export function useDeviceSyncRefresh() {
     }
     if (c.settings) {
       jobs.push(appSettings.refresh().then(() => setLocale(appSettings.settings?.language ?? 'en')))
+      jobs.push(google.refreshCalendarSettings())
     }
     if (c.mcpServers) jobs.push(mcp.fetchServers())
     if (c.vpsServers) jobs.push(servers.fetchServers())

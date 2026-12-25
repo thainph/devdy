@@ -186,7 +186,9 @@
     "undo_needs_attention": "{section} '{name}': bị gián đoạn khi đồng bộ và đang ở trạng thái không như dự kiến, không tự hoàn tác.",
     "changed_after_write": "{section} '{name}': bị thay đổi ngay sau khi đồng bộ ghi; giữ giá trị mới hơn đó, và hoàn tác sẽ không ghi đè lên nó.",
     "undo_incomplete": "{n} mục chưa hoàn tác được (bị gián đoạn). Bấm “Hoàn tác lần đồng bộ này” lần nữa để hoàn tất.",
-    "delete_files_failed": "{section} '{name}': đã xoá nhưng không chuyển được file vào bản sao lưu: {error}"
+    "delete_files_failed": "{section} '{name}': đã xoá nhưng không chuyển được file vào bản sao lưu: {error}",
+    "mcp_command_missing": "MCP server '{name}': không tìm thấy lệnh '{command}' trên máy này. Hãy cập nhật đường dẫn lệnh trong Cài đặt → MCP Servers.",
+    "mcp_oauth_login_needed": "MCP server '{name}' dùng OAuth từ xa: chạy 'claude mcp add' hoặc đăng nhập qua CLI trên máy này."
   },
   "linkKinds": {
     "mcpServer": "MCP server",

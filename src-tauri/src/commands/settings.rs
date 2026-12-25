@@ -141,6 +141,12 @@ pub struct AppSettings {
     pub browser_headless: String,
     /// Leave Devdy Browser running when Devdy quits (re-adopted next start).
     pub browser_keep_on_quit: String,
+    /// Calendar: show reminders before Google Calendar events. "true" (default) | "false".
+    pub calendar_reminder_enabled: String,
+    /// Calendar: how many minutes before an event to show the reminder. Default "10".
+    pub calendar_reminder_lead_min: String,
+    /// Calendar: show lunar date overlay. "false" (default) | "true".
+    pub calendar_lunar_enabled: String,
 }
 
 /// `AppSettings` keys carried by a settings backup. Engine paths (`claude_path`, `codex_path`,
@@ -194,6 +200,22 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     // GitHub Mentions "Check with AI" prompt (github_mentions).
     "github_mentions.check_prompt",
     "github_mentions.check_prompt_id",
+    // GitHub Mentions poller settings.
+    "github_mentions.muted",
+    "github_mentions.lookback_days",
+    "github_mentions.poll_minutes",
+    "github_mentions.ai_triage",
+    "github_mentions.overrides.v1",
+    // Delivery Radar board settings.
+    "radar_settings",
+    // Inbox API.
+    "inbox_api_enabled",
+    // Remote push notification kinds.
+    "remote_push_events",
+    // Google Calendar preferences.
+    "calendar.reminder_enabled",
+    "calendar.reminder_lead_min",
+    "calendar.lunar_enabled",
     // Tahoe appearance (new in 0087).
     "tahoe_tone",
     "tahoe_softness",
@@ -409,6 +431,9 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         browser_family: "".to_string(),
         browser_headless: "false".to_string(),
         browser_keep_on_quit: "false".to_string(),
+        calendar_reminder_enabled: "true".to_string(),
+        calendar_reminder_lead_min: "10".to_string(),
+        calendar_lunar_enabled: "false".to_string(),
     };
 
     for row in rows {
@@ -478,6 +503,9 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
             "browser_family" => settings.browser_family = value,
             "browser_headless" => settings.browser_headless = value,
             "browser_keep_on_quit" => settings.browser_keep_on_quit = value,
+            "calendar.reminder_enabled" => settings.calendar_reminder_enabled = value,
+            "calendar.reminder_lead_min" => settings.calendar_reminder_lead_min = value,
+            "calendar.lunar_enabled" => settings.calendar_lunar_enabled = value,
             _ => {}
         }
     }
@@ -576,6 +604,29 @@ mod tests {
         ] {
             assert!(is_sync_setting(k), "{k}");
         }
+    }
+
+    #[test]
+    fn new_sync_settings_are_portable_and_synced() {
+        use super::{is_sync_setting, PORTABLE_SETTING_KEYS};
+        for k in [
+            "github_mentions.muted",
+            "github_mentions.lookback_days",
+            "github_mentions.poll_minutes",
+            "github_mentions.ai_triage",
+            "github_mentions.overrides.v1",
+            "radar_settings",
+            "inbox_api_enabled",
+            "remote_push_events",
+            "calendar.reminder_enabled",
+            "calendar.reminder_lead_min",
+            "calendar.lunar_enabled",
+        ] {
+            assert!(PORTABLE_SETTING_KEYS.contains(&k), "not portable: {k}");
+            assert!(is_sync_setting(k), "not sync: {k}");
+        }
+        // Server-driven keys must NOT be portable.
+        assert!(!PORTABLE_SETTING_KEYS.contains(&"github_mentions.server_poll_interval_secs"));
     }
 
     #[test]
