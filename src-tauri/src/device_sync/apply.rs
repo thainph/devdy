@@ -342,6 +342,18 @@ fn deps_of(kind: &str) -> &'static [Dep] {
 
 /// What deleting item `(kind, key)` here would also change, sorted.
 pub(crate) async fn impact_of(db: &Db, kind: &str, key: &str) -> Result<Vec<Impact>, String> {
+    // A project takes its sessions with it (not restorable: listed, never captured).
+    if kind == "projects" {
+        let Some(id) = local_id(db, kind, key).await? else {
+            return Ok(Vec::new());
+        };
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE project_id = ?")
+            .bind(&id)
+            .fetch_one(db)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(if n > 0 { vec![Impact { kind: "sessions".into(), name: n.to_string() }] } else { Vec::new() });
+    }
     let deps = deps_of(kind);
     if deps.is_empty() {
         return Ok(Vec::new());
@@ -564,6 +576,9 @@ pub(crate) struct WriteCtx {
     created_threads: Vec<String>,
     library_names: BTreeSet<String>,
     kinds_written: BTreeSet<&'static str>,
+    /// Projects this sync created here: source project id → local id (notes / todos / threads
+    /// written after them resolve their reference through it; saved as remembered matches).
+    created_projects: BTreeMap<String, String>,
     // ---- Per item (reset before each item's change)
     /// A Keychain / file side effect may have happened: a later failure must keep the journal
     /// row (recovery classifies it), never treat the item as "nothing changed".
@@ -909,6 +924,9 @@ async fn write_item(
             match sync_project(db, &e, &disabled, restore).await? {
                 None => Ok(Written::NotHere),
                 Some((outcome, id, links)) => {
+                    if outcome == Upsert::Created && !restore {
+                        ctx.created_projects.insert(e.id.clone(), id.clone());
+                    }
                     for link in links {
                         let project = e.name.as_str();
                         ctx.warnings.push(match &link.error {
@@ -930,9 +948,14 @@ async fn write_item(
                 }
             }
         }
-        "notes" => write_note_exact(db, &de::<NoteEntry>(entry)?, restore).await.map(Written::Done),
+        "notes" => {
+            let mut e: NoteEntry = de(entry)?;
+            resolve_created(&mut e.project, ctx);
+            write_note_exact(db, &e, restore).await.map(Written::Done)
+        }
         "todos" => {
-            let e: TodoEntry = de(entry)?;
+            let mut e: TodoEntry = de(entry)?;
+            resolve_created(&mut e.project, ctx);
             // The matcher's project. A reference resolved to none here (ambiguous, left for the
             // user) keeps the todo's current project, like notes and threads; no reference at all
             // clears it.
@@ -949,6 +972,7 @@ async fn write_item(
         }
         "slackThreads" => {
             let mut e: SlackThreadEntry = de(entry)?;
+            resolve_created(&mut e.project, ctx);
             if restore {
                 // A previous local copy: its project by its local name.
                 if let Some(p) = e.project.as_mut() {
@@ -1046,6 +1070,15 @@ async fn write_group_exact(db: &Db, kind: GroupKind, e: &GroupEntry) -> Result<(
         }
     }
     Ok((outcome, failures))
+}
+
+/// A reference to a project this sync created (`create`, set by the matcher) points at it now.
+fn resolve_created(project: &mut Option<backup::ProjectRef>, ctx: &WriteCtx) {
+    if let Some(p) = project.as_mut().filter(|p| p.local_id.is_none()) {
+        if let Some(id) = p.create.as_ref().and_then(|src| ctx.created_projects.get(src)) {
+            p.local_id = Some(id.clone());
+        }
+    }
 }
 
 /// The local project of a synced item's reference: the one the matcher resolved (`local_id`,
@@ -1264,6 +1297,21 @@ async fn delete_item(
                 .await
                 .map(|_| ())
                 .map_err(|e| e.to_string())
+        }
+        // Only when the user chose to follow a deletion there (or an undo removes a project the
+        // sync created): the row, its session links and its AWS sandbox config — never its folder.
+        "projects" => {
+            crate::slack_threads::run_links::delete_for_project(db, id).await.map_err(|e| e.to_string())?;
+            crate::item_links::delete_for_project(db, id).await.map_err(|e| e.to_string())?;
+            sqlx::query("DELETE FROM projects WHERE id = ?")
+                .bind(id)
+                .execute(db)
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(dir) = app_data {
+                crate::aws_sandbox::remove_project_aws_config(dir, id);
+            }
+            Ok(())
         }
         // Removed by the compare-and-swap above.
         "googleClient" if env.secrets => Ok(()),
@@ -1858,6 +1906,11 @@ pub(crate) async fn apply_plan(
         let names: BTreeSet<&str> = ctx.library_names.iter().map(String::as_str).collect();
         ctx.touched_projects.extend(projects_using(db, &names).await);
     }
+    // Skills / rules linked while a project's folder was missing land in the folders that exist
+    // now (a project created by this sync whose folder is already there, a clone made since…).
+    if ["projects", "skills", "rules", "skillGroups", "ruleGroups"].iter().any(|k| ctx.kinds_written.contains(k)) {
+        crate::commands::projects::install_pending_links(db).await;
+    }
     if let Some(app) = env.app {
         if let Some(state) = app.try_state::<crate::slack_threads::SlackThreadsState>() {
             for id in &ctx.created_threads {
@@ -1909,6 +1962,17 @@ pub(crate) async fn apply_plan(
     // Only once the items went through: remember how the source's projects matched (automatic
     // or chosen), for the next syncs. A failed apply persists no pick.
     crate::device_sync::project_match::save_mapping(db, &plan.source_device_id, &plan.projects.to_save()).await?;
+    // …and the projects it created: the next sync applies to them, whatever their name.
+    let created: Vec<(String, String, Option<String>)> = ctx
+        .created_projects
+        .iter()
+        .map(|(src, local)| {
+            let name = plan.payload.bundle.projects.iter().find(|e| &e.id == src);
+            let name = name.map(|e| e.orig_name.clone().unwrap_or_else(|| e.name.clone())).unwrap_or_default();
+            (src.clone(), name, Some(local.clone()))
+        })
+        .collect();
+    crate::device_sync::project_match::save_mapping(db, &plan.source_device_id, &created).await?;
     Ok(SyncReport { counts, warnings: deduped, history_id })
 }
 

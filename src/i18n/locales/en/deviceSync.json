@@ -56,7 +56,7 @@
     "secretNotes": "Note by note, still sealed with their vault password.",
     "slackThreads": "Threads, messages and translations; attachments are downloaded again.",
     "skillsRules": "Matched by name, with their groups and files.",
-    "projects": "Only projects with the same name as one here; their settings, not their files.",
+    "projects": "Matched by repo, then name; a project not here is created (its folder isn't cloned). Settings, repos and links follow the other machine.",
     "settings": "Theme, language, models, saved prompts, translation…",
     "mcpServers": "Full settings, secret env and headers included.",
     "vpsServers": "Full settings, passphrases and Devdy-managed keys included.",
@@ -153,7 +153,7 @@
     "leftAlone": "Left alone ({n})"
   },
   "warnings": {
-    "project_folder_missing": "Project '{project}': folder {path} is not on this machine — settings saved, skills and rules not copied into the folder yet.",
+    "project_folder_missing": "Project '{project}': folder {path} is not on this machine — the project and its settings are saved; clone or create the folder there and its skills and rules are installed.",
     "link_target_missing": "Project '{project}': {kind} '{name}' is not on this machine, so it was not linked.",
     "link_failed": "Project '{project}': could not switch on '{name}': {error}",
     "project_failed": "Project '{project}': {error}",
@@ -199,7 +199,8 @@
     "skillGroup": "skill group",
     "ruleGroup": "rule group",
     "skill": "skill",
-    "rule": "rule"
+    "rule": "rule",
+    "claudeConnector": "claude.ai connector"
   },
   "stepOf": "Step {n}/{total}",
   "groups": {
@@ -213,7 +214,7 @@
     "secretNotes": "Still locked by the vault password",
     "slackThreads": "With translations; files reloaded",
     "skillsRules": "By name, with groups and files",
-    "projects": "Same-name projects; no files",
+    "projects": "Matched or created; no files",
     "settings": "Theme, language, models, prompts…",
     "mcpServers": "Secret env and headers included",
     "vpsServers": "Passphrases and keys included",
@@ -332,11 +333,13 @@
       "ambiguous": "Several projects here share its repo",
       "nameConflict": "“{project}” here has the same name but other repos",
       "duplicate": "Another project from {name} also matches “{project}”",
-      "unmatched": "No matching project here"
+      "unmatched": "No matching project here",
+      "create": "Not on this machine yet — will be created"
     },
     "unresolvedTitle": "{n} project not matched | {n} projects not matched",
     "unresolvedMessage": "No project on this machine was chosen for: {list}.\nTheir notes, todos and Slack threads from {name} keep their current project here, and their project settings are not applied. You can choose them at the next sync.",
     "applyAnyway": "Apply anyway",
-    "goBack": "Choose projects"
+    "goBack": "Choose projects",
+    "create": "Create on this machine"
   }
 }

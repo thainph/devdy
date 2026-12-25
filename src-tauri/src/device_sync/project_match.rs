@@ -181,7 +181,12 @@ pub enum MatchOutcome {
     /// Another source project matched the same local project.
     Duplicate { candidate: String },
     Unmatched,
+    /// No local project is this one (or the user chose so): the sync creates it here.
+    Create,
 }
+
+/// The choice value (`device_sync_match_project`) meaning "create it on this machine".
+pub(crate) const CREATE_CHOICE: &str = "__create__";
 
 impl MatchOutcome {
     /// The local project it applies to.
@@ -213,6 +218,8 @@ pub(crate) fn match_project(
 ) -> MatchOutcome {
     match mapping {
         Some(None) => return MatchOutcome::Skipped,
+        // Chosen in the dialog: no local project (`resolve_payload` turns it into `Create`).
+        Some(Some(CREATE_CHOICE)) => return MatchOutcome::Unmatched,
         Some(Some(id)) if locals.iter().any(|l| l.id == id) => {
             return MatchOutcome::Mapped { id: id.to_string() }
         }
@@ -323,6 +330,8 @@ pub(crate) struct ProjectResolution {
     pub items: BTreeMap<String, u32>,
     /// The user's choices in this dialog (not saved until the sync applies).
     pub overrides: BTreeMap<String, Option<String>>,
+    /// Source keys the bundle has a project entry for (Projects sent).
+    pub with_entry: BTreeSet<String>,
 }
 
 /// One source project as the dialog shows it.
@@ -342,6 +351,8 @@ pub struct ProjectMatchView {
     pub remembered: bool,
     /// Notes / todos / Slack threads of the bundle in it.
     pub items: u32,
+    /// The source sent the project itself (Projects): it can be created here.
+    pub can_create: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -374,6 +385,7 @@ impl ProjectResolution {
                     candidates,
                     remembered: self.remembered.contains(&s.key) || self.overrides.contains_key(&s.key),
                     items: self.items.get(&s.key).copied().unwrap_or(0),
+                    can_create: self.with_entry.contains(&s.key),
                 })
             })
             .collect();
@@ -404,6 +416,8 @@ impl ProjectResolution {
             .iter()
             .filter_map(|s| {
                 let local = match self.overrides.get(&s.key) {
+                    // Saved once the project exists (`apply_plan`).
+                    Some(Some(choice)) if choice == CREATE_CHOICE => return None,
                     Some(choice) => choice.clone(),
                     None => Some(self.outcomes.get(&s.key)?.local_id()?.to_string()),
                 };
@@ -514,7 +528,17 @@ pub(crate) fn resolve_payload(
     for (k, v) in overrides {
         merged.insert(k.clone(), v.clone());
     }
-    let outcomes = match_all(&sources, &locals, &merged);
+    let mut outcomes = match_all(&sources, &locals, &merged);
+    // A project the source sent that matches nothing here is created (unless skipped); so is one
+    // the user chose to create.
+    let with_entry: BTreeSet<String> = bundle.projects.iter().map(|e| e.id.clone()).collect();
+    for (key, o) in outcomes.iter_mut() {
+        let chosen = matches!(overrides.get(key), Some(Some(c)) if c == CREATE_CHOICE);
+        if with_entry.contains(key) && (chosen || *o == MatchOutcome::Unmatched) {
+            *o = MatchOutcome::Create;
+        }
+    }
+    let outcomes = outcomes;
     let local_name = |key: &str| -> Option<(String, String)> {
         let id = outcomes.get(key)?.local_id()?;
         let l = locals.iter().find(|l| l.id == id)?;
@@ -524,9 +548,19 @@ pub(crate) fn resolve_payload(
     // threads all attach to it, but only the first entry's project settings apply (one item per
     // local project).
     let mut claimed: BTreeSet<String> = BTreeSet::new();
+    // Names already used here, for a project created next to a same-named one.
+    let mut taken: BTreeSet<String> = locals.iter().map(|l| norm_name(&l.name)).collect();
+    let mut created: HashMap<String, String> = HashMap::new();
     for e in bundle.projects.iter_mut() {
+        e.create = false;
+        e.sync_name = None;
         match local_name(&e.id).filter(|(id, _)| claimed.insert(id.clone())) {
             Some((id, name)) => {
+                // The local project takes the source's name (a rename there), unless another
+                // project here already has it.
+                let source = e.name.trim().to_string();
+                let clash = locals.iter().any(|l| l.id != id && norm_name(&l.name) == norm_name(&source));
+                e.sync_name = Some(if source.is_empty() || clash { name.clone() } else { source });
                 e.local_id = Some(id);
                 e.name = name;
                 e.unmatched = false;
@@ -534,16 +568,29 @@ pub(crate) fn resolve_payload(
             None => {
                 e.local_id = None;
                 e.unmatched = true;
+                if outcomes.get(&e.id) == Some(&MatchOutcome::Create) && !created.contains_key(&e.id) {
+                    e.name = unique_name(&e.name, &mut taken);
+                    e.create = true;
+                    created.insert(e.id.clone(), e.name.clone());
+                }
             }
         }
     }
     for (r, key) in refs_mut(bundle).zip(ref_keys.iter()) {
+        r.create = None;
         match local_name(key) {
             Some((id, name)) => {
                 r.local_id = Some(id);
                 r.name = name;
             }
-            None => r.local_id = None,
+            None => {
+                r.local_id = None;
+                // In a project this sync creates: resolved once it exists, under its new name.
+                if let Some(name) = created.get(key) {
+                    r.create = Some(key.clone());
+                    r.name = name.clone();
+                }
+            }
         }
     }
     ProjectResolution {
@@ -553,7 +600,23 @@ pub(crate) fn resolve_payload(
         locals,
         items,
         overrides: overrides.clone(),
+        with_entry,
     }
+}
+
+/// `name`, or `name (2)`, `name (3)`… when this machine already has a project of that name
+/// (trimmed, case-insensitive); the result is added to `taken`.
+fn unique_name(name: &str, taken: &mut BTreeSet<String>) -> String {
+    let base = name.trim();
+    let base = if base.is_empty() { "project" } else { base };
+    let mut candidate = base.to_string();
+    let mut n = 2;
+    while taken.contains(&norm_name(&candidate)) {
+        candidate = format!("{base} ({n})");
+        n += 1;
+    }
+    taken.insert(norm_name(&candidate));
+    candidate
 }
 
 // ---- DB ----------------------------------------------------------------------------

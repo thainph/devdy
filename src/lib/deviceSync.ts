@@ -391,6 +391,8 @@ export interface PlanSummary {
 export type ProjectMatchStatus =
   | 'mapped' | 'repo' | 'name' | 'skipped'
   | 'ambiguous' | 'nameConflict' | 'duplicate' | 'unmatched'
+  /** Not on this machine (or chosen so): the sync creates it here. */
+  | 'create'
 
 export interface LocalProjectRef {
   id: string
@@ -412,10 +414,15 @@ export interface ProjectMatch {
   remembered: boolean
   /** Notes / todos / Slack threads of the sync in that project. */
   items: number
+  /** The other machine sent the project itself: it can be created here (older Devdy: absent). */
+  canCreate?: boolean
 }
 
 /** `device_sync_match_project`'s value for "don't apply to any project". */
 export const PROJECT_SKIP = ''
+
+/** `device_sync_match_project`'s value for "create it on this machine". */
+export const PROJECT_CREATE = '__create__'
 
 /** The source project needs the user's pick before its items attach to a project. */
 export function projectNeedsChoice(m: Pick<ProjectMatch, 'status'>): boolean {
@@ -432,7 +439,9 @@ export function projectGroups(plan: Pick<PlanSummary, 'projects' | 'categories'>
   const ask: ProjectMatch[] = []
   const matched: ProjectMatch[] = []
   for (const m of plan.projects ?? []) {
-    if (!projectNeedsChoice(m)) matched.push(m)
+    // Created here: listed with the ones to look at, but never forces the review step.
+    if (m.status === 'create') ask.push(m)
+    else if (!projectNeedsChoice(m)) matched.push(m)
     else if (m.status !== 'unmatched' || m.items > 0 || projectsSynced) ask.push(m)
   }
   return { ask, matched }
@@ -448,26 +457,29 @@ export function unresolvedProjects(plan: Pick<PlanSummary, 'projects'>): Project
 
 /** The review step is needed: conflicts, or a project to pick. */
 export function needsReview(plan: Pick<PlanSummary, 'conflicts' | 'projects' | 'categories'>): boolean {
-  return plan.conflicts.length > 0 || projectGroups(plan).ask.some(m => m.status !== 'unmatched')
+  return plan.conflicts.length > 0 || projectGroups(plan).ask.some(m => m.status !== 'unmatched' && m.status !== 'create')
 }
 
-/** The select's value for a project: the local id it applies to, or skip. */
+/** The select's value for a project: the local id it applies to, create, or skip. */
 export function projectChoiceValue(m: Pick<ProjectMatch, 'status' | 'id'>): string {
+  if (m.status === 'create') return PROJECT_CREATE
   return m.status === 'mapped' || m.status === 'repo' || m.status === 'name' ? m.id ?? PROJECT_SKIP : PROJECT_SKIP
 }
 
 /**
- * Options of a project's select: its candidates first, then every other local project (by
- * name); `skip` is the first option's label.
+ * Options of a project's select: skip, "create here" (`create` label, when the other machine sent
+ * the project), its candidates, then every other local project (by name).
  */
 export function projectChoiceOptions(
-  m: Pick<ProjectMatch, 'candidates'>,
+  m: Pick<ProjectMatch, 'candidates' | 'canCreate'>,
   locals: LocalProjectRef[],
   skip: string,
+  create?: string,
 ): { value: string, label: string }[] {
   const first = new Set(m.candidates.map(c => c.id))
   return [
     { value: PROJECT_SKIP, label: skip },
+    ...(m.canCreate && create ? [{ value: PROJECT_CREATE, label: create }] : []),
     ...m.candidates.map(c => ({ value: c.id, label: c.name })),
     ...locals.filter(l => !first.has(l.id)).map(l => ({ value: l.id, label: l.name })),
   ]

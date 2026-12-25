@@ -257,6 +257,13 @@ pub(crate) fn build_plan(
         .map(|k| k.kind)
         .collect();
 
+    let all_projects_resolved = payload.bundle.projects.iter().all(|e| e.local_id.is_some() || e.create);
+    // Source project ids this sync creates here (Projects applied).
+    let creating: HashSet<String> = if cats.projects {
+        payload.bundle.projects.iter().filter(|e| e.create).map(|e| e.id.clone()).collect()
+    } else {
+        HashSet::new()
+    };
     let mut local = local;
     let mut incoming = incoming;
     let mut items = Vec::new();
@@ -275,6 +282,17 @@ pub(crate) fn build_plan(
         );
         if decision == Decision::Delete && sent_empty.contains(info.kind) {
             decision = Decision::Conflict(ConflictReason::DeletedThere);
+        }
+        // A project gone from the source (every source project resolved, so it is not merely
+        // unmatched): asked, keeping it suggested — never deleted silently, never ignored.
+        if info.kind == "projects" && decision == Decision::Keep && a.is_none() && b.is_some() && row.is_some() && all_projects_resolved {
+            decision = Decision::Conflict(ConflictReason::DeletedThere);
+        }
+        // An item that arrived without its project (not here yet) gets it once it resolves: the
+        // first copy was written partially and recorded no base, and the project is the only
+        // difference left.
+        if decision == Decision::Conflict(ConflictReason::FirstSync) && relinks(a.as_ref(), b.as_ref(), &creating) {
+            decision = Decision::Take;
         }
         let label = a
             .as_ref()
@@ -308,6 +326,25 @@ pub(crate) fn build_plan(
     }
 }
 
+/// A note / todo / Slack thread whose only difference is its project, unset here, while the
+/// source's reference now resolves to a local project (or one this sync creates).
+fn relinks(a: Option<&Item>, b: Option<&Item>, creating: &HashSet<String>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return false };
+    if !matches!(a.kind, "notes" | "todos" | "slackThreads") || !b.proj["project"].is_null() || a.proj["project"].is_null() {
+        return false;
+    }
+    let r = &a.entry["project"];
+    let resolves = r["local_id"].is_string() || r["create"].as_str().is_some_and(|k| creating.contains(k));
+    let without = |i: &Item| {
+        let mut p = i.proj.clone();
+        if let Some(m) = p.as_object_mut() {
+            m.remove("project");
+        }
+        p
+    };
+    resolves && without(a) == without(b)
+}
+
 /// Analyse a pulled payload here: match its projects (`project_match`; `overrides` are the
 /// user's choices of this dialog, on top of the remembered mapping), read this machine's items
 /// and the base, build the plan and mark the deletions that would ripple. Nothing is written.
@@ -322,6 +359,11 @@ pub(crate) async fn prepare_plan(
     hmac: &[u8; 32],
     overrides: &BTreeMap<String, Option<String>>,
 ) -> Result<Plan, String> {
+    // Project paths move from the source's home to this one's (used only for a project created
+    // here; paths are never compared). Done once: a re-analysis finds no home left to move from.
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
+    backup::remap_bundle_paths(&mut payload.bundle, home.as_deref());
+    payload.bundle.home_dir = None;
     let projects = project_match::resolve_against(db, source_device_id, &mut payload, overrides).await?;
     let cats = effective(ticked, &payload.categories);
     let local = local_items(env, db, &cats, hmac).await?;

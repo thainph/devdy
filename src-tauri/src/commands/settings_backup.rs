@@ -173,6 +173,22 @@ pub(crate) struct ProjectEntry {
     pub(crate) cloudflare_account: Option<String>,
     #[serde(default)]
     pub(crate) claude_account: Option<String>,
+    /// Default Codex account (label). Omitted when empty, like the fields below, so the device
+    /// sync hashes of projects without them stay what older builds recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) codex_account: Option<String>,
+    /// Worktree defaults (base branch, setup command run in a new worktree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) worktree_base_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) worktree_setup_cmd: Option<String>,
+    /// The project's own claude.ai connector levels (no entry = the app-wide level).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) claude_connectors: Vec<ProjectConnectorEntry>,
+    /// Written by a build that lists every field: an empty one means "cleared there", not "not
+    /// exported" (older exports lack the newer fields, which then keep the local values).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) complete: bool,
     #[serde(default)]
     pub(crate) repos: Vec<RepoEntry>,
     #[serde(default)]
@@ -201,6 +217,29 @@ pub(crate) struct ProjectEntry {
     /// The matcher found no local project for it (in memory only).
     #[serde(skip)]
     pub(crate) unmatched: bool,
+    /// Device sync only, set by the PULLING side's matcher: no local project is this one, create
+    /// it here (its path moved under this machine's home).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) create: bool,
+    /// The name the matched local project carries once synced (the source's, unless another
+    /// local project already has it). In memory only.
+    #[serde(skip)]
+    pub(crate) sync_name: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// A claude.ai connector's level for one project.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub(crate) struct ProjectConnectorEntry {
+    /// `mcpsrv_…`, the same on every account and machine.
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) name: String,
+    /// `off` / `read` / `full`.
+    pub(crate) access: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -414,6 +453,10 @@ pub(crate) struct ProjectRef {
     /// local project it resolved to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) local_id: Option<String>,
+    /// Device sync only, set by the PULLING side's matcher: the source project id of a project
+    /// this sync creates here (it resolves once that project exists).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) create: Option<String>,
     /// The source's name before the matcher put the local one in its place (in memory only).
     #[serde(skip)]
     pub(crate) orig_name: Option<String>,
@@ -1506,7 +1549,8 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
         "SELECT p.id, p.name, p.path, p.github_owner, p.github_repo, p.default_engine, p.created_at, \
                 p.position, b.url AS github_project_board_url, b.field_mappings AS github_project_field_mappings, \
                 bgh.label AS github_board_account, gh.label AS github_account, gl.label AS gitlab_account, aws.label AS aws_account, az.label AS azure_account, \
-                cf.label AS cloudflare_account, cl.label AS claude_account \
+                cf.label AS cloudflare_account, cl.label AS claude_account, cx.label AS codex_account, \
+                p.worktree_base_branch, p.worktree_setup_cmd \
          FROM projects p \
          LEFT JOIN github_boards b ON b.id = p.github_board_id \
          LEFT JOIN github_accounts bgh ON bgh.id = b.account_id \
@@ -1516,6 +1560,7 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
          LEFT JOIN azure_accounts az ON az.id = p.azure_account_id \
          LEFT JOIN cloudflare_accounts cf ON cf.id = p.cloudflare_account_id \
          LEFT JOIN claude_accounts cl ON cl.id = p.claude_account_id \
+         LEFT JOIN codex_accounts cx ON cx.id = p.codex_account_id \
          ORDER BY p.position, p.name",
     )
     .fetch_all(db)
@@ -1635,6 +1680,22 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
             role: r.get("role"),
         })
         .collect();
+        let claude_connectors = sqlx::query(
+            "SELECT pc.connector_id, c.name, pc.access FROM project_claude_connectors pc \
+             JOIN claude_connectors c ON c.id = pc.connector_id \
+             WHERE pc.project_id = ? ORDER BY pc.connector_id",
+        )
+        .bind(&id)
+        .fetch_all(db)
+        .await
+        .map_err(err)?
+        .iter()
+        .map(|r| ProjectConnectorEntry {
+            id: r.get("connector_id"),
+            name: r.get("name"),
+            access: r.get("access"),
+        })
+        .collect();
         out.push(ProjectEntry {
             id,
             name: row.get("name"),
@@ -1659,6 +1720,11 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
             azure_account: row.get("azure_account"),
             cloudflare_account: row.get("cloudflare_account"),
             claude_account: row.get("claude_account"),
+            codex_account: row.get("codex_account"),
+            worktree_base_branch: row.get("worktree_base_branch"),
+            worktree_setup_cmd: row.get("worktree_setup_cmd"),
+            claude_connectors,
+            complete: true,
             repos,
             skills,
             rules,
@@ -1670,6 +1736,8 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
             local_id: None,
             orig_name: None,
             unmatched: false,
+            create: false,
+            sync_name: None,
         });
     }
     Ok(out)
@@ -2110,7 +2178,7 @@ async fn apply_bundle(
 }
 
 /// `path` moved from the exporting machine's home to this one's (`/Users/a/x` → `/Users/b/x`).
-fn remap_home(path: &str, from: Option<&str>, to: Option<&str>) -> String {
+pub(crate) fn remap_home(path: &str, from: Option<&str>, to: Option<&str>) -> String {
     let (Some(from), Some(to)) = (from, to) else {
         return path.to_string();
     };
@@ -2126,7 +2194,7 @@ fn remap_home(path: &str, from: Option<&str>, to: Option<&str>) -> String {
 }
 
 /// Rewrite every project path of the bundle for this machine's home directory.
-fn remap_bundle_paths(bundle: &mut Bundle, local_home: Option<&str>) {
+pub(crate) fn remap_bundle_paths(bundle: &mut Bundle, local_home: Option<&str>) {
     let from = bundle.home_dir.clone();
     let remap = |p: &mut String| *p = remap_home(p, from.as_deref(), local_home);
     for project in &mut bundle.projects {
@@ -3454,7 +3522,7 @@ async fn import_project(
 
     let (id, mut outcome) = match local {
         Some(id) => {
-            let changed = update_project_row(db, &id, entry).await?;
+            let changed = update_project_row(db, &id, entry, ProjectApply::Merge).await?;
             (
                 id,
                 if changed {
@@ -3465,88 +3533,15 @@ async fn import_project(
             )
         }
         None => {
-            let github = id_by_label(db, "github_accounts", &entry.github_account).await?;
-            let gitlab = id_by_label(db, "gitlab_accounts", &entry.gitlab_account).await?;
-            let aws = id_by_label(db, "aws_accounts", &entry.aws_account).await?;
-            let azure = id_by_label(db, "azure_accounts", &entry.azure_account).await?;
-            let cloudflare = id_by_label(db, "cloudflare_accounts", &entry.cloudflare_account).await?;
-            let claude = id_by_label(db, "claude_accounts", &entry.claude_account).await?;
-            let id = free_id(db, "projects", &entry.id).await;
-            let position: i64 =
-                sqlx::query_scalar("SELECT COALESCE(MAX(position), -1) + 1 FROM projects")
-                    .fetch_one(db)
-                    .await
-                    .map_err(err)?;
-            sqlx::query(
-                "INSERT INTO projects (id, name, path, github_owner, github_repo, default_engine, \
-                 created_at, position, \
-                 github_account_id, gitlab_account_id, aws_account_id, \
-                 azure_account_id, cloudflare_account_id, claude_account_id) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(&id)
-            .bind(&entry.name)
-            .bind(&path)
-            .bind(&entry.github_owner)
-            .bind(&entry.github_repo)
-            .bind(&entry.default_engine)
-            .bind(&entry.created_at)
-            .bind(position)
-            .bind(&github)
-            .bind(&gitlab)
-            .bind(&aws)
-            .bind(&azure)
-            .bind(&cloudflare)
-            .bind(&claude)
-            .execute(db)
-            .await
-            .map_err(err)?;
-            link_project_board(db, &id, entry).await?;
+            let id = insert_project_row(db, entry, &path).await?;
+            update_project_row(db, &id, entry, ProjectApply::Merge).await?;
             (id, Upsert::Created)
         }
     };
-    let mut touched = false;
-
-    for repo in &entry.repos {
-        let exists: Option<String> = sqlx::query_scalar(
-            "SELECT id FROM repos WHERE project_id = ? AND (path = ? OR name = ?) LIMIT 1",
-        )
-        .bind(&id)
-        .bind(&repo.path)
-        .bind(&repo.name)
-        .fetch_optional(db)
-        .await
-        .map_err(err)?;
-        if exists.is_some() {
-            continue;
-        }
-        let provider = if repo.provider.is_empty() {
-            "github"
-        } else {
-            repo.provider.as_str()
-        };
-        sqlx::query(
-            "INSERT INTO repos (id, project_id, name, path, github_owner, github_repo, created_at, \
-             provider, gitlab_project_path, gitlab_project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(&id)
-        .bind(&repo.name)
-        .bind(&repo.path)
-        .bind(&repo.github_owner)
-        .bind(&repo.github_repo)
-        .bind(&repo.created_at)
-        .bind(provider)
-        .bind(&repo.gitlab_project_path)
-        .bind(repo.gitlab_project_id)
-        .execute(db)
-        .await
-        .map_err(err)?;
-        touched = true;
-    }
+    let mut touched = apply_project_repos(db, &id, entry, ProjectApply::Merge).await?;
 
     let mut links = Vec::new();
-    touched |= apply_project_links(db, &id, entry, &mut links).await?;
+    touched |= apply_project_links(db, &id, entry, ProjectApply::Merge, &mut links).await?;
     warnings.extend(links.iter().map(ToString::to_string));
 
     if touched && outcome == Upsert::Unchanged {
@@ -3555,61 +3550,248 @@ async fn import_project(
     Ok((outcome, id, warnings))
 }
 
-/// Overwrite the project row's settings (engine, GitHub repo / board, default accounts) with
-/// `entry`. Values the export left empty, or accounts unknown here, keep the local ones. Returns
-/// whether anything changed.
+/// How a project entry lands on a local project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectApply {
+    /// Backup import: adds, never removes; a value the export left empty keeps the local one.
+    Merge,
+    /// Device sync: exactly the source's name, settings, links and repos. A value cleared there
+    /// is cleared here when the entry lists every field (`complete`); an account / board not on
+    /// this machine keeps the local one.
+    Exact,
+}
+
+/// Insert a bare project row for `entry` at `path` (its settings and links come after, from
+/// [`update_project_row`] / [`apply_project_links`]). Its id is the entry's when free here. A
+/// path another project already has here is refused (paths are unique).
+pub(crate) async fn insert_project_row(db: &Db, entry: &ProjectEntry, path: &str) -> Result<String, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    if let Some(other) = id_by(db, "projects", "path", path).await? {
+        let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id = ?")
+            .bind(&other)
+            .fetch_one(db)
+            .await
+            .map_err(err)?;
+        return Err(format!("folder {path} is already project '{name}' here"));
+    }
+    let id = free_id(db, "projects", &entry.id).await;
+    let position: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(position), -1) + 1 FROM projects")
+        .fetch_one(db)
+        .await
+        .map_err(err)?;
+    let created_at = if entry.created_at.is_empty() {
+        chrono::Utc::now().to_rfc3339()
+    } else {
+        entry.created_at.clone()
+    };
+    sqlx::query(
+        "INSERT INTO projects (id, name, path, default_engine, created_at, position) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&entry.name)
+    .bind(path)
+    .bind(&entry.default_engine)
+    .bind(&created_at)
+    .bind(position)
+    .execute(db)
+    .await
+    .map_err(err)?;
+    Ok(id)
+}
+
+/// Overwrite the project row's settings (engine, GitHub repo / board, default accounts, worktree
+/// defaults; with [`ProjectApply::Exact`] also its name) with `entry`. Accounts unknown here keep
+/// the local ones; how an empty value lands depends on `mode`. Returns whether anything changed.
 pub(crate) async fn update_project_row(
     db: &Db,
     id: &str,
     entry: &ProjectEntry,
+    mode: ProjectApply,
 ) -> Result<bool, String> {
     let err = |e: sqlx::Error| e.to_string();
-    let github = id_by_label(db, "github_accounts", &entry.github_account).await?;
-    let gitlab = id_by_label(db, "gitlab_accounts", &entry.gitlab_account).await?;
-    let aws = id_by_label(db, "aws_accounts", &entry.aws_account).await?;
-    let azure = id_by_label(db, "azure_accounts", &entry.azure_account).await?;
-    let cloudflare = id_by_label(db, "cloudflare_accounts", &entry.cloudflare_account).await?;
-    let claude = id_by_label(db, "claude_accounts", &entry.claude_account).await?;
+    let exact = mode == ProjectApply::Exact;
+    let clears = exact && entry.complete;
+    // (column, None = keep the local value | Some(value) = set it).
+    let mut sets: Vec<(&str, Option<Option<String>>)> = vec![("default_engine", Some(Some(entry.default_engine.clone())))];
+    if exact && !entry.name.trim().is_empty() {
+        sets.push(("name", Some(Some(entry.name.clone()))));
+    }
+    let plain = |v: &Option<String>| (v.is_some() || clears).then(|| v.clone());
+    sets.push(("github_owner", plain(&entry.github_owner)));
+    sets.push(("github_repo", plain(&entry.github_repo)));
+    sets.push(("worktree_base_branch", plain(&entry.worktree_base_branch)));
+    sets.push(("worktree_setup_cmd", plain(&entry.worktree_setup_cmd)));
+    for (col, table, label) in [
+        ("github_account_id", "github_accounts", &entry.github_account),
+        ("gitlab_account_id", "gitlab_accounts", &entry.gitlab_account),
+        ("aws_account_id", "aws_accounts", &entry.aws_account),
+        ("azure_account_id", "azure_accounts", &entry.azure_account),
+        ("cloudflare_account_id", "cloudflare_accounts", &entry.cloudflare_account),
+        ("claude_account_id", "claude_accounts", &entry.claude_account),
+        ("codex_account_id", "codex_accounts", &entry.codex_account),
+    ] {
+        let value = match label {
+            None if clears => Some(None),
+            None => None,
+            // An account not on this machine keeps the local link.
+            Some(label) => id_by(db, table, "label", label).await?.map(Some),
+        };
+        sets.push((col, value));
+    }
+    let mut changed = false;
+    for (col, value) in sets {
+        let Some(value) = value else { continue };
+        changed |= sqlx::query(&format!("UPDATE projects SET {col} = ? WHERE id = ? AND {col} IS NOT ?"))
+            .bind(&value)
+            .bind(id)
+            .bind(&value)
+            .execute(db)
+            .await
+            .map_err(err)?
+            .rows_affected()
+            > 0;
+    }
+    let no_board = entry.github_project_board_url.as_deref().map_or(true, str::is_empty);
+    let board = if clears && no_board {
+        sqlx::query("UPDATE projects SET github_board_id = NULL WHERE id = ? AND github_board_id IS NOT NULL")
+            .bind(id)
+            .execute(db)
+            .await
+            .map_err(err)?
+            .rows_affected()
+            > 0
+    } else {
+        link_project_board(db, id, entry).await?
+    };
+    Ok(board || changed)
+}
 
-    // Account links only move when the imported account exists here.
-    let changed = sqlx::query(
-        "UPDATE projects SET default_engine = ?, github_owner = COALESCE(?, github_owner), \
-         github_repo = COALESCE(?, github_repo), \
-         github_account_id = COALESCE(?, github_account_id), \
-         gitlab_account_id = COALESCE(?, gitlab_account_id), \
-         aws_account_id = COALESCE(?, aws_account_id), \
-         azure_account_id = COALESCE(?, azure_account_id), \
-         cloudflare_account_id = COALESCE(?, cloudflare_account_id), \
-         claude_account_id = COALESCE(?, claude_account_id) \
-         WHERE id = ? AND (default_engine IS NOT ? \
-         OR (? IS NOT NULL AND github_owner IS NOT ?) OR (? IS NOT NULL AND github_repo IS NOT ?) \
-         OR (? IS NOT NULL AND github_account_id IS NOT ?) \
-         OR (? IS NOT NULL AND gitlab_account_id IS NOT ?) \
-         OR (? IS NOT NULL AND aws_account_id IS NOT ?) \
-         OR (? IS NOT NULL AND azure_account_id IS NOT ?) \
-         OR (? IS NOT NULL AND cloudflare_account_id IS NOT ?) \
-         OR (? IS NOT NULL AND claude_account_id IS NOT ?))",
-    );
-    let values = [
-        &entry.github_owner,
-        &entry.github_repo,
-        &github,
-        &gitlab,
-        &aws,
-        &azure,
-        &cloudflare,
-        &claude,
-    ];
-    let mut q = changed.bind(&entry.default_engine);
-    for v in values {
-        q = q.bind(v);
+/// A repo's identity across machines: its GitHub / GitLab repo key, else its name.
+pub(crate) fn repo_identity(r: &RepoEntry) -> String {
+    let src = crate::device_sync::project_match::RepoKeySource::from(r);
+    crate::device_sync::project_match::repo_keys_of(None, None, &[src], "")
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| format!("name:{}", r.name.trim().to_lowercase()))
+}
+
+/// Give project `id` the entry's repos. [`ProjectApply::Merge`] adds the missing ones (matched
+/// by path or name). [`ProjectApply::Exact`] matches them by repo key (else name): a matched
+/// repo keeps its local path and takes the source's name / provider fields, a missing one is
+/// added at the entry's path, and a local repo the entry doesn't have is removed. Returns
+/// whether anything changed.
+pub(crate) async fn apply_project_repos(db: &Db, id: &str, entry: &ProjectEntry, mode: ProjectApply) -> Result<bool, String> {
+    let err = |e: sqlx::Error| e.to_string();
+    let mut touched = false;
+    let insert = |repo: &RepoEntry| {
+        let provider = if repo.provider.is_empty() { "github" } else { repo.provider.as_str() };
+        sqlx::query(
+            "INSERT INTO repos (id, project_id, name, path, github_owner, github_repo, created_at, \
+             provider, gitlab_project_path, gitlab_project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(id.to_string())
+        .bind(repo.name.clone())
+        .bind(repo.path.clone())
+        .bind(repo.github_owner.clone())
+        .bind(repo.github_repo.clone())
+        .bind(repo.created_at.clone())
+        .bind(provider.to_string())
+        .bind(repo.gitlab_project_path.clone())
+        .bind(repo.gitlab_project_id)
+    };
+    if mode == ProjectApply::Merge {
+        for repo in &entry.repos {
+            let exists: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM repos WHERE project_id = ? AND (path = ? OR name = ?) LIMIT 1",
+            )
+            .bind(id)
+            .bind(&repo.path)
+            .bind(&repo.name)
+            .fetch_optional(db)
+            .await
+            .map_err(err)?;
+            if exists.is_none() {
+                insert(repo).execute(db).await.map_err(err)?;
+                touched = true;
+            }
+        }
+        return Ok(touched);
     }
-    q = q.bind(&id).bind(&entry.default_engine);
-    for v in values {
-        q = q.bind(v).bind(v);
+    let local: Vec<(String, RepoEntry)> = sqlx::query(
+        "SELECT id, name, path, github_owner, github_repo, provider, gitlab_project_path, gitlab_project_id, created_at \
+         FROM repos WHERE project_id = ? ORDER BY created_at, id",
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await
+    .map_err(err)?
+    .iter()
+    .map(|r| {
+        (
+            r.get("id"),
+            RepoEntry {
+                name: r.get("name"),
+                path: r.get("path"),
+                github_owner: r.get("github_owner"),
+                github_repo: r.get("github_repo"),
+                provider: r.get("provider"),
+                gitlab_project_path: r.get("gitlab_project_path"),
+                gitlab_project_id: r.get("gitlab_project_id"),
+                created_at: r.get("created_at"),
+            },
+        )
+    })
+    .collect();
+    let mut kept: Vec<&str> = Vec::new();
+    for repo in &entry.repos {
+        let key = repo_identity(repo);
+        let free = |l: &&(String, RepoEntry)| !kept.contains(&l.0.as_str());
+        let found = local
+            .iter()
+            .filter(free)
+            .find(|(_, l)| repo_identity(l) == key)
+            .or_else(|| local.iter().filter(free).find(|(_, l)| l.name == repo.name));
+        match found {
+            Some((rid, _)) => {
+                kept.push(rid);
+                let provider = if repo.provider.is_empty() { "github" } else { repo.provider.as_str() };
+                touched |= sqlx::query(
+                    "UPDATE repos SET name = ?, provider = ?, github_owner = ?, github_repo = ?, \
+                     gitlab_project_path = ?, gitlab_project_id = ? WHERE id = ? AND (name IS NOT ? OR \
+                     provider IS NOT ? OR github_owner IS NOT ? OR github_repo IS NOT ? OR \
+                     gitlab_project_path IS NOT ? OR gitlab_project_id IS NOT ?)",
+                )
+                .bind(&repo.name)
+                .bind(provider)
+                .bind(&repo.github_owner)
+                .bind(&repo.github_repo)
+                .bind(&repo.gitlab_project_path)
+                .bind(repo.gitlab_project_id)
+                .bind(rid)
+                .bind(&repo.name)
+                .bind(provider)
+                .bind(&repo.github_owner)
+                .bind(&repo.github_repo)
+                .bind(&repo.gitlab_project_path)
+                .bind(repo.gitlab_project_id)
+                .execute(db)
+                .await
+                .map_err(err)?
+                .rows_affected()
+                    > 0;
+            }
+            None => {
+                insert(repo).execute(db).await.map_err(err)?;
+                touched = true;
+            }
+        }
     }
-    let changed = q.execute(db).await.map_err(err)?.rows_affected() > 0;
-    Ok(link_project_board(db, id, entry).await? || changed)
+    for (rid, _) in local.iter().filter(|(rid, _)| !kept.contains(&rid.as_str())) {
+        super::projects::remove_repo_inner(db, rid).await?;
+        touched = true;
+    }
+    Ok(touched)
 }
 
 /// Enable the entry's board on the project: the board of that URL under the board's
@@ -3684,18 +3866,24 @@ impl std::fmt::Display for LinkWarning {
 }
 
 /// Switch on for project `id` everything `entry` links to (MCP / VPS servers, git and cloud
-/// accounts, skill / rule groups, skills, rules), matched by name / label. Links are added, never
-/// removed; a link to something missing here becomes a warning. Returns whether anything changed.
+/// accounts, skill / rule groups, skills, rules, claude.ai connector levels), matched by name /
+/// label. [`ProjectApply::Merge`] only adds; [`ProjectApply::Exact`] also removes what the entry
+/// doesn't list (VPS roles included), so the project ends up with exactly the entry's links —
+/// minus the ones whose target isn't here. A link to something missing here becomes a warning.
+/// Returns whether anything changed.
 pub(crate) async fn apply_project_links(
     db: &Db,
     id: &str,
     entry: &ProjectEntry,
+    mode: ProjectApply,
     warnings: &mut Vec<LinkWarning>,
 ) -> Result<bool, String> {
     let err = |e: sqlx::Error| e.to_string();
+    let exact = mode == ProjectApply::Exact;
     let id = id.to_string();
     let mut touched = false;
     let now = chrono::Utc::now().to_rfc3339();
+    let mut want_mcp: Vec<String> = Vec::new();
     for name in &entry.mcp_servers {
         match id_by(db, "mcp_servers", "name", name).await? {
             Some(server_id) => {
@@ -3711,11 +3899,29 @@ pub(crate) async fn apply_project_links(
                 .map_err(err)?
                 .rows_affected()
                     > 0;
+                want_mcp.push(server_id);
             }
             None => warnings.push(LinkWarning::missing("mcpServer", name)),
         }
     }
+    if exact {
+        let have: Vec<String> = sqlx::query_scalar("SELECT server_id FROM project_mcp_servers WHERE project_id = ?")
+            .bind(&id)
+            .fetch_all(db)
+            .await
+            .map_err(err)?;
+        for server_id in have.iter().filter(|h| !want_mcp.contains(h)) {
+            sqlx::query("DELETE FROM project_mcp_servers WHERE project_id = ? AND server_id = ?")
+                .bind(&id)
+                .bind(server_id)
+                .execute(db)
+                .await
+                .map_err(err)?;
+            touched = true;
+        }
+    }
 
+    let mut want_servers: Vec<(String, String)> = Vec::new();
     for link in &entry.servers {
         match id_by(db, "servers", "label", &link.server).await? {
             Some(server_id) => {
@@ -3732,8 +3938,28 @@ pub(crate) async fn apply_project_links(
                 .map_err(err)?
                 .rows_affected()
                     > 0;
+                want_servers.push((server_id, link.role.clone()));
             }
             None => warnings.push(LinkWarning::missing("vpsServer", &link.server)),
+        }
+    }
+    if exact {
+        let have: Vec<(String, String)> =
+            sqlx::query_as("SELECT server_id, role FROM project_servers WHERE project_id = ?")
+                .bind(&id)
+                .fetch_all(db)
+                .await
+                .map_err(err)?;
+        // A role changed there: the old (server, role) row goes, the new one was added above.
+        for (server_id, role) in have.iter().filter(|h| !want_servers.contains(h)) {
+            sqlx::query("DELETE FROM project_servers WHERE project_id = ? AND server_id = ? AND role = ?")
+                .bind(&id)
+                .bind(server_id)
+                .bind(role)
+                .execute(db)
+                .await
+                .map_err(err)?;
+            touched = true;
         }
     }
 
@@ -3781,19 +4007,33 @@ pub(crate) async fn apply_project_links(
             "azure_accounts" => "azureAccount",
             _ => "cloudflareAccount",
         };
+        let mut want: Vec<String> = Vec::new();
         for label in labels {
             match id_by(db, table, "label", label).await? {
                 Some(account_id) => {
                     touched |= super::project_git_accounts::enable(db, provider, &id, &account_id)
                         .await?;
+                    want.push(account_id);
                 }
                 None => warnings.push(LinkWarning::missing(kind, label)),
+            }
+        }
+        if exact {
+            let have: Vec<String> = sqlx::query_scalar(&format!("SELECT account_id FROM project_{table} WHERE project_id = ?"))
+                .bind(&id)
+                .fetch_all(db)
+                .await
+                .map_err(err)?;
+            for account_id in have.iter().filter(|h| !want.contains(h)) {
+                super::project_git_accounts::set_enabled(db, provider, &id, account_id, false).await?;
+                touched = true;
             }
         }
         super::project_git_accounts::repair_defaults(db, provider, Some(&id)).await?;
     }
 
-    // Groups first: enabling one applies its members (as group-owned, not manual).
+    // Groups first: enabling one applies its members (as group-owned, not manual); disabling one
+    // removes the members nothing else keeps.
     for (kind, names) in [
         (GroupKind::Skill, &entry.skill_groups),
         (GroupKind::Rule, &entry.rule_groups),
@@ -3802,23 +4042,40 @@ pub(crate) async fn apply_project_links(
             GroupKind::Skill => ("skill_groups", "project_skill_groups", "skillGroup"),
             GroupKind::Rule => ("rule_groups", "project_rule_groups", "ruleGroup"),
         };
+        let mut want: Vec<String> = Vec::new();
         for name in names {
-            let Some(group_id) = id_by(db, groups_table, "name", name).await? else {
-                warnings.push(LinkWarning::missing(missing_kind, name));
-                continue;
-            };
+            match id_by(db, groups_table, "name", name).await? {
+                Some(group_id) => want.push(group_id),
+                None => warnings.push(LinkWarning::missing(missing_kind, name)),
+            }
+        }
+        if exact {
+            let have: Vec<String> = sqlx::query_scalar(&format!("SELECT group_id FROM {link_table} WHERE project_id = ?"))
+                .bind(&id)
+                .fetch_all(db)
+                .await
+                .map_err(err)?;
+            for group_id in have.iter().filter(|h| !want.contains(h)) {
+                let out = crate::commands::groups::disable_group_for_project_inner(db, kind, &id, group_id).await?;
+                for failure in out.failures {
+                    warnings.push(LinkWarning::failed(&failure.item_name, failure.error));
+                }
+                touched = true;
+            }
+        }
+        for group_id in &want {
             let enabled: Option<i64> = sqlx::query_scalar(&format!(
                 "SELECT 1 FROM {link_table} WHERE project_id = ? AND group_id = ?"
             ))
             .bind(&id)
-            .bind(&group_id)
+            .bind(group_id)
             .fetch_optional(db)
             .await
             .map_err(err)?;
             if enabled.is_some() {
                 continue;
             }
-            let applied = crate::commands::groups::enable_group(db, kind, &id, &group_id).await?;
+            let applied = crate::commands::groups::enable_group(db, kind, &id, group_id).await?;
             for failure in applied.failures {
                 warnings.push(LinkWarning::failed(&failure.item_name, failure.error));
             }
@@ -3827,10 +4084,10 @@ pub(crate) async fn apply_project_links(
     }
 
     for (is_skill, items) in [(true, &entry.skills), (false, &entry.rules)] {
-        let (items_table, link_table, item_col, missing_kind) = if is_skill {
-            ("skills", "project_skills", "skill_id", "skill")
+        let (items_table, link_table, item_col, missing_kind, group_kind) = if is_skill {
+            ("skills", "project_skills", "skill_id", "skill", GroupKind::Skill)
         } else {
-            ("rules", "project_rules", "rule_id", "rule")
+            ("rules", "project_rules", "rule_id", "rule", GroupKind::Rule)
         };
         for item in items {
             let Some(item_id) = id_by(db, items_table, "name", &item.name).await? else {
@@ -3847,6 +4104,21 @@ pub(crate) async fn apply_project_links(
             .map_err(err)?;
             // Already applied (and at least as "manual" as the export says).
             if manual.is_some_and(|m| m != 0 || !item.manual) {
+                // Exact: hand-picked here but only group-owned there — drop the manual flag when
+                // an enabled group still keeps it.
+                if exact
+                    && manual == Some(1)
+                    && !item.manual
+                    && crate::commands::groups::claimed_by_enabled_group(db, group_kind, &id, &item_id).await?
+                {
+                    sqlx::query(&format!("UPDATE {link_table} SET manual = 0 WHERE project_id = ? AND {item_col} = ?"))
+                        .bind(&id)
+                        .bind(&item_id)
+                        .execute(db)
+                        .await
+                        .map_err(err)?;
+                    touched = true;
+                }
                 continue;
             }
             let applied = if is_skill {
@@ -3859,6 +4131,74 @@ pub(crate) async fn apply_project_links(
                 Ok(()) => touched = true,
                 Err(e) => warnings.push(LinkWarning::failed(&item.name, e)),
             }
+        }
+        if exact {
+            let have: Vec<(String, String)> = sqlx::query_as(&format!(
+                "SELECT l.{item_col}, i.name FROM {link_table} l JOIN {items_table} i ON i.id = l.{item_col} WHERE l.project_id = ?"
+            ))
+            .bind(&id)
+            .fetch_all(db)
+            .await
+            .map_err(err)?;
+            for (item_id, name) in have.iter().filter(|(_, n)| !items.iter().any(|i| &i.name == n)) {
+                let r = if is_skill {
+                    crate::commands::projects::unlink_skill_from_project(db, &id, item_id).await
+                } else {
+                    rules::unlink_rule_from_project(db, &id, item_id).await
+                };
+                match r {
+                    Ok(()) => touched = true,
+                    Err(e) => warnings.push(LinkWarning::failed(name, e)),
+                }
+            }
+        }
+    }
+
+    // claude.ai connector levels: only for connectors this machine knows (seen on one of its
+    // Claude accounts); the others wait until they show up here.
+    let mut want_conn: Vec<&str> = Vec::new();
+    for c in &entry.claude_connectors {
+        if !matches!(c.access.as_str(), "off" | "read" | "full") {
+            continue;
+        }
+        if id_by(db, "claude_connectors", "id", &c.id).await?.is_none() {
+            let name = if c.name.is_empty() { &c.id } else { &c.name };
+            warnings.push(LinkWarning::missing("claudeConnector", name));
+            continue;
+        }
+        want_conn.push(&c.id);
+        let sql = if exact {
+            "INSERT INTO project_claude_connectors (project_id, connector_id, access) VALUES (?, ?, ?) \
+             ON CONFLICT (project_id, connector_id) DO UPDATE SET access = excluded.access \
+             WHERE project_claude_connectors.access IS NOT excluded.access"
+        } else {
+            "INSERT OR IGNORE INTO project_claude_connectors (project_id, connector_id, access) VALUES (?, ?, ?)"
+        };
+        touched |= sqlx::query(sql)
+            .bind(&id)
+            .bind(&c.id)
+            .bind(&c.access)
+            .execute(db)
+            .await
+            .map_err(err)?
+            .rows_affected()
+            > 0;
+    }
+    // An older peer doesn't send them: its silence clears nothing.
+    if exact && entry.complete {
+        let have: Vec<String> = sqlx::query_scalar("SELECT connector_id FROM project_claude_connectors WHERE project_id = ?")
+            .bind(&id)
+            .fetch_all(db)
+            .await
+            .map_err(err)?;
+        for cid in have.iter().filter(|h| !want_conn.contains(&h.as_str())) {
+            sqlx::query("DELETE FROM project_claude_connectors WHERE project_id = ? AND connector_id = ?")
+                .bind(&id)
+                .bind(cid)
+                .execute(db)
+                .await
+                .map_err(err)?;
+            touched = true;
         }
     }
 

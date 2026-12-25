@@ -14,6 +14,7 @@ import {
   initialChoices,
   carryChoices,
   needsReview,
+  PROJECT_CREATE,
   projectChoiceOptions,
   projectChoiceValue,
   projectGroups,
@@ -390,6 +391,19 @@ test('project selects put candidates first and default to the matched project or
   assert.equal(projectChoiceValue(pm('a', 'repo', { id: 'l2' })), 'l2')
   assert.equal(projectChoiceValue(pm('a', 'nameConflict', { id: undefined })), PROJECT_SKIP)
   assert.equal(projectChoiceValue(pm('a', 'skipped')), PROJECT_SKIP)
+})
+
+test('a project the sync creates is listed without forcing the review, and can be chosen', () => {
+  const base = { conflicts: [], categories: [{ category: 'projects' }] }
+  const plan = { ...base, projects: [pm('a', 'create', { canCreate: true }), pm('b', 'repo', { id: 'l1' })] }
+  assert.equal(needsReview(plan), false)
+  assert.deepEqual(projectGroups(plan).ask.map(m => m.sourceKey), ['a'])
+  assert.equal(projectChoiceValue(pm('a', 'create')), PROJECT_CREATE)
+  const locals = [{ id: 'l1', name: 'alpha' }]
+  const opts = projectChoiceOptions(pm('a', 'nameConflict', { canCreate: true, candidates: [{ id: 'l1', name: 'alpha' }] }), locals, 'Skip', 'Create')
+  assert.deepEqual(opts.map(o => o.value), [PROJECT_SKIP, PROJECT_CREATE, 'l1'])
+  // Nothing to create from a bare reference (Projects not sent).
+  assert.deepEqual(projectChoiceOptions(pm('a', 'unmatched'), locals, 'Skip', 'Create').map(o => o.value), [PROJECT_SKIP, 'l1'])
 })
 
 test('conflict choices survive a re-analysis for ids still in conflict', () => {

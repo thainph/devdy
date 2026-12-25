@@ -776,6 +776,14 @@ pub(crate) async fn add_project_inner(app: &AppHandle, db: &Db, payload: AddProj
         }
     }
     emit_projects_changed(app);
+    // Skills / rules linked to projects whose folder was missing (a project a device sync
+    // created before its repo was cloned…) land now if their folder exists, without a restart.
+    {
+        let db = db.clone();
+        tauri::async_runtime::spawn(async move {
+            install_pending_links(&db).await;
+        });
+    }
 
     Ok(Project {
         id,

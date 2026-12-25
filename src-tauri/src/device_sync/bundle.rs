@@ -9,12 +9,13 @@
 //! the wrangler refresh token, never enters the bundle).
 //!
 //! The puller compares it item by item with its own data and the last sync's base, then writes
-//! only what changed (`device_sync::plan`). Projects are never created: only a project the
-//! matcher found here (`device_sync::project_match`: remembered mapping, shared repo, then name)
-//! gets the source's settings and links, its path and repos stay untouched.
+//! only what changed (`device_sync::plan`). A project the matcher found here
+//! (`device_sync::project_match`: remembered mapping, shared repo, then name) gets exactly the
+//! source's name, settings, links and repos (keeping its own path); one found nowhere is created
+//! at the source's path moved under this machine's home (no folder is created, nothing cloned).
 
 use crate::commands::settings_backup::{
-    self as backup, Bundle, LinkWarning, ProjectEntry, SecretPayload, Upsert,
+    self as backup, Bundle, LinkWarning, ProjectApply, ProjectEntry, SecretPayload, Upsert,
 };
 use crate::commands::mcp;
 use crate::db::Db;
@@ -124,8 +125,8 @@ pub async fn build_sync_bundle(
     key: &[u8; 32],
 ) -> Result<Vec<u8>, String> {
     let (mut bundle, secrets) = backup::collect_sections(app, db, true, sections_of(cats)).await?;
-    // Project paths are never applied: don't ship this machine's layout.
-    bundle.home_dir = None;
+    // `home_dir` stays: a project created on the puller moves under its home (the bundle is
+    // sealed end to end, only the user's own devices open it).
     // Source project ids + repo keys, for the puller's project matcher.
     crate::device_sync::project_match::enrich_bundle(db, &mut bundle).await?;
     let builtin_mcp_disabled = if cats.projects {
@@ -280,11 +281,13 @@ pub(crate) async fn missing_folders(db: &Db, ids: &BTreeSet<String>) -> Vec<Sync
 }
 
 /// Apply a source project to the local project the matcher resolved (`entry.local_id`; an undo
-/// restoring a previous LOCAL copy, `restore`, finds it by its exact name): its settings, links
-/// (added, never removed) and built-in MCP switches. `None` when there is no such project —
-/// nothing is created and no path or repo is touched; whether its folder exists here doesn't
-/// matter (links are settings, written to disk only when the folder is there). Returns the local
-/// id and the links that could not be switched on.
+/// restoring a previous LOCAL copy, `restore`, finds it by its exact name): exactly its name,
+/// settings, repos (matched by repo key; a local repo keeps its path), links and built-in MCP
+/// switches. A project the matcher found nowhere here (`entry.create`) — or one an undo brings
+/// back — is created at the source's path moved under this machine's home; its folder is never
+/// created (links are settings, written to disk once the folder is there). `None` when there is
+/// no such project and nothing to create. Returns the outcome (`Created` for a new project), the
+/// local id and the links that could not be switched on.
 pub(crate) async fn sync_project(
     db: &Db,
     entry: &ProjectEntry,
@@ -296,12 +299,15 @@ pub(crate) async fn sync_project(
         (None, true) => backup::id_by(db, "projects", "name", &entry.name).await?,
         (None, false) => None,
     };
-    let Some(id) = found else {
-        return Ok(None);
+    let (id, created) = match found {
+        Some(id) => (id, false),
+        None if entry.create || restore => (backup::insert_project_row(db, entry, &entry.path).await?, true),
+        None => return Ok(None),
     };
     let mut warnings = Vec::new();
-    let mut changed = backup::update_project_row(db, &id, entry).await?;
-    changed |= backup::apply_project_links(db, &id, entry, &mut warnings).await?;
+    let mut changed = backup::update_project_row(db, &id, entry, ProjectApply::Exact).await?;
+    changed |= backup::apply_project_repos(db, &id, entry, ProjectApply::Exact).await?;
+    changed |= backup::apply_project_links(db, &id, entry, ProjectApply::Exact, &mut warnings).await?;
     for name in mcp::BUILTIN_MCP_NAMES {
         let want_off = builtin_disabled.iter().any(|d| d == name);
         let is_off = sqlx::query_scalar::<_, i64>(
@@ -318,10 +324,10 @@ pub(crate) async fn sync_project(
             changed = true;
         }
     }
-    let outcome = if changed {
-        Upsert::Updated
-    } else {
-        Upsert::Unchanged
+    let outcome = match (created, changed) {
+        (true, _) => Upsert::Created,
+        (false, true) => Upsert::Updated,
+        (false, false) => Upsert::Unchanged,
     };
     Ok(Some((outcome, id, warnings)))
 }
