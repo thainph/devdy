@@ -21,5 +21,10 @@
   "maxWorkersLabel": "Worker limit",
   "maxWorkersHint": "At most at once",
   "fewerWorkers": "Fewer workers",
-  "moreWorkers": "More workers"
+  "moreWorkers": "More workers",
+  "memory": {
+    "warned": "Session “{session}”: macOS reports {level} memory pressure — a worker was spawned anyway; idle warm sessions were released. Each worker uses ~200+ MB.",
+    "blocked": "Session “{session}”: worker spawn blocked — macOS reports {level} memory pressure. Let running workers finish or cancel some.",
+    "open": "Open session"
+  }
 }

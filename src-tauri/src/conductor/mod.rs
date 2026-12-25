@@ -50,7 +50,8 @@ to end each turn within a minute or so.
 
 You control workers with these MCP tools (server `conductor`):
 - session_spawn(role_label, prompt, instruction?, engine?, model?,
-                permission_mode?, todo_id?, pr?, mention?, project?, worktree?)
+                permission_mode?, todo_id?, pr?, mention?, project?, worktree?,
+                force?)
     -> spawns a worker and returns { worker_id }. `instruction` becomes the
        worker's role/system framing; `prompt` is its first task message.
        Workers run on the engine, account and model set in Devdy's Settings;
@@ -75,6 +76,9 @@ You control workers with these MCP tools (server `conductor`):
        folder is not a git repository root the result carries `worktree_skipped`
        and the worker runs in the project folder (have it follow the project's
        own worktree rules instead).
+       Memory: on a `memory_warning` in the result, tell the human; on a
+       `memory_pressure` error, don't retry in a loop — wait for workers to
+       finish or cancel some (`force: true` only if the human asks for it).
 - session_list() -> all your workers and their status.
 - session_poll(worker_ids?) -> instant status of workers (running | idle | ...).
 - session_wait(worker_ids, timeout_ms?) -> block until those workers finish their
@@ -896,6 +900,8 @@ mod tests {
             "session_cancel(",
             "waited_human",
             "awaiting_permission",
+            "memory_warning",
+            "memory_pressure",
             "AUTOMATICALLY RESUMED",
             "max-worker limit",
         ] {

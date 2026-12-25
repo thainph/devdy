@@ -587,6 +587,7 @@ let unlistenActivated: UnlistenFn | null = null
 // Listeners for a session row / a `tray:act:` row clicked in the menu-bar
 // dropdown (see lib/tray.ts).
 let unlistenTrayRun: UnlistenFn | null = null
+let unlistenConductorMemory: UnlistenFn | null = null
 let unlistenTrayAction: UnlistenFn | null = null
 let unlistenFocusOpen: UnlistenFn | null = null
 let unlistenPrInboxOpen: UnlistenFn | null = null
@@ -845,6 +846,8 @@ onBeforeUnmount(() => {
   unlistenActivated = null
   unlistenTrayRun?.()
   unlistenTrayRun = null
+  unlistenConductorMemory?.()
+  unlistenConductorMemory = null
   unlistenTrayAction?.()
   unlistenTrayAction = null
   unlistenFocusOpen?.()
@@ -1140,6 +1143,23 @@ onMounted(async () => {
     unlistenTrayRun = await listen<TrayOpenRun>(TRAY_OPEN_RUN, (e) => {
       if (e.payload?.runId) void openRunFromTrayRow(e.payload.runId)
     })
+    // A conductor's worker spawn warned or refused for macOS memory pressure
+    // (conductor/tools.rs `memory_gate`): tell the human, with a way back to
+    // that session.
+    unlistenConductorMemory = await listen<{ conductor_run_id: string; outcome: string; level: string }>(
+      'conductor:memory',
+      (e) => {
+        const { conductor_run_id: id, outcome, level } = e.payload ?? {}
+        if (!id) return
+        const session =
+          runsStore.runMeta.get(id)?.title ?? runsStore.runs.find((r) => r.id === id)?.title ?? t('tray.untitledSession')
+        const blocked = outcome === 'blocked'
+        const msg = t(blocked ? 'conductor.memory.blocked' : 'conductor.memory.warned', { session, level })
+        const action = { label: t('conductor.memory.open'), run: () => void openRunFromTrayRow(id) }
+        if (blocked) toast.error(msg, { action })
+        else toast.info(msg, { action })
+      },
+    )
     unlistenTrayAction = await listen<string>(TRAY_ACTION, (e) => {
       if (typeof e.payload === 'string') void onTrayAction(e.payload)
     })

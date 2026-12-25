@@ -21,5 +21,10 @@
   "maxWorkersLabel": "Giới hạn worker",
   "maxWorkersHint": "Tối đa cùng lúc",
   "fewerWorkers": "Giảm số worker",
-  "moreWorkers": "Tăng số worker"
+  "moreWorkers": "Tăng số worker",
+  "memory": {
+    "warned": "Phiên “{session}”: macOS báo áp lực bộ nhớ mức {level} — worker vẫn được tạo; các phiên warm đang rảnh đã được giải phóng. Mỗi worker tốn khoảng 200+ MB.",
+    "blocked": "Phiên “{session}”: đã chặn tạo worker — macOS báo áp lực bộ nhớ mức {level}. Hãy chờ các worker đang chạy xong hoặc huỷ bớt.",
+    "open": "Mở phiên"
+  }
 }

@@ -1,14 +1,15 @@
 //! System memory pressure as macOS reports it, for the parts of Devdy that keep
 //! or start whole process trees (one run ≈ 200+ MB: claude CLI, Node sidecar,
 //! the built-in MCP servers and the user's): the warm pool lets parked
-//! processes go under pressure ([`crate::runs::warm`]).
+//! processes go under pressure ([`crate::runs::warm`]), and the Conductor checks
+//! before spawning a worker.
 //!
 //! Read by polling `kern.memorystatus_vm_pressure_level` (1 normal, 2 warn,
 //! 4 critical — the level the dispatch memory-pressure source reports), which
 //! is one cheap sysctl and needs no new dependency. Elsewhere: always
 //! [`Pressure::Normal`].
 //!
-//! The decisions (what to release) are pure functions of the
+//! The decisions (what to release, whether to spawn) are pure functions of the
 //! level and counts, so they are tested without a real pressured machine.
 
 /// macOS memory pressure level.
@@ -49,6 +50,22 @@ pub fn current() -> Pressure {
     #[cfg(not(target_os = "macos"))]
     {
         Pressure::Normal
+    }
+}
+
+/// Physical memory and roughly how much of it is available, in bytes. macOS
+/// only (`hw.memsize` and `kern.memorystatus_level`, the percentage of memory
+/// the kernel considers available); `None` elsewhere or when unreadable.
+pub fn memory() -> Option<(u64, u64)> {
+    #[cfg(target_os = "macos")]
+    {
+        let total = u64::try_from(sysctl_i64("hw.memsize")?).ok()?;
+        let pct = u64::try_from(sysctl_i64("kern.memorystatus_level")?).ok()?.min(100);
+        Some((total, total / 100 * pct))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
     }
 }
 
@@ -94,6 +111,75 @@ pub fn warm_release_count(level: Pressure, parked: usize) -> usize {
     }
 }
 
+// ---- conductor spawns -------------------------------------------------------
+
+/// Rough memory one more run costs (claude ~60 MB, sidecar ~37, devdy MCP ~18,
+/// google MCP ~16, plus the user's MCP servers).
+pub const RUN_COST_MB: u64 = 220;
+
+/// What the machine looks like when a worker is about to be spawned.
+#[derive(Debug, Clone, Copy)]
+pub struct SpawnContext {
+    pub level: Pressure,
+    /// (total, available) bytes, when known.
+    pub memory: Option<(u64, u64)>,
+    /// Live runs (any project, not just this conductor's).
+    pub live_runs: usize,
+    /// Warm (parked) processes left after releasing for this level.
+    pub warm_runs: usize,
+    /// Warm processes just released for this spawn.
+    pub released: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpawnGate {
+    Allow,
+    /// Spawn, and tell the human (the text is for the conductor's result).
+    Warn(String),
+    /// Refuse: `memory_pressure`.
+    Block(String),
+}
+
+/// Whether a conductor may spawn a worker now. Normal: yes. Warn: yes, with a
+/// warning for the human. Critical: no, unless `force` (then a warning).
+pub fn spawn_gate(ctx: &SpawnContext, force: bool) -> SpawnGate {
+    match ctx.level {
+        Pressure::Normal => SpawnGate::Allow,
+        Pressure::Warn => SpawnGate::Warn(describe(ctx)),
+        Pressure::Critical if force => SpawnGate::Warn(format!(
+            "{} Spawned anyway because `force: true` was passed.",
+            describe(ctx)
+        )),
+        Pressure::Critical => SpawnGate::Block(format!(
+            "{} Not spawning: wait for running workers to finish or cancel some (session_cancel), then try again — \
+             don't retry in a loop. Pass `force: true` only if the human explicitly wants it anyway.",
+            describe(ctx)
+        )),
+    }
+}
+
+fn describe(ctx: &SpawnContext) -> String {
+    let mem = match ctx.memory {
+        Some((total, avail)) => format!(" ~{} of {} RAM available.", gb(avail), gb(total)),
+        None => String::new(),
+    };
+    let released = if ctx.released > 0 {
+        format!(" Released {} idle warm process(es) to free memory.", ctx.released)
+    } else {
+        String::new()
+    };
+    format!(
+        "macOS reports {} memory pressure.{mem} {} live run(s), {} idle warm process(es); each worker costs roughly {RUN_COST_MB}+ MB.{released}",
+        ctx.level.as_str(),
+        ctx.live_runs,
+        ctx.warm_runs,
+    )
+}
+
+fn gb(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,10 +203,39 @@ mod tests {
         assert_eq!(warm_release_count(Pressure::Critical, 0), 0);
     }
 
+    fn ctx(level: Pressure) -> SpawnContext {
+        SpawnContext { level, memory: Some((16 << 30, 3 << 30)), live_runs: 5, warm_runs: 1, released: 2 }
+    }
+
+    #[test]
+    fn spawn_gate_allows_warns_and_blocks() {
+        assert_eq!(spawn_gate(&ctx(Pressure::Normal), false), SpawnGate::Allow);
+        assert_eq!(spawn_gate(&ctx(Pressure::Normal), true), SpawnGate::Allow);
+        let SpawnGate::Warn(w) = spawn_gate(&ctx(Pressure::Warn), false) else { panic!() };
+        assert!(w.contains("warn memory pressure"), "{w}");
+        assert!(w.contains("3.0 GB of 16.0 GB"), "{w}");
+        assert!(w.contains("5 live run(s), 1 idle warm"), "{w}");
+        assert!(w.contains("Released 2"), "{w}");
+        assert!(w.contains("220+ MB"), "{w}");
+        let SpawnGate::Block(b) = spawn_gate(&ctx(Pressure::Critical), false) else { panic!() };
+        assert!(b.contains("critical") && b.contains("force: true") && b.contains("don't retry"), "{b}");
+        let SpawnGate::Warn(f) = spawn_gate(&ctx(Pressure::Critical), true) else { panic!() };
+        assert!(f.contains("anyway"), "{f}");
+    }
+
+    #[test]
+    fn describe_without_memory_or_releases() {
+        let c = SpawnContext { level: Pressure::Warn, memory: None, live_runs: 0, warm_runs: 0, released: 0 };
+        let SpawnGate::Warn(w) = spawn_gate(&c, false) else { panic!() };
+        assert!(!w.contains("RAM available") && !w.contains("Released"), "{w}");
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn reads_the_real_sysctls() {
         // Whatever the level is right now, the read must succeed.
         assert!(sysctl_i64("kern.memorystatus_vm_pressure_level").is_some());
+        let (total, avail) = memory().expect("memory");
+        assert!(total > 0 && avail <= total);
     }
 }
