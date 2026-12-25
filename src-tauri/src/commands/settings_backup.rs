@@ -2412,7 +2412,7 @@ async fn apply_bundle(
     }
     for server in &bundle.mcp_servers {
         let result =
-            mcp::import_backup_mcp(db, &server.id, server, secret.mcp.get(&server.id)).await;
+            mcp::import_backup_mcp(db, &server.id, server, secret.mcp.get(&server.id), Some(server.lazy)).await;
         report.record("mcpServers", &server.name, result);
     }
     for entry in &bundle.vps_servers {

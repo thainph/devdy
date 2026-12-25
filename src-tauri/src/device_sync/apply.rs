@@ -901,7 +901,8 @@ async fn write_item(
         "mcpServers" => {
             let server: mcp::McpServer = de(entry)?;
             // Its home paths were moved to this machine's in `analyze` (`remap_bundle_paths`).
-            let r = mcp::import_backup_mcp(db, &server.id, &server, None).await?;
+            // Start mode: absent (automatic, or a source that predates it) = automatic.
+            let r = mcp::import_backup_mcp(db, &server.id, &server, None, Some(server.lazy)).await?;
             // Warn when the resolved command is not found on this machine (skip bare
             // tool names that are looked up via PATH, and remote servers).
             if server.transport == "stdio" {

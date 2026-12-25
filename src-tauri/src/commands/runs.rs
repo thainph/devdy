@@ -1040,6 +1040,7 @@ async fn assemble_run_mcp(
         project_id: project_id.to_string(),
         run_id: run_id.to_string(),
         browser: crate::browser::endpoint_for_run(db, run_id).await,
+        lazy_script: Some(crate::runs::sidecar::resolve_mcp_script(app, "lazy.mjs")),
     };
     let (map, skipped) = mcp::resolve_project_mcp_servers(db, project_id, engine, &launch).await;
     let map = if mcp::builtin_mcp_enabled(db, "devdy", project_id).await {

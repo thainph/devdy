@@ -49,6 +49,12 @@ pub struct McpServer {
     pub header_keys: Vec<String>,
     pub enabled: bool,
     pub created_at: String,
+    /// Lazy-start override (stdio only): None = automatic, see `mcp_lazy`.
+    #[serde(default)]
+    pub lazy: Option<bool>,
+    /// What "automatic" means for this server's command (for the UI).
+    #[serde(default)]
+    pub lazy_auto: bool,
 }
 
 /// Server + per-project enabled flag (for the project detail assignment UI).
@@ -224,11 +230,22 @@ fn row_to_server(row: &sqlx::sqlite::SqliteRow) -> McpServer {
         header_keys: parse_json_array(row.get("header_keys")),
         enabled: row.get::<i64, _>("enabled") != 0,
         created_at: row.get("created_at"),
+        lazy: row.get::<Option<i64>, _>("lazy").map(|v| v != 0),
+        lazy_auto: false,
     }
+    .with_lazy_auto()
 }
 
 const SELECT_COLS: &str =
-    "id, name, description, transport, command, args, url, env_keys, header_keys, enabled, created_at";
+    "id, name, description, transport, command, args, url, env_keys, header_keys, enabled, created_at, lazy";
+
+impl McpServer {
+    fn with_lazy_auto(mut self) -> Self {
+        self.lazy_auto = self.transport == "stdio"
+            && crate::commands::mcp_lazy::auto_for_command(self.command.as_deref().unwrap_or(""));
+        self
+    }
+}
 
 // ---- Secret helpers --------------------------------------------------------
 
@@ -479,6 +496,7 @@ pub async fn update_mcp_server_inner(
     let env_map = merge_secrets(&payload.env, &prev.env);
     let header_map = merge_secrets(&payload.headers, &prev.headers);
     store.set(&payload.id, &env_map, &header_map)?;
+    crate::commands::mcp_lazy::clear_cache(&payload.id);
 
     get_mcp_server_inner(db, &payload.id).await
 }
@@ -497,6 +515,30 @@ pub async fn set_mcp_server_enabled_inner(db: &Db, id: &str, enabled: bool) -> R
         return Err("MCP server not found".to_string());
     }
     Ok(())
+}
+
+/// Set a server's lazy-start override (`None` = automatic). Its cache is
+/// dropped so the next run records afresh.
+#[tauri::command]
+pub async fn set_mcp_server_lazy(db: State<'_, Db>, id: String, lazy: Option<bool>) -> Result<McpServer, String> {
+    let _sync = crate::sync_freeze::shared().await?;
+    set_mcp_server_lazy_inner(db.inner(), &id, lazy).await
+}
+
+pub async fn set_mcp_server_lazy_inner(db: &Db, id: &str, lazy: Option<bool>) -> Result<McpServer, String> {
+    // Warm sidecars run on the MCP config of their start (see runs::warm).
+    crate::runs::warm::release_all();
+    let done = sqlx::query("UPDATE mcp_servers SET lazy = ? WHERE id = ?")
+        .bind(lazy.map(i64::from))
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if done.rows_affected() == 0 {
+        return Err("MCP server not found".to_string());
+    }
+    crate::commands::mcp_lazy::clear_cache(id);
+    get_mcp_server_inner(db, id).await
 }
 
 #[tauri::command]
@@ -520,6 +562,7 @@ pub async fn delete_mcp_server_with(db: &Db, id: &str, store: &dyn McpSecretStor
         .map_err(|e| e.to_string())?;
     // Remove the Keychain item too.
     store.delete(id);
+    crate::commands::mcp_lazy::clear_cache(id);
     Ok(())
 }
 
@@ -763,6 +806,8 @@ pub(crate) async fn import_backup_mcp(
     id_hint: &str,
     server: &McpServer,
     secret: Option<&secrets::McpSecrets>,
+    // Start mode (lazy override) to write; `None` keeps this machine's (a source that predates it).
+    lazy: Option<Option<bool>>,
 ) -> Result<crate::commands::settings_backup::Upsert, String> {
     use crate::commands::settings_backup::Upsert;
     use sqlx::Row;
@@ -789,11 +834,13 @@ pub(crate) async fn import_backup_mcp(
                 && current.url == url
                 && current.env_keys == server.env_keys
                 && current.header_keys == server.header_keys
-                && current.enabled == server.enabled;
+                && current.enabled == server.enabled
+                && lazy.is_none_or(|l| l == current.lazy);
+            let lazy = lazy.unwrap_or(current.lazy);
             if !same {
                 sqlx::query(
                     "UPDATE mcp_servers SET description = ?, transport = ?, command = ?, args = ?, \
-                     url = ?, env_keys = ?, header_keys = ?, enabled = ? WHERE id = ?",
+                     url = ?, env_keys = ?, header_keys = ?, enabled = ?, lazy = ? WHERE id = ?",
                 )
                 .bind(&server.description)
                 .bind(&server.transport)
@@ -803,6 +850,7 @@ pub(crate) async fn import_backup_mcp(
                 .bind(serde_json::to_string(&server.env_keys).unwrap_or_else(|_| "[]".to_string()))
                 .bind(serde_json::to_string(&server.header_keys).unwrap_or_else(|_| "[]".to_string()))
                 .bind(server.enabled as i64)
+                .bind(lazy.map(i64::from))
                 .bind(&id)
                 .execute(db)
                 .await
@@ -837,6 +885,14 @@ pub(crate) async fn import_backup_mcp(
                 &chrono::Utc::now().to_rfc3339(),
             )
             .await?;
+            if let Some(Some(l)) = lazy {
+                sqlx::query("UPDATE mcp_servers SET lazy = ? WHERE id = ?")
+                    .bind(i64::from(l))
+                    .bind(&id)
+                    .execute(db)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
             (id, Upsert::Created)
         }
     };
@@ -1245,6 +1301,9 @@ pub struct McpLaunch {
     /// Devdy Browser gateway endpoint for this run (None = Devdy Browser off):
     /// `@playwright/mcp` servers are rewritten to attach to it.
     pub browser: Option<crate::browser::rewrite::BrowserEndpoint>,
+    /// `sidecar-mcp/lazy.mjs` (None = lazy start off): eligible stdio servers
+    /// are wrapped in it (see `mcp_lazy`).
+    pub lazy_script: Option<std::path::PathBuf>,
 }
 
 impl McpLaunch {
@@ -1297,6 +1356,47 @@ impl McpLaunch {
             "command": self.node_bin,
             "args": argv,
         })
+    }
+
+    /// Wrap a resolved stdio config in the lazy-start wrapper when the server is
+    /// lazy (override, else `mcp_lazy::auto_eligible`) and the wrapper is
+    /// available. `launched` / `launched_args` are the command Devdy runs.
+    pub fn maybe_lazy(
+        &self,
+        cfg: serde_json::Value,
+        server: &McpServer,
+        secret: &secrets::McpSecrets,
+        launched: &str,
+        launched_args: &[String],
+    ) -> serde_json::Value {
+        use crate::commands::mcp_lazy;
+        let (Some(script), Some(root)) = (self.lazy_script.as_deref(), mcp_lazy::cache_root()) else {
+            return cfg;
+        };
+        let configured = server.command.as_deref().unwrap_or("");
+        if self.node_bin.is_empty()
+            || !script.exists()
+            || !mcp_lazy::is_lazy(server.lazy, configured, launched, &self.node_bin)
+        {
+            return cfg;
+        }
+        let mut env_names = server.env_keys.clone();
+        env_names.extend(secret.env.keys().cloned());
+        let redact: Vec<&str> = self
+            .browser
+            .iter()
+            .flat_map(|b| [b.url.as_str(), b.token.as_str()])
+            .collect();
+        let key = mcp_lazy::CacheKey {
+            server_id: &server.id,
+            command: configured,
+            args: &server.args,
+            env_names: &env_names,
+            launched,
+            launched_args,
+            redact: &redact,
+        };
+        mcp_lazy::wrap(cfg, &self.node_bin, script, &mcp_lazy::cache_file(root, &key))
     }
 
     /// Point an HTTP/SSE server config at the broker for its headers. Claude runs
@@ -1389,23 +1489,22 @@ pub async fn resolve_project_mcp_servers(
                     )
                     .unwrap_or((command, server.args.clone(), false)),
                 };
-                if !secret.env.is_empty() {
+                let cfg = if !secret.env.is_empty() {
                     // The launcher puts its node on the child's PATH itself.
-                    let cfg = launch.stdio_with_secret_env(&server.id, &command, &args);
-                    map.insert(server.name.clone(), cfg);
-                    continue;
-                }
-                if needs_node_path {
-                    map.insert(server.name.clone(), launch.stdio_with_node_path(&command, &args));
-                    continue;
-                }
-                let mut cfg = serde_json::json!({
-                    "type": "stdio",
-                    "command": command,
-                });
-                if !args.is_empty() {
-                    cfg["args"] = serde_json::json!(args);
-                }
+                    launch.stdio_with_secret_env(&server.id, &command, &args)
+                } else if needs_node_path {
+                    launch.stdio_with_node_path(&command, &args)
+                } else {
+                    let mut cfg = serde_json::json!({
+                        "type": "stdio",
+                        "command": command,
+                    });
+                    if !args.is_empty() {
+                        cfg["args"] = serde_json::json!(args);
+                    }
+                    cfg
+                };
+                let cfg = launch.maybe_lazy(cfg, &server, &secret, &command, &args);
                 map.insert(server.name.clone(), cfg);
             }
             "http" => {
@@ -1839,7 +1938,61 @@ mod tests {
             project_id: "p1".into(),
             run_id: "r1".into(),
             browser: None,
+            lazy_script: None,
         }
+    }
+
+    fn stdio_server(command: &str, lazy: Option<bool>) -> super::McpServer {
+        super::McpServer {
+            id: "srv-1".into(),
+            name: "s".into(),
+            description: String::new(),
+            transport: "stdio".into(),
+            command: Some(command.into()),
+            args: vec!["pkg".into()],
+            url: None,
+            env_keys: vec!["API_KEY".into()],
+            header_keys: vec![],
+            enabled: true,
+            created_at: String::new(),
+            lazy,
+            lazy_auto: false,
+        }
+    }
+
+    #[test]
+    fn eligible_stdio_servers_are_wrapped_for_lazy_start() {
+        let dir = std::env::temp_dir().join(format!("devdy-maybe-lazy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("lazy.mjs");
+        std::fs::write(&script, "").unwrap();
+        crate::commands::mcp_lazy::set_cache_root(dir.join("cache"));
+        let root = crate::commands::mcp_lazy::cache_root().unwrap().to_path_buf();
+        let l = McpLaunch { lazy_script: Some(script.clone()), ..launch() };
+        let mut secret = crate::secrets::McpSecrets::default();
+        secret.env.insert("API_KEY".into(), "sk-very-secret-value".into());
+        let args = vec!["pkg".to_string()];
+        let cfg = |c: &str| serde_json::json!({"type": "stdio", "command": c, "args": ["pkg"]});
+
+        let wrapped = l.maybe_lazy(cfg("npx"), &stdio_server("npx", None), &secret, "npx", &args);
+        assert_eq!(wrapped["command"], "/opt/node");
+        assert_eq!(wrapped["args"][0], script.to_string_lossy().as_ref());
+        let cache = wrapped["args"][2].as_str().unwrap();
+        assert!(cache.starts_with(root.to_string_lossy().as_ref()));
+        assert!(!wrapped.to_string().contains("sk-very-secret-value"), "no secret in the config");
+
+        // Native binary: left alone unless forced on; a runtime forced off too.
+        let native = l.maybe_lazy(cfg("devbox-mcp"), &stdio_server("devbox-mcp", None), &secret, "devbox-mcp", &args);
+        assert_eq!(native, cfg("devbox-mcp"));
+        let forced = l.maybe_lazy(cfg("devbox-mcp"), &stdio_server("devbox-mcp", Some(true)), &secret, "devbox-mcp", &args);
+        assert_eq!(forced["command"], "/opt/node");
+        let off = l.maybe_lazy(cfg("npx"), &stdio_server("npx", Some(false)), &secret, "npx", &args);
+        assert_eq!(off, cfg("npx"));
+
+        // No wrapper script (lazy start unavailable) → unchanged.
+        let none = McpLaunch { lazy_script: None, ..launch() };
+        assert_eq!(none.maybe_lazy(cfg("npx"), &stdio_server("npx", None), &secret, "npx", &args), cfg("npx"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -356,7 +356,12 @@ pub(crate) fn extract_items(
 
     if cats.mcp_servers {
         for e in &bundle.mcp_servers {
-            let entry = to_value(e);
+            // `lazy_auto` is derived here from the command; a Start mode left on automatic is
+            // left out, so items hash as they did before the field existed.
+            let mut entry = strip(&to_value(e), &["lazy_auto"]);
+            if entry.get("lazy").is_some_and(Value::is_null) {
+                entry = strip(&entry, &["lazy"]);
+            }
             let secret = secrets.mcp.get(&e.id).map(to_value);
             let proj = strip(&entry, &["id", "created_at"]);
             push("mcpServers", e.name.clone(), e.name.clone(), None, entry, proj, secret);

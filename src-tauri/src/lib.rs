@@ -92,7 +92,8 @@ use commands::claude_connectors::{
 use commands::mcp::{
     create_mcp_server, delete_mcp_server, export_mcp_server, get_mcp_server, import_mcp_server,
     list_mcp_servers, list_project_builtin_mcp, list_project_mcp_servers, set_builtin_mcp_enabled,
-    set_project_builtin_mcp_enabled, set_project_mcp_servers, test_mcp_connection, update_mcp_server,
+    set_mcp_server_lazy, set_project_builtin_mcp_enabled, set_project_mcp_servers, test_mcp_connection,
+    update_mcp_server,
 };
 use commands::gcalendar::{
     create_google_calendar_event, delete_google_calendar_event, list_google_calendar_events,
@@ -255,6 +256,7 @@ pub fn run() {
                 .unwrap_or_else(|e| fatal_startup_error(&handle, &format!("Failed to create rules dir: {e}")));
             commands::project_links::set_backup_root(app_data_dir.join("legacy-backups"));
             commands::mcp_packages::set_root(app_data_dir.join("mcp-packages"));
+            commands::mcp_lazy::set_cache_root(app_data_dir.join("mcp-lazy-cache"));
             runs::sidecar::prewarm_shell_env();
 
             // Persist logs so the credential broker's audit trail and its
@@ -645,6 +647,7 @@ pub fn run() {
             create_mcp_server,
             update_mcp_server,
             delete_mcp_server,
+            set_mcp_server_lazy,
             list_project_mcp_servers,
             set_project_mcp_servers,
             list_project_builtin_mcp,

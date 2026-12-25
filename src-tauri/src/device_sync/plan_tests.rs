@@ -3423,3 +3423,37 @@ async fn r6_undo_reports_a_vault_password_it_cannot_revert() {
     assert!(undo.warnings.contains(&SyncWarning::new("vault_password_not_undone", &[])), "{:?}", undo.warnings);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An MCP server's Start mode (lazy override) travels; left on automatic it is not part of the
+/// item, so items hash as they did before the field existed.
+#[tokio::test]
+async fn mcp_start_mode_syncs_and_automatic_hashes_as_before() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["mcpServers"]);
+    let server = |lazy: Option<bool>| {
+        let mut s = json!({
+            "id": "m1", "name": "fs", "description": "", "transport": "stdio", "command": "npx",
+            "args": ["pkg"], "url": null, "env_keys": [], "header_keys": [], "enabled": true, "created_at": "c"
+        });
+        if let Some(l) = lazy {
+            s["lazy"] = json!(l);
+        }
+        s
+    };
+    let lazy = || async { sqlx::query_scalar::<_, Option<i64>>("SELECT lazy FROM mcp_servers WHERE name = 'fs'").fetch_one(&db).await.unwrap() };
+    sync(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [server(Some(true))] })), &cats, Side::A).await;
+    assert_eq!(lazy().await, Some(1));
+    sync(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [server(Some(false))] })), &cats, Side::A).await;
+    assert_eq!(lazy().await, Some(0));
+    sync(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [server(None)] })), &cats, Side::A).await;
+    assert_eq!(lazy().await, None);
+    // Automatic: the local item carries neither `lazy` nor the derived `lazy_auto`.
+    let p = payload(cats.clone(), json!({ "mcp_servers": [server(None)] }));
+    let local = local_items(&env(&dir), &db, &effective(&cats, &p.categories), &K).await.unwrap();
+    let item = local.values().find(|i| i.kind == "mcpServers").unwrap();
+    assert!(item.entry.get("lazy").is_none() && item.entry.get("lazy_auto").is_none(), "{:?}", item.entry);
+    let plan = analyze(&db, &dir, p, &cats).await;
+    assert_eq!(decision_of(&plan, "mcpServers/fs"), Decision::Keep);
+    let _ = std::fs::remove_dir_all(&dir);
+}
