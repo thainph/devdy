@@ -149,7 +149,7 @@ impl VaultData {
         }
     }
 
-    fn current_id(&self) -> Option<&str> {
+    pub(crate) fn current_id(&self) -> Option<&str> {
         self.header.as_ref().map(|h| h.vault_id.as_str())
     }
 

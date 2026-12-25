@@ -87,8 +87,6 @@
     "checked": "checked {age}",
     "test": "Test",
     "moreActions": "More actions",
-    "copySsh": "Copy SSH command",
-    "sshCopied": "SSH command copied",
     "duplicate": "Duplicate",
     "copyLabel": "{label} copy",
     "tagsHint": "The first tag groups the server in the sidebar.",

@@ -56,6 +56,9 @@ pub struct SyncCategories {
     pub mcp_servers: bool,
     pub vps_servers: bool,
     pub accounts: bool,
+    /// Not a category: leave the user's own SSH key files (`~/.ssh`…) of VPS servers out of the
+    /// bundle (only their path travels). Default `false`: carried, as older pullers expect.
+    pub skip_personal_ssh_keys: bool,
 }
 
 /// One line of the sync report, as a stable `code` + `params` the UI translates:
@@ -134,7 +137,8 @@ pub async fn build_sync_bundle(
     cats: &SyncCategories,
     key: &[u8; 32],
 ) -> Result<Vec<u8>, String> {
-    let (mut bundle, secrets) = backup::collect_sections(app, db, true, sections_of(cats)).await?;
+    let sections = backup::Sections { carry_user_ssh_keys: !cats.skip_personal_ssh_keys, ..sections_of(cats) };
+    let (mut bundle, secrets) = backup::collect_sections(app, db, true, sections).await?;
     // `home_dir` stays: a project created on the puller moves under its home (the bundle is
     // sealed end to end, only the user's own devices open it).
     // Source project ids + repo keys, for the puller's project matcher.
@@ -152,7 +156,9 @@ pub async fn build_sync_bundle(
         secrets,
         builtin_mcp_disabled,
         settings_keys: cats.settings.then(sync_setting_keys),
-        secrets_included: true,
+        // Only when the Keychain store was actually read: an unreadable one yields no secrets,
+        // and the puller must not take that as "removed there".
+        secrets_included: crate::secrets::store_readable(),
     };
     let key = *key;
     tokio::task::spawn_blocking(move || seal_payload(&payload, &key))

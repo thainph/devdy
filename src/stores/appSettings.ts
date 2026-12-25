@@ -67,6 +67,8 @@ export interface AppSettings extends BrowserSettings {
   increase_contrast: string
   /** Time-of-day appearance schedule as JSON ScheduleSlot[]. */
   appearance_schedule: string
+  /** "true" (default) | "false": device sync / backup export carry VPS servers' own ~/.ssh key files. Machine-local. */
+  device_sync_carry_ssh_keys?: string
 }
 
 export const useAppSettingsStore = defineStore('appSettings', () => {

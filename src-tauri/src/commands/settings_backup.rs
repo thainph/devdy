@@ -39,7 +39,7 @@ use dryoc::classic::crypto_pwhash::{crypto_pwhash, PasswordHashAlgorithm};
 use dryoc::rng::copy_randombytes;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
@@ -686,8 +686,12 @@ pub(crate) struct SlackAccountEntry {
 pub(crate) struct SlackCustomerEntry {
     pub(crate) team_id: String,
     pub(crate) user_id: String,
+    /// The project's name (older bundles carry only this).
     #[serde(default)]
     pub(crate) project_name: Option<String>,
+    /// The project, matched like a note's / todo's (`device_sync::project_match`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) project: Option<ProjectRef>,
     pub(crate) note: String,
     pub(crate) created_at: String,
 }
@@ -1052,6 +1056,9 @@ pub(crate) struct Sections {
     /// Leave out a skill / rule whose files can't be read instead of failing (a device sync
     /// looking at this machine's own copies).
     pub lenient: bool,
+    /// With secrets, carry the bytes of a VPS server's own key file (outside Devdy's store) as a
+    /// managed key; off: only its path travels.
+    pub carry_user_ssh_keys: bool,
 }
 
 impl Sections {
@@ -1067,6 +1074,7 @@ impl Sections {
         projects: true,
         secret_vault: true,
         lenient: false,
+        carry_user_ssh_keys: true,
     };
 }
 
@@ -1155,7 +1163,7 @@ pub(crate) async fn collect_sections_in(
     }
 
     if sections.vps_servers {
-        bundle.vps_servers = collect_vps(app_data, db, with_secrets, &mut secret).await?;
+        bundle.vps_servers = collect_vps(app_data, db, with_secrets && sections.carry_user_ssh_keys, with_secrets, &mut secret).await?;
     }
 
     if sections.accounts {
@@ -1280,9 +1288,11 @@ pub(crate) async fn collect_library(
     Ok((skill_entries, rule_entries, skill_groups, rule_groups))
 }
 
+/// `carry_user_keys`: read the user's own key files (with secrets only) to carry as managed keys.
 async fn collect_vps(
     app_data: Option<&Path>,
     db: &Db,
+    carry_user_keys: bool,
     with_secrets: bool,
     secret: &mut SecretPayload,
 ) -> Result<Vec<VpsEntry>, String> {
@@ -1313,7 +1323,7 @@ async fn collect_vps(
         // file is readable, carry its bytes as a managed key, so the importing machine keeps it
         // in its Keychain without needing the same path. If not readable, the path goes as-is
         // (the recipient may still have a key there).
-        let user_key_data: Option<(Vec<u8>, String)> = if with_secrets && !managed && auth_method == "key" {
+        let user_key_data: Option<(Vec<u8>, String)> = if carry_user_keys && with_secrets && !managed && auth_method == "key" {
             key_path.as_deref().and_then(|p| {
                 std::fs::read(p).ok().map(|data| {
                     let file = Path::new(p)
@@ -2046,7 +2056,7 @@ pub(crate) async fn collect_slack_accounts(
 pub(crate) async fn collect_slack_customers(db: &Db) -> Result<Vec<SlackCustomerEntry>, String> {
     let err = |e: sqlx::Error| e.to_string();
     Ok(sqlx::query(
-        "SELECT c.team_id, c.user_id, c.note, c.created_at, p.name AS project_name \
+        "SELECT c.team_id, c.user_id, c.note, c.created_at, p.name AS project_name, p.path AS project_path \
          FROM slack_customers c LEFT JOIN projects p ON p.id = c.project_id \
          ORDER BY c.team_id, c.user_id",
     )
@@ -2058,6 +2068,7 @@ pub(crate) async fn collect_slack_customers(db: &Db) -> Result<Vec<SlackCustomer
         team_id: row.get("team_id"),
         user_id: row.get("user_id"),
         project_name: row.get("project_name"),
+        project: project_of(row),
         note: row.get("note"),
         created_at: row.get("created_at"),
     })
@@ -2171,24 +2182,37 @@ pub(crate) async fn import_slack_account(
     )
 }
 
+/// The customer's project for a backup import: by path then name (an older bundle: by name).
+/// `None`: it names a project that is not here — the local link stays.
+pub(crate) async fn slack_customer_project(db: &Db, entry: &SlackCustomerEntry) -> Result<Option<Option<String>>, String> {
+    Ok(match (&entry.project, &entry.project_name) {
+        (Some(_), _) => resolve_project(db, &entry.project, ProjectMatch::PathThenName).await.map(Some),
+        (None, Some(name)) => id_by(db, "projects", "name", name).await?.map(Some),
+        (None, None) => Some(None),
+    })
+}
+
+/// Upsert a Slack customer. `project_id`: `Some(id)` sets it (`Some(None)` clears it); `None`
+/// keeps an existing customer's project (its reference did not resolve here).
 pub(crate) async fn import_slack_customer(
     db: &Db,
     entry: &SlackCustomerEntry,
+    project_id: Option<Option<String>>,
 ) -> Result<Upsert, String> {
     let err = |e: sqlx::Error| e.to_string();
-    let project_id: Option<String> = match &entry.project_name {
-        Some(name) => id_by(db, "projects", "name", name).await?,
-        None => None,
-    };
-    let exists: bool = sqlx::query_scalar::<_, i64>(
-        "SELECT 1 FROM slack_customers WHERE team_id = ? AND user_id = ?",
+    let local: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT project_id FROM slack_customers WHERE team_id = ? AND user_id = ?",
     )
     .bind(&entry.team_id)
     .bind(&entry.user_id)
     .fetch_optional(db)
     .await
-    .map_err(err)?
-    .is_some();
+    .map_err(err)?;
+    let exists = local.is_some();
+    let project_id: Option<String> = match project_id {
+        Some(id) => id,
+        None => local.flatten(),
+    };
     if exists {
         let changed = sqlx::query(
             "UPDATE slack_customers SET project_id = ?, note = ? \
@@ -2265,6 +2289,8 @@ pub async fn export_settings_backup(
     db: State<'_, Db>,
     path: String,
     password: Option<String>,
+    // Carry VPS servers' own SSH key files (with a password only). Absent: carried.
+    carry_ssh_keys: Option<bool>,
 ) -> Result<BackupInfo, String> {
     let password = password.filter(|p| !p.is_empty());
     if password
@@ -2276,7 +2302,13 @@ pub async fn export_settings_backup(
         ));
     }
     let (mut bundle, payload) =
-        collect_sections(&app, db.inner(), password.is_some(), Sections::ALL).await?;
+        collect_sections(
+            &app,
+            db.inner(),
+            password.is_some(),
+            Sections { carry_user_ssh_keys: carry_ssh_keys.unwrap_or(true), ..Sections::ALL },
+        )
+        .await?;
     if let Some(password) = password {
         let sealed = tokio::task::spawn_blocking(move || seal(&payload, &password))
             .await
@@ -2508,7 +2540,10 @@ async fn apply_bundle(
     }
 
     for entry in &bundle.slack_customers {
-        let result = import_slack_customer(db, entry).await;
+        let result = match slack_customer_project(db, entry).await {
+            Ok(project_id) => import_slack_customer(db, entry, project_id).await,
+            Err(e) => Err(e),
+        };
         report.record("slackCustomers", &format!("{}/{}", entry.team_id, entry.user_id), result);
     }
     for entry in &bundle.notes {
@@ -2582,7 +2617,8 @@ pub(crate) fn remap_bundle_paths(bundle: &mut Bundle, local_home: Option<&str>) 
                 .slack_threads
                 .iter_mut()
                 .filter_map(|t| t.project.as_mut()),
-        );
+        )
+        .chain(bundle.slack_customers.iter_mut().filter_map(|c| c.project.as_mut()));
     for project in refs {
         remap(&mut project.path);
     }
@@ -2850,6 +2886,10 @@ pub(crate) async fn import_vps(
                 }
                 None => (Some("keychain"), None, None),
             }
+        } else if local_in_keychain && !created && secrets::has_server_key(&id) {
+            // The other side could not carry its key (its file unreadable, or no secrets): the
+            // key this Keychain already holds stays in use rather than a path that is not here.
+            (Some("keychain"), None, local_key.public_key.clone())
         } else {
             let public = local_key
                 .public_key
@@ -3122,6 +3162,8 @@ pub(crate) struct AwsProfileInput<'a> {
     pub(crate) source_keys: BTreeMap<String, AwsStaticKeys>,
     /// This machine's Devdy already manages the profile (see [`aws_sso::ProfileJob::replace`]).
     pub(crate) replace: bool,
+    /// Profiles other AWS accounts here use (see [`aws_sso::ProfileJob::protected`]).
+    pub(crate) protected: BTreeSet<String>,
 }
 
 impl<'a> AwsProfileInput<'a> {
@@ -3132,6 +3174,7 @@ impl<'a> AwsProfileInput<'a> {
             keys: secret.aws_keys.get(&entry.id).cloned(),
             source_keys: secret.aws_source_keys.get(&entry.id).cloned().unwrap_or_default(),
             replace: false,
+            protected: BTreeSet::new(),
         }
     }
 }
@@ -3190,6 +3233,7 @@ pub(crate) fn ensure_aws_profiles_at(path: &Path, inputs: &[AwsProfileInput]) ->
                 source_keys: input.source_keys.clone(),
                 replace: input.replace,
                 default_alias: Some(aws_sso::default_alias_for(&e.label)),
+                protected: input.protected.clone(),
             },
         ));
     }
@@ -5658,7 +5702,7 @@ mod tests {
         let managed_dir = dir.join("devdy-app-data");
         let mut secret = SecretPayload::default();
 
-        let entries = collect_vps(Some(&managed_dir), &db, true, &mut secret).await.unwrap();
+        let entries = collect_vps(Some(&managed_dir), &db, true, true, &mut secret).await.unwrap();
         assert_eq!(entries.len(), 1);
         let e = &entries[0];
         // User-path key with bytes readable → promoted to managed.
@@ -5691,7 +5735,7 @@ mod tests {
 
         let managed_dir = std::path::Path::new("/nonexistent/managed");
         let mut secret = SecretPayload::default();
-        let entries = collect_vps(Some(managed_dir), &db, true, &mut secret).await.unwrap();
+        let entries = collect_vps(Some(managed_dir), &db, true, true, &mut secret).await.unwrap();
         assert_eq!(entries.len(), 1);
         let e = &entries[0];
         assert!(!e.managed_key, "unreadable path → not managed");
@@ -5724,13 +5768,80 @@ mod tests {
         let managed_dir = dir.join("app-data");
         let mut secret = SecretPayload::default();
         // with_secrets = false → no promotion.
-        let entries = collect_vps(Some(&managed_dir), &db, false, &mut secret).await.unwrap();
+        let entries = collect_vps(Some(&managed_dir), &db, false, false, &mut secret).await.unwrap();
         assert_eq!(entries.len(), 1);
         assert!(!entries[0].managed_key, "no secrets export must not promote");
         assert!(entries[0].private_key_path.is_some(), "path is preserved");
         assert!(secret.servers.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "Carry personal SSH keys" off: a readable user key file still travels as its path only,
+    /// even when exporting with secrets.
+    #[tokio::test]
+    async fn collect_vps_without_carrying_user_keys_sends_only_the_path() {
+        crate::secrets::use_memory_store_for_tests();
+        let dir = std::env::temp_dir().join(format!("devdy-vps-nocarry-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_path = dir.join("id_ed25519");
+        std::fs::write(&key_path, b"PERSONAL-KEY").unwrap();
+        let db = test_db().await;
+        let srv_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO servers (id, label, host, port, username, auth_method, private_key_path, created_at) \
+             VALUES (?, 'own', 'h', 22, 'root', 'key', ?, 'now')",
+        )
+        .bind(&srv_id)
+        .bind(key_path.to_string_lossy().as_ref())
+        .execute(&db)
+        .await
+        .unwrap();
+        let mut secret = SecretPayload::default();
+        let entries = collect_vps(Some(&dir.join("app-data")), &db, false, true, &mut secret).await.unwrap();
+        assert!(!entries[0].managed_key);
+        assert_eq!(entries[0].private_key_path.as_deref(), Some(key_path.to_string_lossy().as_ref()));
+        assert!(secret.servers.get(&srv_id).is_none_or(|s| s.key_data.is_none()), "no key bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A path-only entry (the source did not carry its key) never replaces the key this
+    /// machine's Keychain holds for that server.
+    #[tokio::test]
+    async fn import_vps_keeps_the_keychain_key_when_only_a_path_arrives() {
+        crate::secrets::use_memory_store_for_tests();
+        let db = test_db().await;
+        let id = Uuid::new_v4().to_string();
+        let label = format!("kept-{}", Uuid::new_v4());
+        sqlx::query(
+            "INSERT INTO servers (id, label, host, port, username, auth_method, created_at, key_storage, public_key) \
+             VALUES (?, ?, 'h', 22, 'u', 'key', 'now', 'keychain', 'ssh-ed25519 AAAA mine')",
+        )
+        .bind(&id)
+        .bind(&label)
+        .execute(&db)
+        .await
+        .unwrap();
+        crate::secrets::set_server_key(&id, "id_mine", b"my-key").unwrap();
+        let entry: VpsEntry = serde_json::from_value(serde_json::json!({
+            "id": "src", "label": label, "host": "h2", "port": 22, "username": "u",
+            "auth_method": "key", "private_key_path": "/Users/a/.ssh/id_theirs", "managed_key": false
+        }))
+        .unwrap();
+        for write_secrets in [false, true] {
+            import_vps(&db, &entry, None, write_secrets).await.unwrap();
+            let (storage, path, public): (Option<String>, Option<String>, Option<String>) =
+                sqlx::query_as("SELECT key_storage, private_key_path, public_key FROM servers WHERE id = ?")
+                    .bind(&id)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+            assert_eq!(storage.as_deref(), Some("keychain"));
+            assert_eq!(path, None);
+            assert_eq!(public.as_deref(), Some("ssh-ed25519 AAAA mine"));
+            let key = crate::secrets::get_server_key(&id).expect("key kept");
+            assert_eq!(key.bytes().unwrap().as_slice(), b"my-key");
+        }
     }
 
     /// VpsEntry with managed_key round-trips through JSON (the sync/backup wire format).
@@ -5816,15 +5927,56 @@ mod tests {
             team_id: "T1".into(),
             user_id: "U1".into(),
             project_name: Some("shop".into()),
+            project: None,
             note: "big client".into(),
             created_at: "2026-01-01T00:00:00Z".into(),
         };
-        assert_eq!(import_slack_customer(&db, &entry).await.unwrap(), Upsert::Created);
-        assert_eq!(import_slack_customer(&db, &entry).await.unwrap(), Upsert::Unchanged);
+        let pid = slack_customer_project(&db, &entry).await.unwrap();
+        assert_eq!(pid, Some(Some("p1".to_string())));
+        assert_eq!(import_slack_customer(&db, &entry, pid.clone()).await.unwrap(), Upsert::Created);
+        assert_eq!(import_slack_customer(&db, &entry, pid).await.unwrap(), Upsert::Unchanged);
         let pid: Option<String> = sqlx::query_scalar("SELECT project_id FROM slack_customers WHERE team_id = 'T1' AND user_id = 'U1'")
             .fetch_one(&db).await.unwrap();
         assert_eq!(pid.as_deref(), Some("p1"));
         let updated = SlackCustomerEntry { note: "enterprise".into(), ..entry };
-        assert_eq!(import_slack_customer(&db, &updated).await.unwrap(), Upsert::Updated);
+        assert_eq!(import_slack_customer(&db, &updated, Some(Some("p1".into()))).await.unwrap(), Upsert::Updated);
+    }
+
+    /// Finding 6: a customer whose project is not here (another path and name) keeps its local
+    /// project instead of being unlinked; one that names no project is unlinked.
+    #[tokio::test]
+    async fn slack_customer_with_an_unknown_project_keeps_its_local_link() {
+        let db = test_db().await;
+        sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/here/shop', 'c')")
+            .execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO slack_customers (team_id, user_id, project_id, note, created_at) VALUES ('T1', 'U1', 'p1', 'n', 'c')")
+            .execute(&db).await.unwrap();
+        let entry = SlackCustomerEntry {
+            team_id: "T1".into(),
+            user_id: "U1".into(),
+            project_name: Some("Shop (other machine)".into()),
+            project: Some(ProjectRef { name: "Shop (other machine)".into(), path: "/there/shop".into(), ..Default::default() }),
+            note: "n2".into(),
+            created_at: "c".into(),
+        };
+        let pid = slack_customer_project(&db, &entry).await.unwrap();
+        assert_eq!(pid, None);
+        assert_eq!(import_slack_customer(&db, &entry, pid).await.unwrap(), Upsert::Updated);
+        let project: Option<String> = sqlx::query_scalar("SELECT project_id FROM slack_customers WHERE user_id = 'U1'")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(project.as_deref(), Some("p1"));
+        // Same path elsewhere named differently: matched by path.
+        let by_path = SlackCustomerEntry {
+            project: Some(ProjectRef { name: "renamed".into(), path: "/here/shop".into(), ..Default::default() }),
+            ..entry.clone()
+        };
+        assert_eq!(slack_customer_project(&db, &by_path).await.unwrap(), Some(Some("p1".to_string())));
+        // No project at all there: unlinked here.
+        let none = SlackCustomerEntry { project: None, project_name: None, ..entry };
+        let pid = slack_customer_project(&db, &none).await.unwrap();
+        import_slack_customer(&db, &none, pid).await.unwrap();
+        let project: Option<String> = sqlx::query_scalar("SELECT project_id FROM slack_customers WHERE user_id = 'U1'")
+            .fetch_one(&db).await.unwrap();
+        assert_eq!(project, None);
     }
 }

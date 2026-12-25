@@ -710,7 +710,8 @@ pub(crate) struct KeyMigration {
 /// Keychain: read it, store it, read it back and compare, then switch the row
 /// (`key_storage = 'keychain'`, its public key, no path) and only then wipe the file. A file
 /// that cannot be read or stored stays, and is retried at the next start. Files no server row
-/// references any more (left behind by an older version) are wiped; empty dirs removed. Does
+/// references any more (left behind by an older version) are wiped; empty dirs removed. A file
+/// a device sync's undo history still names is kept until that history is pruned. Does
 /// nothing while the Keychain item is unreadable. Idempotent.
 pub(crate) async fn migrate_managed_keys_in(app_data: &Path, db: &Db, store: &impl ServerKeyStore) -> KeyMigration {
     let mut report = KeyMigration::default();
@@ -732,6 +733,16 @@ pub(crate) async fn migrate_managed_keys_in(app_data: &Path, db: &Db, store: &im
         Ok(rows) => rows,
         Err(_) => return report,
     };
+    // Key files a sync's undo may still put back (its copy of the server names the file): kept
+    // until the history is pruned; a later start wipes them.
+    let in_history: Vec<String> = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+        "SELECT previous, side_prev FROM device_sync_history_items WHERE kind = 'vpsServers'",
+    )
+    .fetch_all(db)
+    .await
+    .map(|rows| rows.into_iter().flat_map(|(a, b)| [a, b]).flatten().collect())
+    .unwrap_or_default();
+    let undo_needs = |path: &str| in_history.iter().any(|h| h.contains(path));
     for row in rows {
         let id: String = row.get("id");
         let path: String = row.get("private_key_path");
@@ -740,7 +751,9 @@ pub(crate) async fn migrate_managed_keys_in(app_data: &Path, db: &Db, store: &im
         }
         match migrate_one(db, store, &id, Path::new(&path)).await {
             Ok(()) => {
-                wipe_file(Path::new(&path));
+                if !undo_needs(&path) {
+                    wipe_file(Path::new(&path));
+                }
                 report.moved += 1;
             }
             Err(()) => report.failed += 1,
@@ -759,7 +772,8 @@ pub(crate) async fn migrate_managed_keys_in(app_data: &Path, db: &Db, store: &im
             if let Ok(files) = fs::read_dir(&dir) {
                 for file in files.flatten() {
                     let file = file.path();
-                    if !referenced.contains(file.to_string_lossy().as_ref()) {
+                    let path = file.to_string_lossy();
+                    if !referenced.contains(path.as_ref()) && !undo_needs(path.as_ref()) {
                         wipe_file(&file);
                     }
                 }
@@ -1413,6 +1427,44 @@ mod tests {
         let again = migrate_managed_keys_in(&app_data, &db, &store).await;
         assert_eq!(again, KeyMigration::default());
         assert_eq!(row(&db, "s1").await.0.as_deref(), Some("keychain"));
+        let _ = std::fs::remove_dir_all(&app_data);
+    }
+
+    /// A key file a device-sync undo may still put back (named by a history row) is moved into
+    /// the store but not wiped; a later start, once the history is pruned, removes it.
+    #[tokio::test]
+    async fn migration_keeps_key_files_the_sync_history_still_references() {
+        let (app_data, db, managed, _, _, _) = setup().await;
+        let leftover = app_data.join(SERVER_KEYS_DIR).join("s1").join("old-leftover");
+        let previous = serde_json::json!({ "label": "prod", "private_key_path": leftover.to_str().unwrap() }).to_string();
+        let current = serde_json::json!({ "label": "prod", "private_key_path": managed.to_str().unwrap() }).to_string();
+        for sql in [
+            "INSERT INTO device_sync_history (id, source_device_id, at, at_ms) VALUES ('h1', 'dev-a', 'now', 0)".to_string(),
+        ] {
+            sqlx::query(&sql).execute(&db).await.unwrap();
+        }
+        for (i, prev) in [previous, current].iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO device_sync_history_items (id, history_id, seq, kind, key, action, version, previous) \
+                 VALUES (?, 'h1', ?, 'vpsServers', 'prod', 'update', 'v', ?)",
+            )
+            .bind(format!("i{i}"))
+            .bind(i as i64)
+            .bind(prev)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        let store = FakeStore::default();
+        let r = migrate_managed_keys_in(&app_data, &db, &store).await;
+        assert_eq!(r.moved, 1);
+        assert_eq!(row(&db, "s1").await.0.as_deref(), Some("keychain"));
+        assert!(managed.exists(), "an undo may still need the migrated file");
+        assert!(leftover.exists(), "an undo may still need the leftover");
+        // History pruned: the next start wipes them.
+        sqlx::query("DELETE FROM device_sync_history_items").execute(&db).await.unwrap();
+        migrate_managed_keys_in(&app_data, &db, &store).await;
+        assert!(!managed.exists() && !leftover.exists());
         let _ = std::fs::remove_dir_all(&app_data);
     }
 

@@ -23,7 +23,7 @@ import { invoke } from '@/lib/tauri'
 import { codexDeviceSecsLeft, formatSecsAsMMSS } from '@/lib/codexAccounts'
 import {
   DEVICE_SYNC_PROGRESS, PLAN_COLUMNS, REPORT_COLUMNS, SYNC_CATEGORY_KEYS, SYNC_GROUPS, SYNC_PHASES, WARNING_PREVIEW,
-  carryChoices, chooseCategory, choiceCounts, compactReport, conflictsByCategory, defaultCategories, deviceLabel, deviceLabels,
+  carryChoices, carrySshKeysFrom, chooseCategory, choiceCounts, compactReport, conflictsByCategory, defaultCategories, deviceLabel, deviceLabels,
   groupState, groupWarnings, initialChoices, isDeviceGone, loginFor, needsRelogin, needsReview, planTotals, progressPercent, unresolvedProjects,
   reportTotals, selectedCategories, syncErrorCode,
   type PlanSummary, type SyncCategories, type SyncCategory, type SyncDevice, type SyncProgress, type SyncReport,
@@ -184,6 +184,15 @@ function toggleAll() {
 function setGroup(items: readonly SyncCategory[], v: boolean) {
   for (const k of items) categories.value[k] = v
 }
+
+/** Carry the user's own SSH key files of VPS servers (machine-local setting, default on). */
+const carrySshKeys = ref(true)
+invoke<{ device_sync_carry_ssh_keys?: string }>('get_settings')
+  .then(s => (carrySshKeys.value = carrySshKeysFrom(s)))
+  .catch(() => {})
+watch(carrySshKeys, (v) => {
+  invoke('update_setting', { key: 'device_sync.carry_ssh_keys', value: v ? 'true' : 'false' }).catch(() => {})
+})
 
 // ---- Step 4: conflicts ----
 /** The analysis waiting for "Apply" (dropped on cancel). */
@@ -539,7 +548,7 @@ async function runSync() {
   try {
     const summary = await invoke<PlanSummary>('device_sync_analyze', {
       deviceId: device.deviceId,
-      categories: picked,
+      categories: { ...picked, skipPersonalSshKeys: picked.vpsServers && !carrySshKeys.value },
       password: typed || null,
       remember: keep,
       sourceAlias: device.alias,
@@ -849,6 +858,11 @@ onBeforeUnmount(() => {
           </Checkbox>
         </div>
       </div>
+
+      <Checkbox v-if="categories.vpsServers" v-model="carrySshKeys" :title="t('deviceSync.options.carrySshKeysHint')">
+        <span class="block text-xs">{{ t('deviceSync.options.carrySshKeys') }}</span>
+        <span class="block text-2xs text-muted-foreground">{{ t('deviceSync.options.carrySshKeysHint') }}</span>
+      </Checkbox>
 
       <p class="text-meta text-muted-foreground">{{ t('deviceSync.options.keepLocal', { name: selectedName }) }}</p>
     </div>

@@ -557,7 +557,12 @@ pub(crate) fn extract_items(
         for e in &bundle.slack_customers {
             let entry = to_value(e);
             let key = format!("{}/{}", e.team_id, e.user_id);
-            let proj = pick(&entry, &["note", "project_name"]);
+            // The project compares by name: the matched one's local name (`project`), else the
+            // name an older source sent.
+            let mut proj = pick(&entry, &["note", "project_name"]);
+            if let Some(p) = &e.project {
+                proj["project_name"] = json!(p.name);
+            }
             out.push(Item::new("slackCustomers", key.clone(), key, None, entry, proj, None, hmac));
         }
     }
@@ -663,6 +668,7 @@ mod tests {
             mcp_servers: true,
             vps_servers: true,
             accounts: true,
+            skip_personal_ssh_keys: false,
         }
     }
 

@@ -147,6 +147,9 @@ pub struct AppSettings {
     pub calendar_reminder_lead_min: String,
     /// Calendar: show lunar date overlay. "false" (default) | "true".
     pub calendar_lunar_enabled: String,
+    /// Device sync / settings backup: carry the user's own SSH key files of VPS servers
+    /// (sealed, into the other machine's Keychain). "true" (default) | "false". This machine only.
+    pub device_sync_carry_ssh_keys: String,
 }
 
 /// `AppSettings` keys carried by a settings backup. Engine paths (`claude_path`, `codex_path`,
@@ -434,6 +437,7 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         calendar_reminder_enabled: "true".to_string(),
         calendar_reminder_lead_min: "10".to_string(),
         calendar_lunar_enabled: "false".to_string(),
+        device_sync_carry_ssh_keys: "true".to_string(),
     };
 
     for row in rows {
@@ -506,6 +510,7 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
             "calendar.reminder_enabled" => settings.calendar_reminder_enabled = value,
             "calendar.reminder_lead_min" => settings.calendar_reminder_lead_min = value,
             "calendar.lunar_enabled" => settings.calendar_lunar_enabled = value,
+            "device_sync.carry_ssh_keys" => settings.device_sync_carry_ssh_keys = value,
             _ => {}
         }
     }

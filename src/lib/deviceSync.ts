@@ -57,7 +57,8 @@ export interface SyncReport {
  * `undo_not_exact` {section, name}, `undo_link_kept_newer` {section, name, error}, `history_failed` / `undo_link_failed` {section, name, error}, `aws_profile_added` {profile, account, url},
  * `aws_keys_added` {profile, account}, `aws_profile_conflict` {profile, section}, `aws_profile_failed` {profile, error},
  * `aws_profile_ready` / `aws_profile_updated` / `aws_profile_not_carried` {profile, account}, `aws_profile_renamed` {profile, from, account},
- * `azure_login_needed` / `claude_login_needed` {account, id}, `cloudflare_login_needed` {account, id}, `other` {message}.
+ * `azure_login_needed` / `claude_login_needed` {account, id}, `cloudflare_login_needed` {account, id},
+ * `item_partial_final` {section, name}, `vault_password_not_undone` {}, `vps_key_missing` {label}, `other` {message}.
  */
 export interface SyncWarning {
   code: string
@@ -86,6 +87,7 @@ const WARNING_GROUP: Record<string, SyncWarningGroup> = {
   dependencies_changed: 'leftAlone',
   undo_needs_attention: 'leftAlone',
   changed_after_write: 'leftAlone',
+  vault_password_not_undone: 'leftAlone',
 }
 
 const WARNING_GROUP_ORDER: SyncWarningGroup[] = ['problems', 'login', 'ready', 'folders', 'links', 'leftAlone']
@@ -162,6 +164,11 @@ export const SYNC_PHASES: SyncPhase[] = ['connecting', 'auth', 'downloading', 'a
 /** Every category ticked: the dialog's starting state. */
 export function defaultCategories(): SyncCategories {
   return Object.fromEntries(SYNC_CATEGORY_KEYS.map(k => [k, true])) as SyncCategories
+}
+
+/** Machine-local "carry personal SSH keys (~/.ssh) of VPS servers" choice; on unless set to "false". */
+export function carrySshKeysFrom(settings: { device_sync_carry_ssh_keys?: string } | null | undefined): boolean {
+  return settings?.device_sync_carry_ssh_keys !== 'false'
 }
 
 export function selectedCategories(c: SyncCategories): SyncCategory[] {

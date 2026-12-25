@@ -87,8 +87,6 @@
     "checked": "kiểm tra {age}",
     "test": "Kiểm tra",
     "moreActions": "Thao tác khác",
-    "copySsh": "Sao chép lệnh SSH",
-    "sshCopied": "Đã sao chép lệnh SSH",
     "duplicate": "Nhân bản",
     "copyLabel": "{label} bản sao",
     "tagsHint": "Thẻ đầu tiên dùng để nhóm server ở thanh bên.",

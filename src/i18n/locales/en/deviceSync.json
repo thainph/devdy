@@ -24,7 +24,9 @@
     "password": "Master password of",
     "passwordHint": "The master password set on {name} (Settings → Devices). Data is encrypted end to end.",
     "failed": "Sync from {name} failed — nothing was changed.",
-    "keepLocal": "Items only on this machine are never deleted. An item deleted on {name} is deleted here only if it is unchanged here."
+    "keepLocal": "Items only on this machine are never deleted. An item deleted on {name} is deleted here only if it is unchanged here.",
+    "carrySshKeys": "Carry personal SSH keys (~/.ssh) for VPS servers",
+    "carrySshKeysHint": "Off: only the key path is sent; this machine keeps its own key file and Keychain key for those servers."
   },
   "sections": {
     "todos": "Todos",
@@ -171,7 +173,7 @@
     "vps_key_missing": "VPS server '{label}': the private key file is not on this machine. Open the server settings and pick the key file.",
     "aws_keys_added": "AWS profile '{profile}' (account '{account}') was added to ~/.aws with its access keys. Ready to use.",
     "aws_profile_ready": "AWS profile '{profile}' (account '{account}') was added to ~/.aws/config. It gets its credentials through a role, a command or a token file, which must also work on this machine.",
-    "aws_profile_updated": "AWS profile '{profile}' (account '{account}') in ~/.aws was updated to the other machine's copy (the previous files are kept as ~/.aws/config.devdy.bak and credentials.devdy.bak). Sign in again if it asks.",
+    "aws_profile_updated": "AWS profile '{profile}' (account '{account}') in ~/.aws was updated to the other machine's copy (the previous files are kept as ~/.aws/config.devdy.bak and credentials.devdy.bak; the 5 older copies before that keep a timestamp suffix). Sign in again if it asks.",
     "aws_profile_renamed": "AWS profile '{from}' of account '{account}' was added here as '{profile}', so this machine keeps its own default profile. The account now uses '{profile}'.",
     "aws_profile_not_carried": "AWS profile '{profile}' (account '{account}') was not carried and is not in ~/.aws on this machine: set it up here (sync with secrets to carry access keys).",
     "other": "{message}",
@@ -195,7 +197,9 @@
     "undo_incomplete": "{n} item(s) could not be undone yet (interrupted). Run “Undo this sync” again to finish.",
     "delete_files_failed": "{section} '{name}': deleted, but its files could not be moved to the backups: {error}",
     "mcp_command_missing": "MCP server '{name}': command '{command}' was not found on this machine. Update the server's command path in Settings → MCP Servers.",
-    "mcp_oauth_login_needed": "MCP server '{name}' uses remote OAuth: run 'claude mcp add' or log in through the CLI on this machine."
+    "mcp_oauth_login_needed": "MCP server '{name}' uses remote OAuth: run 'claude mcp add' or log in through the CLI on this machine.",
+    "item_partial_final": "{section} '{name}': saved without some of its links — what it points to is not on the other machine, so it will not be retried.",
+    "vault_password_not_undone": "The secret notes password from the other machine was kept: notes sealed since then need it. Change it in Settings if needed."
   },
   "linkKinds": {
     "mcpServer": "MCP server",
@@ -306,7 +310,17 @@
       "skillGroup": "skill groups",
       "ruleGroup": "rule groups",
       "sessions": "linked sessions",
-      "googleAccount": "Google accounts only on this machine"
+      "googleAccount": "Google accounts only on this machine",
+      "worktrees": "worktrees",
+      "conductorSessions": "conductor sessions",
+      "radarSnapshots": "radar snapshots",
+      "syncConflicts": "sync conflicts",
+      "ruleSyncConflicts": "rule sync conflicts",
+      "slackCustomers": "Slack customers",
+      "notes": "notes",
+      "todos": "todos",
+      "slackThreads": "Slack threads",
+      "repos": "repositories"
     }
   },
   "history": {

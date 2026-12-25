@@ -1,7 +1,7 @@
 // Pure helpers behind the Servers screen: sidebar filtering (search, tag,
 // status) and grouping by first tag, the status summary chips, a row's
-// `user@host` line, the tag-chip editor's parsing, the key storage label, the
-// SSH command the row's Copy SSH copies, and the "Test all" summary.
+// `user@host` line, the tag-chip editor's parsing, the key storage label, and
+// the "Test all" summary.
 import { groupRows, haystack, matchesSearch, splitTags, type RowGroup } from './listGroups.ts'
 
 export type ServerStatus = 'online' | 'offline' | 'unknown'
@@ -80,42 +80,6 @@ export function addTags(tags: readonly string[], input: string): string[] {
 export function joinTags(tags: readonly string[]): string | null {
   const clean = splitTags(tags.join(','))
   return clean.length > 0 ? clean.join(', ') : null
-}
-
-/** Characters a POSIX shell takes literally, so a word made of them needs no quotes. */
-const SHELL_SAFE = /^[A-Za-z0-9_@%+=:,./-]+$/
-
-/** `value` as one shell word: bare when safe, else single-quoted (`'` → `'\''`). */
-export function shellQuote(value: string): string {
-  if (SHELL_SAFE.test(value)) return value
-  return `'${value.replace(/'/g, `'\\''`)}'`
-}
-
-/** A key path as a shell word; a stored leading `~/` stays outside the quotes so
- * the terminal still expands it (Devdy's own copies are absolute paths). */
-function quotePath(path: string): string {
-  return path.startsWith('~/') ? `~/${shellQuote(path.slice(2))}` : shellQuote(path)
-}
-
-/**
- * The terminal command for a saved server: `-p` only off the default 22, and
- * `-i <key>` only for a key that is the user's own file (`key_storage` 'file').
- * A Keychain key has no file to point at (load it into an agent first); agent
- * auth needs no `-i`; a passphrase never goes in.
- */
-export function sshCommand(
-  server: Pick<ServerLike, 'host' | 'port' | 'username'> & {
-    auth_method?: 'agent' | 'key'
-    private_key_path?: string | null
-    key_storage?: 'keychain' | 'file' | null
-  },
-): string {
-  const parts = ['ssh']
-  const key = server.auth_method === 'key' && server.key_storage !== 'keychain' ? server.private_key_path?.trim() : ''
-  if (key) parts.push('-i', quotePath(key))
-  if (server.port !== 22) parts.push('-p', String(server.port))
-  parts.push(shellQuote(`${server.username}@${server.host}`))
-  return parts.join(' ')
 }
 
 /** What the detail pane says about a key-auth server's private key. */

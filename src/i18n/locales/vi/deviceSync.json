@@ -24,7 +24,9 @@
     "password": "Mật khẩu chính của",
     "passwordHint": "Mật khẩu chính đặt ở {name} (Cài đặt → Thiết bị). Dữ liệu được mã hoá đầu cuối.",
     "failed": "Đồng bộ từ {name} thất bại — chưa có gì bị thay đổi.",
-    "keepLocal": "Mục chỉ có ở máy này không bao giờ bị xoá. Mục đã xoá trên {name} chỉ bị xoá ở đây nếu ở đây chưa sửa."
+    "keepLocal": "Mục chỉ có ở máy này không bao giờ bị xoá. Mục đã xoá trên {name} chỉ bị xoá ở đây nếu ở đây chưa sửa.",
+    "carrySshKeys": "Mang theo SSH key cá nhân (~/.ssh) của VPS server",
+    "carrySshKeysHint": "Tắt: chỉ gửi đường dẫn key; máy này giữ nguyên file key và key trong Keychain của các server đó."
   },
   "sections": {
     "todos": "Todo",
@@ -171,7 +173,7 @@
     "vps_key_missing": "VPS server '{label}': không tìm thấy file private key trên máy này. Mở cài đặt server và chọn lại file key.",
     "aws_keys_added": "Đã thêm AWS profile '{profile}' (account '{account}') kèm access key vào ~/.aws. Dùng được ngay.",
     "aws_profile_ready": "Đã thêm AWS profile '{profile}' (account '{account}') vào ~/.aws/config. Profile lấy credential qua role, lệnh hoặc token file — những thứ đó cũng phải dùng được trên máy này.",
-    "aws_profile_updated": "AWS profile '{profile}' (account '{account}') trong ~/.aws đã được cập nhật theo bản của máy kia (file cũ được giữ ở ~/.aws/config.devdy.bak và credentials.devdy.bak). Đăng nhập lại nếu được hỏi.",
+    "aws_profile_updated": "AWS profile '{profile}' (account '{account}') trong ~/.aws đã được cập nhật theo bản của máy kia (file cũ được giữ ở ~/.aws/config.devdy.bak và credentials.devdy.bak; 5 bản cũ hơn nữa giữ hậu tố thời gian). Đăng nhập lại nếu được hỏi.",
     "aws_profile_renamed": "AWS profile '{from}' của account '{account}' được thêm ở đây với tên '{profile}' để máy này giữ default profile của riêng nó. Account giờ dùng '{profile}'.",
     "aws_profile_not_carried": "AWS profile '{profile}' (account '{account}') không được mang sang và chưa có trong ~/.aws trên máy này: hãy cấu hình ở đây (sync kèm secret để mang access key).",
     "other": "{message}",
@@ -195,7 +197,9 @@
     "undo_incomplete": "{n} mục chưa hoàn tác được (bị gián đoạn). Bấm “Hoàn tác lần đồng bộ này” lần nữa để hoàn tất.",
     "delete_files_failed": "{section} '{name}': đã xoá nhưng không chuyển được file vào bản sao lưu: {error}",
     "mcp_command_missing": "MCP server '{name}': không tìm thấy lệnh '{command}' trên máy này. Hãy cập nhật đường dẫn lệnh trong Cài đặt → MCP Servers.",
-    "mcp_oauth_login_needed": "MCP server '{name}' dùng OAuth từ xa: chạy 'claude mcp add' hoặc đăng nhập qua CLI trên máy này."
+    "mcp_oauth_login_needed": "MCP server '{name}' dùng OAuth từ xa: chạy 'claude mcp add' hoặc đăng nhập qua CLI trên máy này.",
+    "item_partial_final": "{section} '{name}': đã lưu nhưng thiếu một số liên kết — thứ nó trỏ tới không có trên máy kia nên sẽ không thử lại.",
+    "vault_password_not_undone": "Mật khẩu secret notes từ máy kia được giữ lại: các note đã niêm phong từ lúc đó cần nó. Đổi trong Cài đặt nếu cần."
   },
   "linkKinds": {
     "mcpServer": "MCP server",
@@ -306,7 +310,17 @@
       "skillGroup": "nhóm skill",
       "ruleGroup": "nhóm rule",
       "sessions": "session liên kết",
-      "googleAccount": "Google account chỉ có trên máy này"
+      "googleAccount": "Google account chỉ có trên máy này",
+      "worktrees": "worktree",
+      "conductorSessions": "session conductor",
+      "radarSnapshots": "snapshot radar",
+      "syncConflicts": "xung đột sync",
+      "ruleSyncConflicts": "xung đột sync rule",
+      "slackCustomers": "khách hàng Slack",
+      "notes": "ghi chú",
+      "todos": "todo",
+      "slackThreads": "Slack thread",
+      "repos": "repository"
     }
   },
   "history": {

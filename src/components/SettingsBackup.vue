@@ -12,6 +12,7 @@ import BackupContents from '@/components/BackupContents.vue'
 import BackupImportReport from '@/components/BackupImportReport.vue'
 import { useToast } from '@/composables/useToast'
 import { invoke } from '@/lib/tauri'
+import { carrySshKeysFrom } from '@/lib/deviceSync'
 import { formatExportedAt, type BackupInfo, type ImportReport } from '@/lib/settingsBackup'
 
 /** "Sync from another device" lives in Settings → Devices. */
@@ -25,6 +26,15 @@ const { toast } = useToast()
 
 // ---- Export ----
 const includeSecrets = ref(false)
+/** Same machine-local choice as device sync: carry the user's own SSH key files of VPS servers. */
+const carrySshKeys = ref(true)
+invoke<{ device_sync_carry_ssh_keys?: string }>('get_settings')
+  .then(s => (carrySshKeys.value = carrySshKeysFrom(s)))
+  .catch(() => {})
+function toggleCarrySshKeys() {
+  carrySshKeys.value = !carrySshKeys.value
+  invoke('update_setting', { key: 'device_sync.carry_ssh_keys', value: carrySshKeys.value ? 'true' : 'false' }).catch(() => {})
+}
 const exportPassword = ref('')
 const exportPasswordConfirm = ref('')
 const exporting = ref(false)
@@ -49,6 +59,7 @@ async function runExport() {
     await invoke<BackupInfo>('export_settings_backup', {
       path,
       password: includeSecrets.value ? exportPassword.value : null,
+      carrySshKeys: carrySshKeys.value,
     })
     exportPassword.value = ''
     exportPasswordConfirm.value = ''
@@ -152,6 +163,18 @@ function cancelImport() {
       </div>
 
       <div v-if="includeSecrets" class="space-y-2">
+        <div class="flex items-center justify-between gap-4 rounded-lg border border-border/60 bg-muted/20 px-3.5 py-3">
+          <div class="min-w-0">
+            <p class="text-sm font-medium text-foreground">{{ t('settings.backup.export.carrySshKeys') }}</p>
+            <p class="mt-0.5 text-meta text-muted-foreground">{{ t('settings.backup.export.carrySshKeysHint') }}</p>
+          </div>
+          <ToggleSwitch
+            size="md"
+            :checked="carrySshKeys"
+            :label="t('settings.backup.export.carrySshKeys')"
+            @toggle="toggleCarrySshKeys"
+          />
+        </div>
         <Input
           v-model="exportPassword"
           type="password"

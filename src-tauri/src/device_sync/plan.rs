@@ -67,6 +67,8 @@ pub(crate) fn sections_of(cats: &SyncCategories) -> backup::Sections {
         projects: cats.projects,
         secret_vault: cats.secret_notes,
         lenient: false,
+        // This machine's own view keeps them; only an outgoing bundle may leave them out.
+        carry_user_ssh_keys: true,
     }
 }
 
@@ -266,13 +268,19 @@ pub(crate) fn build_plan(
     );
     // A kind the source sent empty although the last sync had some: more likely a problem on the
     // source (fresh install, failed read) than a wish to wipe this machine — ask, don't delete.
-    let sent_empty: HashSet<&str> = KINDS
+    // Settings count as sent empty when the source has no portable setting row at all (only the
+    // explicit unsets above): a fresh or reset install there, not a wish to reset every one here.
+    let no_setting_rows = !incoming.iter().any(|((kind, _), i)| kind == "settings" && !is_unset(i));
+    let mut sent_empty: HashSet<&str> = KINDS
         .iter()
         .filter(|k| k.category.on(&cats))
         .filter(|k| !incoming.keys().any(|(kind, _)| kind == k.kind))
         .filter(|k| base.keys().any(|(kind, _)| kind == k.kind))
         .map(|k| k.kind)
         .collect();
+    if cats.settings && no_setting_rows && base.keys().any(|(kind, _)| kind == "settings") {
+        sent_empty.insert("settings");
+    }
 
     let all_projects_resolved = payload.bundle.projects.iter().all(|e| e.local_id.is_some() || e.create);
     // Source project ids this sync creates here (Projects applied).
@@ -307,6 +315,10 @@ pub(crate) fn build_plan(
         );
         let emptied = sent_empty.contains(info.kind);
         if decision == Decision::Delete && emptied {
+            decision = Decision::Conflict(ConflictReason::DeletedThere);
+        }
+        // Every setting unset there while this machine has a value: asked (local suggested).
+        if info.kind == "settings" && emptied && b.is_some() && a.as_ref().is_some_and(is_unset) && decision == Decision::Take {
             decision = Decision::Conflict(ConflictReason::DeletedThere);
         }
         // A project gone from the source (every source project resolved, so it is not merely
@@ -597,6 +609,8 @@ pub(crate) fn suggested_side(item: &PlannedItem) -> Side {
     match item.decision {
         Decision::Conflict(ConflictReason::BreaksLocal) => return Side::B,
         Decision::Conflict(ConflictReason::DeletedThere) if item.kind == "projects" => return Side::B,
+        // Deleting a project here would also take local data an undo cannot restore.
+        _ if item.kind == "projects" && !item.impact.is_empty() => return Side::B,
         _ => {}
     }
     let (a, b) = (item.a.as_ref(), item.b.as_ref());

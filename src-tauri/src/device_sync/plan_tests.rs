@@ -3228,3 +3228,198 @@ fn a_secret_removed_there_is_removed_here_only_when_explicit() {
     })).unwrap();
     assert!(!old.secrets_included && old.settings_keys.is_none());
 }
+
+// ---- Review round 6 ----
+
+fn vps(auth: &str) -> backup::VpsEntry {
+    serde_json::from_value(json!({
+        "id": "v", "label": "prod", "host": "h", "port": 22, "username": "u", "auth_method": auth, "managed_key": auth == "key"
+    }))
+    .unwrap()
+}
+
+/// Finding 1: a VPS key is replaced only by bytes the source sent; a missing `key_data` removes
+/// the key here only when the source explicitly read its secrets and no longer uses key auth.
+#[test]
+fn r6_vps_slot_write_never_drops_a_key_the_source_could_not_read() {
+    let current = json!({ "passphrase": "p", "key_file_name": "id_b", "key_data": "Ym9i" });
+    let pass_only = json!({ "passphrase": "p2", "key_file_name": null, "key_data": null });
+    // Store unreadable there (not explicit): nothing sent, nothing changes.
+    assert_eq!(vps_slot_write(&vps("key"), None, Some(&current), false), None);
+    // Store read there, the key file was not: the passphrase follows, the key stays.
+    let new = vps_slot_write(&vps("key"), Some(&pass_only), Some(&current), true).unwrap().unwrap();
+    assert_eq!((new["passphrase"].as_str(), new["key_data"].as_str()), (Some("p2"), Some("Ym9i")));
+    // Explicitly no key needed any more there (agent auth): removed.
+    assert_eq!(vps_slot_write(&vps("agent"), None, Some(&current), true), Some(None));
+    // …but not on an unreadable store.
+    assert_eq!(vps_slot_write(&vps("agent"), None, Some(&current), false), None);
+    // New bytes replace.
+    let key = json!({ "passphrase": null, "key_file_name": "id_a", "key_data": "YWxpY2U=" });
+    let new = vps_slot_write(&vps("key"), Some(&key), Some(&current), true).unwrap().unwrap();
+    assert_eq!(new["key_data"].as_str(), Some("YWxpY2U="));
+}
+
+async fn vps_pull(db: &Db, e: &ApplyEnv<'_>, entries: Value, secrets_included: bool, store: &UndoSecrets<'_>) -> SyncReport {
+    let cats = cats_of(&["vpsServers"]);
+    let mut p = payload(cats.clone(), json!({ "vps_servers": entries }));
+    p.secrets_included = secrets_included;
+    let local = local_items(e, db, &effective(&cats, &p.categories), &K).await.unwrap();
+    let base = load_base(db, SRC).await.unwrap();
+    let plan = build_plan(p, &cats, SRC, "mac-a", local, &base, &K);
+    let choices = all(&plan, Side::A);
+    apply_plan(e, db, plan, &choices, "dev-b", &K, store).await.unwrap()
+}
+
+/// Finding 1 + `vps_key_missing`: a managed key that arrives without bytes (store unreadable
+/// there, or its file unreadable) never removes or downgrades the Keychain key here; a server
+/// with no key on either side warns once.
+#[tokio::test]
+async fn r6_a_key_the_source_could_not_read_keeps_the_keychain_key_here() {
+    crate::secrets::use_memory_store_for_tests();
+    let db = test_db().await;
+    let dir = temp_dir();
+    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true };
+    let store = UndoSecrets { save: &keep_mem, get: &kept_mem, forget: &forget_none };
+    let (id, label) = (format!("s-{}", uuid::Uuid::new_v4()), format!("kept-{}", uuid::Uuid::new_v4()));
+    exec(&db, &[format!(
+        "INSERT INTO servers (id, label, host, port, username, auth_method, created_at, key_storage) \
+         VALUES ('{id}', '{label}', 'h', 22, 'u', 'key', 'c', 'keychain')"
+    )
+    .as_str()])
+    .await;
+    crate::secrets::set_server_key(&id, "id_mine", b"my-key").unwrap();
+    let fresh = format!("fresh-{}", uuid::Uuid::new_v4());
+    let entry = |label: &str, host: &str| json!({
+        "id": format!("src-{label}"), "label": label, "host": host, "port": 22, "username": "u",
+        "auth_method": "key", "private_key_path": null, "managed_key": true, "tags": null
+    });
+    for (round, explicit) in [(0, false), (1, true)] {
+        let host = format!("h{round}");
+        let r = vps_pull(&db, &e, json!([entry(&label, &host), entry(&fresh, "x")]), explicit, &store).await;
+        let key = crate::secrets::get_server_key(&id).expect("key kept");
+        assert_eq!(key.bytes().unwrap().as_slice(), b"my-key");
+        assert_eq!(text(&db, &format!("SELECT key_storage FROM servers WHERE id = '{id}'")).await.as_deref(), Some("keychain"));
+        assert_eq!(text(&db, &format!("SELECT host FROM servers WHERE id = '{id}'")).await, Some(host));
+        let missing: Vec<_> = r.warnings.iter().filter(|w| w.code == "vps_key_missing").collect();
+        assert!(
+            missing.iter().all(|w| w.params.get("label") == Some(&fresh)) && (round > 0 || missing.len() == 1),
+            "{:?}",
+            r.warnings
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 2: the source with no setting row at all (only explicit unsets) after a sync that
+/// had some asks instead of resetting this machine's settings, keeping them suggested.
+#[tokio::test]
+async fn r6_settings_reset_there_entirely_ask_and_suggest_this_machine() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["settings"]);
+    let with = |settings: Value| {
+        let mut p = payload(cats.clone(), json!({ "settings": settings }));
+        p.settings_keys = Some(vec!["language".into(), "theme".into()]);
+        p
+    };
+    sync(&db, &dir, with(json!({ "language": "vi", "theme": "dark" })), &cats, Side::A).await;
+    let plan = analyze(&db, &dir, with(json!({})), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Conflict(DeletedThere));
+    let c = plan.summary().conflicts.into_iter().find(|c| c.id == "settings/language").unwrap();
+    assert_eq!(c.suggested, Side::B);
+    // One row still there: the other unset is a normal reset.
+    let plan = analyze(&db, &dir, with(json!({ "theme": "dark" })), &cats).await;
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Take);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 3: deleting a project lists every table that loses rows with it (read from the
+/// schema), and keeping it is suggested.
+#[tokio::test]
+async fn r6_a_project_deletion_lists_all_cascaded_data() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/b/shop', 'c')",
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p2', 'blog', '/b/blog', 'c')",
+    ]).await;
+    let cats = cats_of(&["projects"]);
+    let entry = |id: &str, name: &str| json!({ "id": id, "name": name, "path": format!("/a/{name}"), "default_engine": "claude", "created_at": "c" });
+    sync(&db, &dir, payload(cats.clone(), json!({ "projects": [entry("s1", "shop"), entry("s2", "blog")] })), &cats, Side::A).await;
+    exec(&db, &[
+        "INSERT INTO runs (id, project_id, type, created_at) VALUES ('run1', 'p2', 'free', 'c')",
+        "INSERT INTO runs (id, project_id, type, created_at) VALUES ('run2', 'p2', 'free', 'c')",
+        "INSERT INTO worktrees (id, project_id, path, branch, base_ref, created_at) VALUES ('w1', 'p2', '/b/blog/.devdy/worktrees/x', 'devdy/x', 'main', 'c')",
+    ]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "projects": [entry("s1", "shop")] })), &cats).await;
+    let c = plan.summary().conflicts.into_iter().find(|c| c.id == "projects/blog").unwrap();
+    assert_eq!(c.suggested, Side::B);
+    assert_eq!(c.impact, vec![
+        Impact { kind: "sessions".into(), name: "2".into() },
+        Impact { kind: "worktrees".into(), name: "1".into() },
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 7: a partial write whose missing target cannot arrive any more (every category was
+/// pulled and nothing was left unsettled) is recorded as agreed, with one warning — not retried.
+#[tokio::test]
+async fn r6_a_partial_write_that_cannot_complete_is_recorded_once() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&Category::ALL.iter().map(|c| c.key()).collect::<Vec<_>>());
+    let mut moved = note("n", "c", "u");
+    moved["project"] = json!({ "name": "ghost", "path": "/x" });
+    let p = || payload(cats.clone(), json!({ "notes": [moved.clone()] }));
+    let report = sync(&db, &dir, p(), &cats, Side::A).await;
+    assert!(report.warnings.iter().any(|w| w.code == "item_partial_final"), "{:?}", report.warnings);
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n"), Decision::Keep);
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert!(!report.warnings.iter().any(|w| w.code == "item_partial_final"), "warned once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 8: a project synced before and deleted here since shows as skipped, not re-created.
+#[tokio::test]
+async fn r6_a_project_deleted_here_is_skipped_not_recreated() {
+    use crate::device_sync::project_match::{resolve_against, MatchOutcome};
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["projects", "notes"]);
+    let entry = json!({ "id": "s2", "name": "blog", "path": "/a/blog", "default_engine": "claude", "created_at": "c" });
+    let mut n = note("n", "c", "u");
+    n["project"] = json!({ "name": "blog", "path": "/a/blog" });
+    let p = || payload(cats.clone(), json!({ "projects": [entry.clone()], "notes": [n.clone()] }));
+    sync(&db, &dir, p(), &cats, Side::A).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects WHERE name = 'blog'").await, 1);
+    exec(&db, &["DELETE FROM projects WHERE name = 'blog'"]).await;
+    let mut again = p();
+    let r = resolve_against(&db, SRC, &mut again, &BTreeMap::new()).await.unwrap();
+    assert_eq!(r.outcomes.get("s2"), Some(&MatchOutcome::Skipped));
+    assert!(!again.bundle.projects[0].create);
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "projects/blog"), Decision::Keep);
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects WHERE name = 'blog'").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 9: a sync that replaced the secret notes password says so on undo (the password is
+/// not put back: notes sealed under it since would no longer open).
+#[tokio::test]
+async fn r6_undo_reports_a_vault_password_it_cannot_revert() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    let report = sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "c", "u")] })), &cats, Side::A).await;
+    let id = report.history_id.unwrap();
+    let summary = text(&db, &format!("SELECT summary FROM device_sync_history WHERE id = '{id}'")).await.unwrap();
+    let mut summary: Value = serde_json::from_str(&summary).unwrap();
+    assert!(summary.get("vault_replaced").is_none());
+    summary["vault_replaced"] = json!(true);
+    sqlx::query("UPDATE device_sync_history SET summary = ? WHERE id = ?").bind(summary.to_string()).bind(&id).execute(&db).await.unwrap();
+    let undo = undo_sync(&env(&dir), &db, &id, &K, &no_store()).await.unwrap();
+    assert!(undo.warnings.contains(&SyncWarning::new("vault_password_not_undone", &[])), "{:?}", undo.warnings);
+    let _ = std::fs::remove_dir_all(&dir);
+}

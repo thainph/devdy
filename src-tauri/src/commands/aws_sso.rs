@@ -705,18 +705,20 @@ pub fn merge_profile_def(
 ) -> Result<(ProfileMerge, Option<String>), String> {
     validate_def(name, def)?;
     let names = BTreeSet::from([name.to_string()]);
-    merge_one(text, name, def, false, &names)
+    merge_one(text, name, def, false, &names, &BTreeSet::new())
 }
 
 /// [`merge_profile_def`] for one profile of a job (no chain). `replace`: rewrite
-/// this profile's differing sections instead of reporting a conflict (its
-/// sso-session only when no profile outside `job` uses it).
+/// this profile's differing sections instead of reporting a conflict — its sso-session only when
+/// no profile outside `job` uses it, the profile itself only when no profile outside `job` sources
+/// it (`source_profile`) and no other account here uses it (`protected`).
 fn merge_one(
     text: &str,
     name: &str,
     def: &AwsProfileDef,
     replace: bool,
     job: &BTreeSet<String>,
+    protected: &BTreeSet<String>,
 ) -> Result<(ProfileMerge, Option<String>), String> {
     let profile = pick(&def.profile, kind_keys(def));
     let sections = parse_config(text);
@@ -737,8 +739,16 @@ fn merge_one(
                 .kv
                 .keys()
                 .any(|k| INLINE_KEY_KEYS.contains(&k.as_str()));
+            // Another profile (outside this chain) or another account here relies on it:
+            // rewriting it would silently change those too.
+            let used_elsewhere = protected.contains(name)
+                || sections.iter().any(|s| {
+                    s.kind == "profile"
+                        && !job.contains(&s.name)
+                        && s.kv.get("source_profile").map(String::as_str) == Some(name)
+                });
             if same_values(&current, &profile) || nothing_to_compare {
-            } else if replace && !inline_keys {
+            } else if replace && !inline_keys && !used_elsewhere {
                 out = rewrite_section(&out, "profile", name, MANAGED_PROFILE_KEYS, Some(&profile))?;
                 replaced = true;
             } else {
@@ -1105,6 +1115,8 @@ pub struct ProfileJob {
     /// Name to write a `default` profile (root or source) under when this
     /// machine's own default is something else: the default is never written.
     pub default_alias: Option<String>,
+    /// Profiles other accounts here use: never rewritten by `replace` (a conflict instead).
+    pub protected: BTreeSet<String>,
 }
 
 impl From<&ProfileItem> for ProfileJob {
@@ -1116,6 +1128,7 @@ impl From<&ProfileItem> for ProfileJob {
             source_keys: BTreeMap::new(),
             replace: false,
             default_alias: None,
+            protected: BTreeSet::new(),
         }
     }
 }
@@ -1272,6 +1285,7 @@ fn merge_entry(
     keys: Option<&AwsStaticKeys>,
     replace: bool,
     job: &BTreeSet<String>,
+    protected: &BTreeSet<String>,
 ) -> Result<ProfileMerge, String> {
     let keys = match (is_static(def), keys) {
         (false, _) => None,
@@ -1281,7 +1295,7 @@ fn merge_entry(
     if default_section_has_auth(config) {
         return Ok(ProfileMerge::Conflict("DEFAULT".to_string()));
     }
-    let (config_outcome, new_config) = merge_one(config, name, def, replace, job)?;
+    let (config_outcome, new_config) = merge_one(config, name, def, replace, job, protected)?;
     if let ProfileMerge::Conflict(_) = config_outcome {
         return Ok(config_outcome);
     }
@@ -1338,7 +1352,7 @@ fn merge_job(config: &mut String, credentials: &mut String, job: &ProfileJob) ->
     let (mut c, mut k) = (config.clone(), credentials.clone());
     let mut outcome = ProfileMerge::Unchanged;
     for (name, def, keys) in &entries {
-        match merge_entry(&mut c, &mut k, name, def, keys.as_ref(), job.replace, &names) {
+        match merge_entry(&mut c, &mut k, name, def, keys.as_ref(), job.replace, &names, &job.protected) {
             Ok(ProfileMerge::Conflict(section)) => return (root, Ok(ProfileMerge::Conflict(section))),
             Ok(ProfileMerge::Replaced) => outcome = ProfileMerge::Replaced,
             Ok(ProfileMerge::Added) if outcome == ProfileMerge::Unchanged => outcome = ProfileMerge::Added,
@@ -1374,6 +1388,45 @@ fn default_section_has_auth(config: &str) -> bool {
         .any(|s| s.kind == "DEFAULT" && auth_keys(&s.kv))
 }
 
+/// Timestamped backups `<file>.devdy.bak.<UTC>` kept beside `~/.aws/<file>`.
+const AWS_BACKUPS_KEPT: usize = 5;
+
+/// Move an existing regular-file backup to `<file>.devdy.bak.<UTC timestamp>` and prune the
+/// older timestamped ones beyond [`AWS_BACKUPS_KEPT`]. Best effort: a failure only means fewer
+/// old copies, the new backup is still written (or refused) as before.
+fn rotate_backup(backup: &Path, file: &str) {
+    let is_file = std::fs::symlink_metadata(backup).is_ok_and(|m| m.file_type().is_file());
+    if !is_file {
+        return;
+    }
+    let Some(dir) = backup.parent() else { return };
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ").to_string();
+    let mut target = dir.join(format!("{file}.devdy.bak.{stamp}"));
+    let mut n = 1;
+    while std::fs::symlink_metadata(&target).is_ok() {
+        target = dir.join(format!("{file}.devdy.bak.{stamp}-{n}"));
+        n += 1;
+    }
+    if std::fs::rename(backup, &target).is_err() {
+        return;
+    }
+    let prefix = format!("{file}.devdy.bak.");
+    let mut old: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(&prefix)))
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.path())
+        .collect();
+    // Timestamps sort by name; the newest last.
+    old.sort();
+    let excess = old.len().saturating_sub(AWS_BACKUPS_KEPT);
+    for path in old.into_iter().take(excess) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Back up `original` beside `link` (in `~/.aws`, even for a symlinked file),
 /// owner-only since the credentials backup holds secrets.
 fn write_backup(link: &Path, original: &str) -> Result<(), String> {
@@ -1382,6 +1435,10 @@ fn write_backup(link: &Path, original: &str) -> Result<(), String> {
         .and_then(|n| n.to_str())
         .unwrap_or("config");
     let backup = link.with_file_name(format!("{file}.devdy.bak"));
+    // The previous backup (a regular file only, never through a link) moves aside under a
+    // timestamp, so the original file survives several rewrites; the newest
+    // `AWS_BACKUPS_KEPT` of those are kept.
+    rotate_backup(&backup, file);
     let write = || -> std::io::Result<()> {
         use std::io::Write;
         // Replace, never write through, whatever sits at the backup path (a planted
@@ -1414,7 +1471,8 @@ pub fn ensure_profile_defs_at(
 /// `credentials` file beside it, in one write per file. Appends what is missing;
 /// changes an existing section only for a `replace` job (only that profile's
 /// managed keys); never touches unrelated sections. Before changing a file its
-/// previous content is kept as `<file>.devdy.bak` beside it. One outcome per job,
+/// previous content is kept as `<file>.devdy.bak` beside it (older backups rotated to
+/// `<file>.devdy.bak.<UTC>`, the last five kept). One outcome per job,
 /// in order.
 pub fn ensure_profiles_at(path: &Path, jobs: &[ProfileJob]) -> Result<Vec<JobOutcome>, String> {
     let cred_path = path.with_file_name("credentials");
@@ -1602,6 +1660,55 @@ sso_registration_scopes = sso:account:access
         let text = text.unwrap();
         assert_eq!(text.matches("[sso-session yahagi]").count(), 1);
         assert!(text.contains("[profile yahagi-ro]"));
+    }
+
+    /// A profile another account or another profile here (`source_profile`) relies on is never
+    /// rewritten in place, even when the sync may replace: a conflict instead.
+    #[test]
+    fn a_profile_used_elsewhere_is_not_rewritten() {
+        let target = SOURCE.replace("malme-sso-ps-admin", "AdministratorAccess");
+        let job: BTreeSet<String> = ["yahagi-admin".to_string()].into();
+        let none = BTreeSet::new();
+        let (outcome, _) = merge_one(&target, "yahagi-admin", &def(), true, &job, &none).unwrap();
+        assert_eq!(outcome, ProfileMerge::Replaced);
+        // Another Devdy account here points at it.
+        let (outcome, text) = merge_one(&target, "yahagi-admin", &def(), true, &job, &job).unwrap();
+        assert_eq!(outcome, ProfileMerge::Conflict("profile yahagi-admin".into()));
+        assert!(text.is_none());
+        // Another profile outside the job sources it.
+        let chained = format!("{target}[profile child]\nsource_profile = yahagi-admin\nrole_arn = arn:aws:iam::1:role/x\n");
+        let (outcome, _) = merge_one(&chained, "yahagi-admin", &def(), true, &job, &none).unwrap();
+        assert_eq!(outcome, ProfileMerge::Conflict("profile yahagi-admin".into()));
+    }
+
+    /// Each rewrite keeps the previous backup under a timestamp; only the newest 5 stay.
+    #[test]
+    fn backups_rotate_and_keep_the_last_five() {
+        let dir = std::env::temp_dir().join(format!("devdy-aws-bak-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("config");
+        write_backup(&link, "v0").unwrap();
+        write_backup(&link, "v1").unwrap();
+        let stamped = || -> Vec<PathBuf> {
+            let mut v: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with("config.devdy.bak."))
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(std::fs::read_to_string(dir.join("config.devdy.bak")).unwrap(), "v1");
+        assert_eq!(stamped().len(), 1);
+        assert_eq!(std::fs::read_to_string(&stamped()[0]).unwrap(), "v0", "the original survives");
+        for i in 2..10 {
+            write_backup(&link, &format!("v{i}")).unwrap();
+        }
+        let left = stamped();
+        assert_eq!(left.len(), AWS_BACKUPS_KEPT);
+        assert_eq!(std::fs::read_to_string(left.last().unwrap()).unwrap(), "v8");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2341,6 +2448,7 @@ source_profile = nowhere
             source_keys: BTreeMap::new(),
             replace: false,
             default_alias: None,
+            protected: BTreeSet::new(),
         }
     }
 

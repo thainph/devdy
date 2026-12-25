@@ -456,6 +456,7 @@ fn refs_mut(b: &mut Bundle) -> impl Iterator<Item = &mut ProjectRef> {
         .filter_map(|n| n.project.as_mut())
         .chain(b.todos.iter_mut().filter_map(|t| t.project.as_mut()))
         .chain(b.slack_threads.iter_mut().filter_map(|t| t.project.as_mut()))
+        .chain(b.slack_customers.iter_mut().filter_map(|c| c.project.as_mut()))
 }
 
 /// Match the payload's projects (its project entries and every note / todo / thread reference)
@@ -516,6 +517,7 @@ pub(crate) fn resolve_payload(
         .filter_map(|n| n.project.as_ref())
         .chain(bundle.todos.iter().filter_map(|t| t.project.as_ref()))
         .chain(bundle.slack_threads.iter().filter_map(|t| t.project.as_ref()))
+        .chain(bundle.slack_customers.iter().filter_map(|c| c.project.as_ref()))
     {
         let key = ref_key(r, &by_name);
         *items.entry(key.clone()).or_default() += 1;
@@ -734,7 +736,48 @@ pub(crate) async fn resolve_against(
 ) -> Result<ProjectResolution, String> {
     let locals = load_local_projects(db).await?;
     let mapping = load_mapping(db, source_device_id).await?;
-    Ok(resolve_payload(payload, locals, &mapping, overrides))
+    let mut resolution = resolve_payload(payload, locals, &mapping, overrides);
+    // A project an earlier sync brought here and the user deleted since (its mapping went with
+    // it): the plan keeps it deleted, so it is shown as skipped, not created.
+    let synced_before: BTreeSet<String> = sqlx::query_scalar(
+        "SELECT key FROM device_sync_base WHERE source_device_id = ? AND kind = 'projects'",
+    )
+    .bind(source_device_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .into_iter()
+    .collect();
+    keep_deleted_projects(payload, &mut resolution, &synced_before);
+    Ok(resolution)
+}
+
+/// Turn the automatic "create" of a project whose name has a base row (synced before, deleted
+/// here since) into "skipped": no project entry creates it and no reference waits for it. A
+/// "create" the user chose in this dialog stays.
+pub(crate) fn keep_deleted_projects(payload: &mut SyncPayload, resolution: &mut ProjectResolution, synced_before: &BTreeSet<String>) {
+    let mut skipped: BTreeSet<String> = BTreeSet::new();
+    for e in payload.bundle.projects.iter_mut().filter(|e| e.create) {
+        let chosen = matches!(resolution.overrides.get(&e.id), Some(Some(c)) if c == CREATE_CHOICE);
+        let source_name = e.orig_name.clone().unwrap_or_else(|| e.name.clone());
+        if chosen || !synced_before.contains(&source_name) {
+            continue;
+        }
+        e.create = false;
+        e.name = source_name;
+        // Keyed by its name again, so the plan item meets its base row (kept deleted).
+        e.unmatched = false;
+        resolution.outcomes.insert(e.id.clone(), MatchOutcome::Skipped);
+        skipped.insert(e.id.clone());
+    }
+    for r in refs_mut(&mut payload.bundle) {
+        if r.create.as_ref().is_some_and(|k| skipped.contains(k)) {
+            r.create = None;
+            if let Some(orig) = &r.orig_name {
+                r.name = orig.clone();
+            }
+        }
+    }
 }
 
 /// Source side: give every project entry and project reference of an outgoing bundle the

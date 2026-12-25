@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
   SYNC_CATEGORY_KEYS,
+  carrySshKeysFrom,
   impactGroups,
   canUndo,
   chooseCategory,
@@ -428,4 +429,11 @@ test('apply asks before leaving ambiguous projects unresolved, not for plain unm
   const projects = [pm('a', 'ambiguous'), pm('b', 'unmatched', { items: 2 }), pm('c', 'nameConflict'), pm('d', 'repo', { id: 'l1' }), pm('e', 'duplicate')]
   assert.deepEqual(unresolvedProjects({ projects }).map(m => m.sourceKey), ['a', 'c', 'e'])
   assert.deepEqual(unresolvedProjects({ projects: undefined }), [])
+})
+
+test('carrying personal SSH keys is on unless the machine turned it off', () => {
+  assert.equal(carrySshKeysFrom(undefined), true)
+  assert.equal(carrySshKeysFrom({}), true)
+  assert.equal(carrySshKeysFrom({ device_sync_carry_ssh_keys: 'true' }), true)
+  assert.equal(carrySshKeysFrom({ device_sync_carry_ssh_keys: 'false' }), false)
 })
