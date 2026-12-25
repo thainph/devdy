@@ -29,9 +29,121 @@ pub async fn init_db(db_path: &Path) -> Result<Db> {
         .busy_timeout(std::time::Duration::from_secs(5));
     let pool = SqlitePool::connect_with(options).await?;
     drop_sync_triggers(&pool).await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    migrate(&pool).await?;
     reconcile_interrupted_runs(&pool).await?;
     Ok(pool)
+}
+
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+
+/// Repair the migration ledger (see [`reconcile_renumbered`]), then apply the pending migrations.
+pub async fn migrate(pool: &Db) -> Result<()> {
+    reconcile_renumbered(pool).await?;
+    MIGRATOR.run(pool).await?;
+    Ok(())
+}
+
+/// Migrations that had another number on a branch some databases ran (feature branches each took
+/// the next free number), with the columns each one adds: how to tell it already ran.
+/// - 0108_server_key_storage: always 108;
+/// - 0109_device_sync_rename: was 0108 on the device-sync branch;
+/// - 0110_mcp_server_lazy: was 0108 on the lazy-mcp branch.
+const RENUMBERED: &[(i64, &[(&str, &str)])] = &[
+    (108, &[("servers", "key_storage"), ("servers", "public_key")]),
+    (109, &[("device_sync_base", "source_id"), ("device_sync_history_items", "renamed_from")]),
+    (110, &[("mcp_servers", "lazy")]),
+];
+
+/// A database migrated by a branch build where a migration of [`RENUMBERED`] had another number
+/// holds a ledger row sqlx refuses (same version, other checksum), and re-running that migration
+/// under its new number would fail on its existing columns. Before migrating:
+/// - a ledger row of one of these versions that is not the current file (description or
+///   checksum) is dropped — only the bookkeeping row, never a table or a column;
+/// - a migration whose columns all exist already is recorded as applied with the current file;
+///   one whose columns partly exist has its statements run one by one, skipping a column that is
+///   already there, then recorded; one with none is left to sqlx.
+async fn reconcile_renumbered(pool: &Db) -> Result<()> {
+    let has_ledger: Option<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'")
+            .fetch_optional(pool)
+            .await?;
+    if has_ledger.is_none() {
+        return Ok(()); // a fresh database
+    }
+    for (version, columns) in RENUMBERED {
+        let Some(m) = MIGRATOR.iter().find(|m| m.version == *version) else { continue };
+        let row: Option<(String, Vec<u8>)> =
+            sqlx::query_as("SELECT description, checksum FROM _sqlx_migrations WHERE version = ?")
+                .bind(version)
+                .fetch_optional(pool)
+                .await?;
+        match row {
+            Some((desc, sum)) if desc == m.description && sum == m.checksum.as_ref() => continue,
+            Some(_) => {
+                sqlx::query("DELETE FROM _sqlx_migrations WHERE version = ?").bind(version).execute(pool).await?;
+            }
+            None => {}
+        }
+        let mut present = Vec::new();
+        for (table, column) in columns.iter() {
+            present.push(has_column(pool, table, column).await?);
+        }
+        if !present.iter().any(|p| *p) {
+            continue; // not run yet: sqlx runs it
+        }
+        let mut tx = pool.begin().await?;
+        if !present.iter().all(|p| *p) {
+            for stmt in statements(&m.sql) {
+                if let Some((table, column)) = added_column(&stmt) {
+                    if has_column(&mut *tx, &table, &column).await? {
+                        continue;
+                    }
+                }
+                sqlx::query(&stmt).execute(&mut *tx).await?;
+            }
+        }
+        sqlx::query(
+            "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+             VALUES (?, ?, TRUE, ?, 0)",
+        )
+        .bind(version)
+        .bind(m.description.as_ref())
+        .bind(m.checksum.as_ref())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+async fn has_column<'e, E: sqlx::Executor<'e, Database = Sqlite>>(db: E, table: &str, column: &str) -> Result<bool> {
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?")
+        .bind(table)
+        .bind(column)
+        .fetch_one(db)
+        .await?;
+    Ok(n > 0)
+}
+
+/// The statements of a migration file: comment lines dropped (they may hold a `;`), split on `;`.
+/// Enough for the plain ALTER / UPDATE files of [`RENUMBERED`] (no `;` inside a string literal).
+fn statements(sql: &str) -> Vec<String> {
+    let code: String = sql
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    code.split(';').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
+}
+
+/// `(table, column)` of an `ALTER TABLE t ADD COLUMN c …` statement.
+fn added_column(stmt: &str) -> Option<(String, String)> {
+    let words: Vec<&str> = stmt.split_whitespace().collect();
+    let upper: Vec<String> = words.iter().map(|w| w.to_ascii_uppercase()).collect();
+    if upper.len() >= 6 && upper[0] == "ALTER" && upper[1] == "TABLE" && upper[3] == "ADD" && upper[4] == "COLUMN" {
+        return Some((words[2].trim_matches('"').to_string(), words[5].trim_matches('"').to_string()));
+    }
+    None
 }
 
 /// One-time / per-pricing-version fixes of the usage ledger. Not needed to
@@ -165,6 +277,117 @@ mod tests {
 
     async fn count(pool: &Db, sql: &str) -> i64 {
         sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+    }
+
+    async fn file_db() -> (Db, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!("devdy-migrate-{}.db", uuid::Uuid::new_v4()));
+        let opts = SqliteConnectOptions::new().filename(&path).create_if_missing(true);
+        (SqlitePool::connect_with(opts).await.unwrap(), path)
+    }
+
+    async fn exec(pool: &Db, sqls: &[&str]) {
+        for sql in sqls {
+            sqlx::query(sql).execute(pool).await.unwrap();
+        }
+    }
+
+    /// Rewind a fully migrated database to what a branch build left: the migrations from 108
+    /// on undone (their columns dropped), then `ran` = (version it got there, current version of
+    /// the file it ran) applied under that old number.
+    async fn as_branch_db(pool: &Db, ran: &[(i64, i64)]) {
+        MIGRATOR.run(pool).await.unwrap();
+        exec(pool, &["INSERT INTO servers (id, label, host, port, username, auth_method, private_key_path, created_at) \
+                      VALUES ('s1', 'prod', 'h', 22, 'u', 'key', '/k/id', 'c')"]).await;
+        for (table, column) in RENUMBERED.iter().flat_map(|(_, c)| c.iter()) {
+            exec(pool, &[&format!("ALTER TABLE {table} DROP COLUMN {column}")]).await;
+        }
+        exec(pool, &["DELETE FROM _sqlx_migrations WHERE version >= 108"]).await;
+        for (old, current) in ran {
+            let m = MIGRATOR.iter().find(|m| m.version == *current).unwrap();
+            for stmt in statements(&m.sql) {
+                sqlx::query(&stmt).execute(pool).await.unwrap();
+            }
+            sqlx::query("INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) VALUES (?, ?, TRUE, ?, 0)")
+                .bind(old)
+                .bind(m.description.as_ref())
+                .bind(m.checksum.as_ref())
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn assert_current(pool: &Db) {
+        for (table, column) in RENUMBERED.iter().flat_map(|(_, c)| c.iter()) {
+            assert!(has_column(pool, table, column).await.unwrap(), "{table}.{column}");
+        }
+        for (version, _) in RENUMBERED {
+            let m = MIGRATOR.iter().find(|m| m.version == *version).unwrap();
+            let desc: String = sqlx::query_scalar("SELECT description FROM _sqlx_migrations WHERE version = ?")
+                .bind(version)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            assert_eq!(desc, m.description.as_ref());
+        }
+        // Migrating again is a no-op.
+        migrate(pool).await.unwrap();
+    }
+
+    /// A database the lazy-mcp branch migrated (its `mcp_server_lazy` as 108): plain sqlx
+    /// refuses it; the repair records it as 110, and 108 / 109 run. Data is kept.
+    #[tokio::test]
+    async fn a_lazy_mcp_branch_database_migrates() {
+        let (pool, path) = file_db().await;
+        as_branch_db(&pool, &[(108, 110)]).await;
+        exec(&pool, &["INSERT INTO mcp_servers (id, name, transport, command, enabled, created_at, lazy) VALUES ('m1', 'fs', 'stdio', 'npx', 1, 'c', 1)"]).await;
+        assert!(MIGRATOR.run(&pool).await.is_err(), "sqlx alone refuses the other 108");
+        migrate(&pool).await.unwrap();
+        assert_current(&pool).await;
+        let lazy: Option<i64> = sqlx::query_scalar("SELECT lazy FROM mcp_servers WHERE id = 'm1'").fetch_one(&pool).await.unwrap();
+        assert_eq!(lazy, Some(1));
+        let storage: Option<String> = sqlx::query_scalar("SELECT key_storage FROM servers WHERE id = 's1'").fetch_one(&pool).await.unwrap();
+        assert_eq!(storage.as_deref(), Some("file"), "0108_server_key_storage ran");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// The device-sync branch (its rename migration as 108), and the keychain branch (108 as
+    /// today, nothing after) both migrate.
+    #[tokio::test]
+    async fn device_sync_and_keychain_branch_databases_migrate() {
+        for ran in [&[(108, 109)][..], &[(108, 108)][..], &[(108, 108), (109, 109)][..]] {
+            let (pool, path) = file_db().await;
+            as_branch_db(&pool, ran).await;
+            migrate(&pool).await.unwrap();
+            assert_current(&pool).await;
+            assert_eq!(count(&pool, "SELECT COUNT(*) FROM servers WHERE id = 's1'").await, 1);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// A migration whose columns exist only in part gets the missing ones, then is recorded.
+    #[tokio::test]
+    async fn a_partly_applied_renumbered_migration_is_completed() {
+        let (pool, path) = file_db().await;
+        as_branch_db(&pool, &[]).await;
+        exec(&pool, &["ALTER TABLE device_sync_base ADD COLUMN source_id TEXT"]).await;
+        migrate(&pool).await.unwrap();
+        assert_current(&pool).await;
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn added_columns_are_parsed() {
+        assert_eq!(
+            added_column("ALTER TABLE mcp_servers ADD COLUMN lazy INTEGER"),
+            Some(("mcp_servers".into(), "lazy".into()))
+        );
+        assert_eq!(added_column("UPDATE servers SET x = 1"), None);
+        // A `;` in a comment does not split a statement.
+        assert_eq!(statements("-- a; b\nALTER TABLE t ADD COLUMN c TEXT;\n-- x\nUPDATE t SET c = 'f';\n"), vec![
+            "ALTER TABLE t ADD COLUMN c TEXT".to_string(),
+            "UPDATE t SET c = 'f'".to_string(),
+        ]);
     }
 
     /// Startup closes the conductor sessions left `running`, with their run's

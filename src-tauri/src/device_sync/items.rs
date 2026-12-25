@@ -356,14 +356,16 @@ pub(crate) fn extract_items(
 
     if cats.mcp_servers {
         for e in &bundle.mcp_servers {
-            // `lazy_auto` is derived here from the command; a Start mode left on automatic is
-            // left out, so items hash as they did before the field existed.
-            let mut entry = strip(&to_value(e), &["lazy_auto"]);
-            if entry.get("lazy").is_some_and(Value::is_null) {
-                entry = strip(&entry, &["lazy"]);
-            }
+            // `lazy_auto` is derived here from the command. The Start mode travels (`null` =
+            // automatic; absent = an older source, whose import keeps this machine's) but is
+            // fingerprinted only when forced, so items hash as they did before it existed.
+            let entry = strip(&to_value(e), &["lazy_auto"]);
             let secret = secrets.mcp.get(&e.id).map(to_value);
-            let proj = strip(&entry, &["id", "created_at"]);
+            let mut drop = vec!["id", "created_at"];
+            if entry.get("lazy").is_some_and(Value::is_null) {
+                drop.push("lazy");
+            }
+            let proj = strip(&entry, &drop);
             push("mcpServers", e.name.clone(), e.name.clone(), None, entry, proj, secret);
         }
     }

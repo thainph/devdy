@@ -6,7 +6,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { KeyRound } from 'lucide-vue-next'
 import { Badge, SegmentedControl } from '@/components/ui'
-import { conflictFields, impactGroups, isTextField, lineDiff, type SyncConflict, type SyncSide } from '@/lib/deviceSync'
+import { conflictFields, impactGroups, impactKindWords, isTextField, lineDiff, type SyncConflict, type SyncSide } from '@/lib/deviceSync'
 
 const props = defineProps<{
   conflict: SyncConflict
@@ -23,7 +23,7 @@ const impact = computed(() => impactGroups(c.value.impact))
 
 function impactKind(kind: string) {
   const path = `deviceSync.conflicts.impactKinds.${kind}`
-  return te(path) ? t(path) : kind
+  return te(path) ? t(path) : t('deviceSync.conflicts.impactOther', { name: impactKindWords(kind) })
 }
 const showSame = ref(false)
 

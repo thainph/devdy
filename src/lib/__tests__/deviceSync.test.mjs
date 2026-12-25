@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import {
   SYNC_CATEGORY_KEYS,
   carrySshKeysFrom,
+  impactKindWords,
   impactGroups,
   canUndo,
   chooseCategory,
@@ -436,4 +437,9 @@ test('carrying personal SSH keys is on unless the machine turned it off', () => 
   assert.equal(carrySshKeysFrom({}), true)
   assert.equal(carrySshKeysFrom({ device_sync_carry_ssh_keys: 'true' }), true)
   assert.equal(carrySshKeysFrom({ device_sync_carry_ssh_keys: 'false' }), false)
+})
+
+test('an impact kind without a label reads as words', () => {
+  assert.equal(impactKindWords('deployPlaybooks'), 'deploy playbooks')
+  assert.equal(impactKindWords('radar_snapshots'), 'radar snapshots')
 })

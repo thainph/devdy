@@ -3424,36 +3424,48 @@ async fn r6_undo_reports_a_vault_password_it_cannot_revert() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An MCP server's Start mode (lazy override) travels; left on automatic it is not part of the
-/// item, so items hash as they did before the field existed.
+/// An MCP server's Start mode (lazy override) travels (`null` = automatic); fingerprinted only
+/// when forced, so items hash as they did before the field existed; an entry without it (older
+/// source) keeps this machine's and is not a partial write.
 #[tokio::test]
 async fn mcp_start_mode_syncs_and_automatic_hashes_as_before() {
     let db = test_db().await;
     let dir = temp_dir();
     let cats = cats_of(&["mcpServers"]);
-    let server = |lazy: Option<bool>| {
+    let server = |lazy: Option<Value>, desc: &str| {
         let mut s = json!({
-            "id": "m1", "name": "fs", "description": "", "transport": "stdio", "command": "npx",
+            "id": "m1", "name": "fs", "description": desc, "transport": "stdio", "command": "npx",
             "args": ["pkg"], "url": null, "env_keys": [], "header_keys": [], "enabled": true, "created_at": "c"
         });
         if let Some(l) = lazy {
-            s["lazy"] = json!(l);
+            s["lazy"] = l;
         }
         s
     };
     let lazy = || async { sqlx::query_scalar::<_, Option<i64>>("SELECT lazy FROM mcp_servers WHERE name = 'fs'").fetch_one(&db).await.unwrap() };
-    sync(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [server(Some(true))] })), &cats, Side::A).await;
+    let pull = |s: Value| payload(cats.clone(), json!({ "mcp_servers": [s] }));
+    sync(&db, &dir, pull(server(Some(json!(true)), "")), &cats, Side::A).await;
     assert_eq!(lazy().await, Some(1));
-    sync(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [server(Some(false))] })), &cats, Side::A).await;
+    sync(&db, &dir, pull(server(Some(json!(false)), "")), &cats, Side::A).await;
     assert_eq!(lazy().await, Some(0));
-    sync(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [server(None)] })), &cats, Side::A).await;
+    sync(&db, &dir, pull(server(Some(Value::Null), "")), &cats, Side::A).await;
     assert_eq!(lazy().await, None);
-    // Automatic: the local item carries neither `lazy` nor the derived `lazy_auto`.
-    let p = payload(cats.clone(), json!({ "mcp_servers": [server(None)] }));
+    // Automatic: sent as null, left out of the fingerprint; the derived `lazy_auto` never travels.
+    let p = pull(server(Some(Value::Null), ""));
     let local = local_items(&env(&dir), &db, &effective(&cats, &p.categories), &K).await.unwrap();
     let item = local.values().find(|i| i.kind == "mcpServers").unwrap();
-    assert!(item.entry.get("lazy").is_none() && item.entry.get("lazy_auto").is_none(), "{:?}", item.entry);
+    assert_eq!(item.entry.get("lazy"), Some(&Value::Null));
+    assert!(item.proj.get("lazy").is_none() && item.entry.get("lazy_auto").is_none(), "{:?}", item.entry);
     let plan = analyze(&db, &dir, p, &cats).await;
     assert_eq!(decision_of(&plan, "mcpServers/fs"), Decision::Keep);
+    // An older source (no field) changes the server: this machine's forced mode stays, and the
+    // write is complete (not retried).
+    exec(&db, &["UPDATE mcp_servers SET lazy = 1"]).await;
+    let report = sync(&db, &dir, pull(server(None, "changed")), &cats, Side::A).await;
+    assert_eq!(lazy().await, Some(1));
+    assert_eq!(text(&db, "SELECT description FROM mcp_servers WHERE name = 'fs'").await.as_deref(), Some("changed"));
+    assert_eq!(counts(&report, "mcpServers").partial, 0, "{report:?}");
+    let marker = text(&db, "SELECT hash FROM device_sync_base WHERE kind = 'mcpServers'").await.unwrap_or_default();
+    assert!(!marker.starts_with("partial:"), "{marker}");
     let _ = std::fs::remove_dir_all(&dir);
 }

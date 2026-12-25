@@ -901,8 +901,7 @@ async fn write_item(
         "mcpServers" => {
             let server: mcp::McpServer = de(entry)?;
             // Its home paths were moved to this machine's in `analyze` (`remap_bundle_paths`).
-            // Start mode: absent (automatic, or a source that predates it) = automatic.
-            let r = mcp::import_backup_mcp(db, &server.id, &server, None, Some(server.lazy)).await?;
+            let r = mcp::import_backup_mcp(db, &server.id, &server, None).await?;
             // Warn when the resolved command is not found on this machine (skip bare
             // tool names that are looked up via PATH, and remote servers).
             if server.transport == "stdio" {
@@ -1689,6 +1688,19 @@ fn only_local_default(a: &Item, now: &Item) -> bool {
     let mut local = now.proj.clone();
     if let Some(m) = local.as_object_mut() {
         m.remove("is_default");
+    }
+    local == a.proj
+}
+
+/// An MCP server from a source without Start modes (no `lazy` in its entry) written like its
+/// copy except that this machine's forced Start mode stayed. Not a partial write.
+fn only_local_start_mode(a: &Item, now: &Item) -> bool {
+    if a.kind != "mcpServers" || a.entry.get("lazy").is_some() || a.secret_tag != now.secret_tag {
+        return false;
+    }
+    let mut local = now.proj.clone();
+    if let Some(m) = local.as_object_mut() {
+        m.remove("lazy");
     }
     local == a.proj
 }
@@ -2664,7 +2676,7 @@ async fn change_item(
         }
         let exact = as_written
             && match (&item.a, &after) {
-                (Some(a), Some(now)) => a.hash == now.hash || only_local_default(a, now),
+                (Some(a), Some(now)) => a.hash == now.hash || only_local_default(a, now) || only_local_start_mode(a, now),
                 // Unset there: no row here is exactly that.
                 (Some(a), None) => is_unset(a),
                 (None, None) => true,

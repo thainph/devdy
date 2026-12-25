@@ -380,6 +380,11 @@ export interface SyncImpact {
 }
 
 /** Impacts grouped by kind, names sorted: `[{ kind: 'project', names: ['pms', 'shop'] }]`. */
+/** An impact kind without its own label (a table added later): its words, e.g. `deployPlaybooks` → "deploy playbooks". */
+export function impactKindWords(kind: string): string {
+  return kind.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ').toLowerCase()
+}
+
 export function impactGroups(impact: SyncImpact[] | undefined): { kind: string, names: string[] }[] {
   const map = new Map<string, string[]>()
   for (const i of impact ?? []) map.set(i.kind, [...(map.get(i.kind) ?? []), i.name])

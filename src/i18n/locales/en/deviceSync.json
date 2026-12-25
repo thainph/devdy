@@ -321,7 +321,8 @@
       "todos": "todos",
       "slackThreads": "Slack threads",
       "repos": "repositories"
-    }
+    },
+    "impactOther": "{name} (other local data)"
   },
   "history": {
     "title": "Recent syncs",

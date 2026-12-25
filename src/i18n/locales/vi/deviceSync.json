@@ -321,7 +321,8 @@
       "todos": "todo",
       "slackThreads": "Slack thread",
       "repos": "repository"
-    }
+    },
+    "impactOther": "{name} (dữ liệu khác trên máy này)"
   },
   "history": {
     "title": "Các lần đồng bộ gần đây",

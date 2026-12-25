@@ -49,9 +49,11 @@ pub struct McpServer {
     pub header_keys: Vec<String>,
     pub enabled: bool,
     pub created_at: String,
-    /// Lazy-start override (stdio only): None = automatic, see `mcp_lazy`.
-    #[serde(default)]
-    pub lazy: Option<bool>,
+    /// Start mode, the lazy-start override (stdio only, see `mcp_lazy`): `Some(None)` =
+    /// automatic, `Some(Some(on))` = forced. `None` only for an incoming entry without the field
+    /// (a device / backup that predates it): an import keeps this machine's. A row always has it.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub lazy: Option<Option<bool>>,
     /// What "automatic" means for this server's command (for the UI).
     #[serde(default)]
     pub lazy_auto: bool,
@@ -230,10 +232,15 @@ fn row_to_server(row: &sqlx::sqlite::SqliteRow) -> McpServer {
         header_keys: parse_json_array(row.get("header_keys")),
         enabled: row.get::<i64, _>("enabled") != 0,
         created_at: row.get("created_at"),
-        lazy: row.get::<Option<i64>, _>("lazy").map(|v| v != 0),
+        lazy: Some(row.get::<Option<i64>, _>("lazy").map(|v| v != 0)),
         lazy_auto: false,
     }
     .with_lazy_auto()
+}
+
+/// A field that is present (`null` included): `Some(..)`; with `#[serde(default)]`, absent = `None`.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<bool>>, D::Error> {
+    <Option<bool> as Deserialize>::deserialize(d).map(Some)
 }
 
 const SELECT_COLS: &str =
@@ -806,8 +813,6 @@ pub(crate) async fn import_backup_mcp(
     id_hint: &str,
     server: &McpServer,
     secret: Option<&secrets::McpSecrets>,
-    // Start mode (lazy override) to write; `None` keeps this machine's (a source that predates it).
-    lazy: Option<Option<bool>>,
 ) -> Result<crate::commands::settings_backup::Upsert, String> {
     use crate::commands::settings_backup::Upsert;
     use sqlx::Row;
@@ -835,8 +840,9 @@ pub(crate) async fn import_backup_mcp(
                 && current.env_keys == server.env_keys
                 && current.header_keys == server.header_keys
                 && current.enabled == server.enabled
-                && lazy.is_none_or(|l| l == current.lazy);
-            let lazy = lazy.unwrap_or(current.lazy);
+                // Start mode: an entry without it (older source) keeps this machine's.
+                && server.lazy.is_none_or(|l| Some(l) == current.lazy);
+            let lazy = server.lazy.or(current.lazy).flatten();
             if !same {
                 sqlx::query(
                     "UPDATE mcp_servers SET description = ?, transport = ?, command = ?, args = ?, \
@@ -885,7 +891,7 @@ pub(crate) async fn import_backup_mcp(
                 &chrono::Utc::now().to_rfc3339(),
             )
             .await?;
-            if let Some(Some(l)) = lazy {
+            if let Some(Some(l)) = server.lazy {
                 sqlx::query("UPDATE mcp_servers SET lazy = ? WHERE id = ?")
                     .bind(i64::from(l))
                     .bind(&id)
@@ -1376,7 +1382,7 @@ impl McpLaunch {
         let configured = server.command.as_deref().unwrap_or("");
         if self.node_bin.is_empty()
             || !script.exists()
-            || !mcp_lazy::is_lazy(server.lazy, configured, launched, &self.node_bin)
+            || !mcp_lazy::is_lazy(server.lazy.flatten(), configured, launched, &self.node_bin)
         {
             return cfg;
         }
@@ -1958,7 +1964,7 @@ mod tests {
             header_keys: vec![],
             enabled: true,
             created_at: String::new(),
-            lazy,
+            lazy: Some(lazy),
             lazy_auto: false,
         }
     }
