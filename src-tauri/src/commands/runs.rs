@@ -1043,12 +1043,20 @@ async fn assemble_run_mcp(
     };
     let (map, skipped) = mcp::resolve_project_mcp_servers(db, project_id, engine, &launch).await;
     let map = if mcp::builtin_mcp_enabled(db, "devdy", project_id).await {
+        // The run's ssh config + agent (written by `prepare_ssh_access` when the
+        // project maps servers; `vps_run` reports a missing config itself).
+        let ssh = app
+            .path()
+            .app_data_dir()
+            .ok()
+            .map(|dir| crate::runs::ssh_access::run_paths(&dir, run_id));
         mcp::with_builtin_devdy(
             map,
             &launch,
             &crate::runs::sidecar::resolve_mcp_sidecar_script(app),
             &crate::runs::sidecar::resolve_db_path(app),
             project_path,
+            ssh.as_ref().map(|(_, config, sock)| (config.as_path(), sock.as_path())),
         )
     } else {
         map

@@ -22,7 +22,7 @@ use crate::commands::settings_backup::{
 };
 use crate::commands::{
     aws_accounts, azure_accounts, claude_accounts, cloudflare_accounts, codex_accounts, github_accounts,
-    gitlab_accounts, google, mcp, notes, rules, skills, todos, vps_servers,
+    gitlab_accounts, google, mcp, notes, rules, skills, todos,
 };
 use crate::db::Db;
 use crate::device_sync::bundle::{
@@ -579,14 +579,6 @@ pub(crate) struct WriteCtx {
 /// File cleanup deferred until the item's transaction ended, decided from what the database
 /// then says (so a rolled-back item keeps its files).
 pub(crate) enum Cleanup {
-    /// A managed key this item wrote (`staged`) in place of `replaced`: whichever of the two the
-    /// server row no longer references is removed — only these two paths, never other files
-    /// (another command may have staged its own key meanwhile).
-    VpsKey {
-        server_id: String,
-        staged: Option<String>,
-        replaced: Option<String>,
-    },
     /// Remove the Azure account's config dir if its row is gone.
     AzureDir(String),
     /// Remove the Cloudflare account's dir (wrangler session, refresh token) if its row is gone.
@@ -620,25 +612,6 @@ async fn row_gone(db: &Db, table: &str, id: &str) -> bool {
 pub(crate) async fn run_cleanup(env: &ApplyEnv<'_>, db: &Db, ctx: &mut WriteCtx) {
     for c in std::mem::take(&mut ctx.cleanup) {
         match c {
-            Cleanup::VpsKey { server_id, staged, replaced } => {
-                let Some(root) = env.app_data.as_deref() else { continue };
-                // The row's key now (None: no row, or no key).
-                let referenced: Option<String> =
-                    match sqlx::query_scalar::<_, Option<String>>("SELECT private_key_path FROM servers WHERE id = ?")
-                        .bind(&server_id)
-                        .fetch_optional(db)
-                        .await
-                    {
-                        Ok(r) => r.flatten(),
-                        // Unknown: remove nothing.
-                        Err(_) => continue,
-                    };
-                for path in [staged, replaced].into_iter().flatten() {
-                    if Some(&path) != referenced.as_ref() && vps_servers::is_managed_key_path_in(root, &path) {
-                        let _ = std::fs::remove_file(&path);
-                    }
-                }
-            }
             Cleanup::SkillFiles(id, files) => {
                 if row_gone(db, "skills", &id).await {
                     if let Err(e) = skills::remove_skill_files(&files, true) {
@@ -783,33 +756,10 @@ async fn write_item(
         }
         "vpsServers" => {
             let e: VpsEntry = de(entry)?;
-            // The managed key file goes through the writer; the passphrase by compare-and-swap.
-            let s: Option<ServerSecretEntry> = de_secret::<ServerSecretEntry>(secret)
-                .filter(|_| env.secrets)
-                .map(|s| ServerSecretEntry { passphrase: None, ..s });
-            let app = env.app.ok_or("needs the app")?;
-            // A new managed key is written under a new name; the old one is only removed once
-            // the item's transaction ended and its row no longer references it.
-            let key_path = |db: &Db| {
-                let db = db.clone();
-                let label = e.label.clone();
-                async move {
-                    sqlx::query_scalar::<_, Option<String>>("SELECT private_key_path FROM servers WHERE label = ?")
-                        .bind(label)
-                        .fetch_optional(&db)
-                        .await
-                        .map(Option::flatten)
-                        .map_err(|e| e.to_string())
-                }
-            };
-            let before = key_path(db).await?;
-            let r = backup::import_vps(app, db, &e, s.as_ref(), true).await?;
-            let after = key_path(db).await?;
-            if after != before {
-                if let Some(id) = local_id(db, kind, key).await? {
-                    ctx.cleanup.push(Cleanup::VpsKey { server_id: id, staged: after, replaced: before });
-                }
-            }
+            // The row here (its public key is derived from the incoming key); the passphrase and
+            // the managed key go into the Keychain by compare-and-swap, never as a file.
+            let s: Option<ServerSecretEntry> = de_secret::<ServerSecretEntry>(secret).filter(|_| env.secrets);
+            let r = backup::import_vps(db, &e, s.as_ref(), false).await?;
             swap_secret(env, db, kind, key, expected, secret, restore, ctx).await?;
             Ok(Written::Done(r))
         }
@@ -1199,17 +1149,8 @@ async fn delete_item(
         // Rows only: the secrets went by compare-and-swap above (a second, unconditional delete
         // could remove a value saved after it).
         "mcpServers" => mcp::delete_mcp_server_with(db, id, &NoMcpSecrets).await,
-        // The row only: its key files go once the transaction committed (see `Cleanup`); its
-        // passphrase went by compare-and-swap above.
+        // The row only: its passphrase and managed key went by compare-and-swap above.
         "vpsServers" => {
-            let path: Option<String> = sqlx::query_scalar("SELECT private_key_path FROM servers WHERE id = ?")
-                .bind(id)
-                .fetch_optional(db)
-                .await
-                .map_err(|e| e.to_string())?
-                .flatten();
-            // Its key file goes only if the row is gone once the transaction ended.
-            ctx.cleanup.push(Cleanup::VpsKey { server_id: id.to_string(), staged: None, replaced: path });
             sqlx::query("DELETE FROM servers WHERE id = ?")
                 .bind(id)
                 .execute(db)
@@ -1296,17 +1237,23 @@ fn slot_of(kind: &str) -> Option<secrets::SecretSlot> {
         "gitlabAccounts" => GitlabPat,
         "googleAccounts" => GoogleToken,
         "mcpServers" => Mcp,
-        "vpsServers" => ServerPassphrase,
+        "vpsServers" => ServerKey,
         "googleClient" => GoogleClient,
         _ => return None,
     })
 }
 
-/// The part of an item's secret its slot holds (a VPS server: only the passphrase).
+/// The part of an item's secret its slot holds: all of it (a VPS server: passphrase + managed
+/// key, in the wire form `{"passphrase", "key_file_name", "key_data"}`).
 fn slot_part(kind: &str, secret: Option<&Value>) -> Option<Value> {
     let s = secret?;
     match kind {
-        "vpsServers" => s.get("passphrase").filter(|p| p.is_string()).cloned(),
+        "vpsServers" => Some(json!({
+            "passphrase": s.get("passphrase").filter(|p| p.is_string()),
+            "key_file_name": s.get("key_data").filter(|d| d.is_string()).and(s.get("key_file_name")).filter(|f| f.is_string()),
+            "key_data": s.get("key_data").filter(|d| d.is_string()),
+        }))
+        .filter(|v| !v["passphrase"].is_null() || !v["key_data"].is_null()),
         _ => Some(s.clone()),
     }
 }
@@ -1371,16 +1318,9 @@ async fn secret_precheck(env: &ApplyEnv<'_>, db: &Db, kind: &str, key: &str, exp
 }
 
 /// The part of an item's secret a compare-and-swap writes, in the form [`Item::secret`] holds
-/// it (a VPS server: the passphrase within its secret entry; a sealed note: the note).
-fn written_secret(kind: &str, current: Option<&Value>, written: Option<&Value>) -> Option<Value> {
-    match kind {
-        "vpsServers" => {
-            let mut s = current.cloned().unwrap_or_else(|| json!({}));
-            s["passphrase"] = written.cloned().unwrap_or(Value::Null);
-            (!s["passphrase"].is_null() || !s.get("key_data").is_none_or(Value::is_null)).then_some(s)
-        }
-        _ => written.cloned(),
-    }
+/// it (the slot holds the whole secret: a VPS server's passphrase + key; a sealed note: the note).
+fn written_secret(_kind: &str, _current: Option<&Value>, written: Option<&Value>) -> Option<Value> {
+    written.cloned()
 }
 
 /// The after-state of a skill / rule write: the fingerprint of what the sync WROTE to its files
@@ -1443,10 +1383,7 @@ pub(crate) fn after_fingerprint(kind: &str, read_back: &Item, written: Option<&O
     let Some(written) = written else {
         return (read_back.full.clone(), true);
     };
-    let read = match kind {
-        "vpsServers" => read_back.secret.as_ref().and_then(|s| s.get("passphrase")).filter(|p| !p.is_null()).cloned(),
-        _ => read_back.secret.clone(),
-    };
+    let read = slot_part(kind, read_back.secret.as_ref());
     if read.as_ref() == written.as_ref() {
         return (read_back.full.clone(), true);
     }

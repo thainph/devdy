@@ -26,6 +26,7 @@ use crate::commands::mcp::McpServer;
 use crate::commands::settings::PORTABLE_SETTING_KEYS;
 use crate::commands::{mcp, rules, skills, vps_servers};
 use crate::db::Db;
+use crate::runs::ssh_access::KeyRef;
 use crate::secrets::{self, GoogleClientCreds, McpSecrets};
 use crate::slack_threads::{store as slack_store, SlackThreadsState};
 use base64::engine::general_purpose::STANDARD as B64;
@@ -1195,7 +1196,8 @@ async fn collect_vps(
     let err = |e: sqlx::Error| e.to_string();
     let mut vps_entries = Vec::new();
     for row in sqlx::query(
-        "SELECT id, label, host, port, username, auth_method, private_key_path, tags FROM servers ORDER BY label",
+        "SELECT id, label, host, port, username, auth_method, private_key_path, tags, key_storage \
+         FROM servers ORDER BY label",
     )
     .fetch_all(db)
     .await
@@ -1203,15 +1205,24 @@ async fn collect_vps(
     {
         let id: String = row.get("id");
         let key_path: Option<String> = row.get("private_key_path");
-        let managed = key_path
+        let storage: Option<String> = row.get("key_storage");
+        let in_keychain = storage.as_deref() == Some("keychain");
+        // A key file an older Devdy copied into its key store and the startup migration has
+        // not moved into the Keychain yet travels like a Keychain key.
+        let managed_file = key_path
             .as_deref()
-            .is_some_and(|p| app_data.is_some_and(|dir| vps_servers::is_managed_key_path_in(dir, p)));
+            .filter(|_| !in_keychain)
+            .filter(|p| app_data.is_some_and(|dir| vps_servers::is_managed_key_path_in(dir, p)));
+        let managed = in_keychain || managed_file.is_some();
         if with_secrets {
-            let mut entry = ServerSecretEntry {
-                passphrase: secrets::get_server_secret(&id).passphrase,
-                ..Default::default()
-            };
-            if let Some(path) = key_path.as_deref().filter(|_| managed) {
+            let stored = secrets::get_server_secret(&id);
+            let mut entry = ServerSecretEntry { passphrase: stored.passphrase, ..Default::default() };
+            if in_keychain {
+                if let Some(key) = stored.key {
+                    entry.key_file_name = Some(key.file_name);
+                    entry.key_data = Some(key.data_b64);
+                }
+            } else if let Some(path) = managed_file {
                 if let Ok(data) = std::fs::read(path) {
                     // Strip the "<uuid>-" prefix Devdy adds when it copies a key in.
                     let file = Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned());
@@ -1981,7 +1992,7 @@ async fn apply_bundle(
         report.record("mcpServers", &server.name, result);
     }
     for entry in &bundle.vps_servers {
-        let result = import_vps(&app, db, entry, secret.servers.get(&entry.id), false).await;
+        let result = import_vps(db, entry, secret.servers.get(&entry.id), true).await;
         report.record("vpsServers", &entry.label, result);
     }
     for entry in &bundle.github_accounts {
@@ -2340,67 +2351,98 @@ pub(crate) async fn import_group(
 }
 
 pub(crate) async fn import_vps(
-    app: &AppHandle,
     db: &Db,
     entry: &VpsEntry,
     secret: Option<&ServerSecretEntry>,
-    // Device sync: write a new managed key under a new name, leave the old one for later cleanup.
-    stage: bool,
+    // Settings backup: store the passphrase / managed key here. Device sync: `false` — they go
+    // by compare-and-swap after the row is written.
+    write_secrets: bool,
 ) -> Result<Upsert, String> {
     if !matches!(entry.auth_method.as_str(), "agent" | "key") {
         return Err("unknown auth method".to_string());
     }
-    let local = sqlx::query("SELECT id, private_key_path FROM servers WHERE label = ? LIMIT 1")
-        .bind(&entry.label)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let local = sqlx::query(
+        "SELECT id, private_key_path, key_storage, public_key FROM servers WHERE label = ? LIMIT 1",
+    )
+    .bind(&entry.label)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
     let (id, local_key, created) = match local {
         Some(row) => (
             row.get::<String, _>("id"),
-            row.get::<Option<String>, _>("private_key_path"),
+            KeyRef {
+                key_storage: row.get("key_storage"),
+                private_key_path: row.get("private_key_path"),
+                public_key: row.get("public_key"),
+            },
             false,
         ),
-        None => (free_id(db, "servers", &entry.id).await, None, true),
+        None => (free_id(db, "servers", &entry.id).await, KeyRef::default(), true),
     };
+    let local_in_keychain = local_key.key_storage.as_deref() == Some("keychain");
 
-    // Managed key: restore it from the secrets, or keep whatever this machine already has.
-    let key_data = secret.and_then(|s| s.key_data.as_deref());
-    let key_path = if entry.auth_method != "key" {
-        None
-    } else if entry.managed_key {
-        match key_data {
-            Some(data) => {
-                let data = B64
-                    .decode(data)
-                    .map_err(|_| "corrupted private key".to_string())?;
-                let same = local_key
-                    .as_deref()
-                    .and_then(|p| std::fs::read(p).ok())
-                    .is_some_and(|current| current == data);
-                if same {
-                    local_key.clone()
-                } else {
-                    let file = secret
-                        .and_then(|s| s.key_file_name.as_deref())
-                        .unwrap_or("id_key");
-                    Some(if stage {
-                        vps_servers::stage_managed_key(app, &id, file, &data)?
-                    } else {
-                        vps_servers::restore_managed_key(app, &id, file, &data)?
-                    })
+    // A managed key lives in the Keychain (from the secrets, or whatever this machine already
+    // has); a user key file is a plain path.
+    let key_data = secret
+        .and_then(|s| s.key_data.as_deref())
+        .map(|data| B64.decode(data).map(zeroize::Zeroizing::new).map_err(|_| "corrupted private key".to_string()))
+        .transpose()?;
+    let mut new_key: Option<(&str, &[u8])> = None;
+    let (key_storage, key_path, public_key): (Option<&str>, Option<String>, Option<String>) =
+        if entry.auth_method != "key" {
+            (None, None, None)
+        } else if entry.managed_key {
+            match &key_data {
+                Some(data) => {
+                    let same = local_in_keychain
+                        && secrets::get_server_key(&id).and_then(|k| k.bytes()).is_some_and(|cur| cur.as_slice() == data.as_slice());
+                    let public = crate::ssh_keys::inspect(data)
+                        .ok()
+                        .and_then(|i| i.public_key)
+                        .or_else(|| local_key.public_key.clone().filter(|_| same));
+                    if !same {
+                        let file = secret.and_then(|s| s.key_file_name.as_deref()).filter(|f| !f.is_empty()).unwrap_or("id_key");
+                        new_key = Some((file, data.as_slice()));
+                    }
+                    (Some("keychain"), None, public)
                 }
+                None if local_in_keychain => (Some("keychain"), None, local_key.public_key.clone()),
+                // A key file an older Devdy kept here (not moved yet): keep using it.
+                None if local_key.private_key_path.is_some() => {
+                    (Some("file"), local_key.private_key_path.clone(), local_key.public_key.clone())
+                }
+                None => (Some("keychain"), None, None),
             }
-            None => local_key.clone(),
+        } else {
+            let public = local_key
+                .public_key
+                .clone()
+                .filter(|_| local_key.private_key_path == entry.private_key_path);
+            (Some("file"), entry.private_key_path.clone(), public)
+        };
+
+    // Secrets before the row, so a row never points at a key that failed to store.
+    let mut secrets_changed = false;
+    if write_secrets {
+        if let Some(pass) = secret.and_then(|s| s.passphrase.as_deref()).filter(|p| !p.is_empty()) {
+            if secrets::get_server_secret(&id).passphrase.as_deref() != Some(pass) {
+                secrets::set_server_secret(&id, pass).map_err(|e| format!("Failed to store passphrase: {e}"))?;
+                secrets_changed = true;
+            }
         }
-    } else {
-        entry.private_key_path.clone()
-    };
+        if let Some((file, data)) = new_key {
+            secrets::set_server_key(&id, file, data)
+                .map_err(|e| format!("Failed to store the private key in the Keychain: {e}"))?;
+            secrets_changed = true;
+        }
+    }
 
     let mut outcome = if created {
         sqlx::query(
             "INSERT INTO servers (id, label, host, port, username, auth_method, private_key_path, \
-             tags, status, last_checked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)",
+             tags, status, last_checked_at, created_at, key_storage, public_key) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)",
         )
         .bind(&id)
         .bind(&entry.label)
@@ -2411,15 +2453,18 @@ pub(crate) async fn import_vps(
         .bind(&key_path)
         .bind(&entry.tags)
         .bind(chrono::Utc::now().to_rfc3339())
+        .bind(key_storage)
+        .bind(&public_key)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
         Upsert::Created
     } else {
         let changed = sqlx::query(
-            "UPDATE servers SET host = ?, port = ?, username = ?, auth_method = ?, private_key_path = ?, tags = ? \
+            "UPDATE servers SET host = ?, port = ?, username = ?, auth_method = ?, private_key_path = ?, tags = ?, \
+             key_storage = ?, public_key = ? \
              WHERE id = ? AND (host IS NOT ? OR port IS NOT ? OR username IS NOT ? OR auth_method IS NOT ? \
-             OR private_key_path IS NOT ? OR tags IS NOT ?)",
+             OR private_key_path IS NOT ? OR tags IS NOT ? OR key_storage IS NOT ? OR public_key IS NOT ?)",
         )
         .bind(&entry.host)
         .bind(entry.port)
@@ -2427,6 +2472,8 @@ pub(crate) async fn import_vps(
         .bind(&entry.auth_method)
         .bind(&key_path)
         .bind(&entry.tags)
+        .bind(key_storage)
+        .bind(&public_key)
         .bind(&id)
         .bind(&entry.host)
         .bind(entry.port)
@@ -2434,6 +2481,8 @@ pub(crate) async fn import_vps(
         .bind(&entry.auth_method)
         .bind(&key_path)
         .bind(&entry.tags)
+        .bind(key_storage)
+        .bind(&public_key)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?
@@ -2445,18 +2494,13 @@ pub(crate) async fn import_vps(
             Upsert::Unchanged
         }
     };
-
-    if let Some(pass) = secret
-        .and_then(|s| s.passphrase.as_deref())
-        .filter(|p| !p.is_empty())
-    {
-        if secrets::get_server_secret(&id).passphrase.as_deref() != Some(pass) {
-            secrets::set_server_secret(&id, pass)
-                .map_err(|e| format!("Failed to store passphrase: {e}"))?;
-            if outcome == Upsert::Unchanged {
-                outcome = Upsert::Updated;
-            }
-        }
+    if secrets_changed && outcome == Upsert::Unchanged {
+        outcome = Upsert::Updated;
+    }
+    // The Keychain copy of a key this server no longer uses goes (settings backup only:
+    // device sync replaces secrets by compare-and-swap).
+    if write_secrets && local_in_keychain && key_storage != Some("keychain") {
+        let _ = secrets::delete_server_key(&id);
     }
     Ok(outcome)
 }
