@@ -1523,6 +1523,24 @@ async fn secret_precheck(env: &ApplyEnv<'_>, db: &Db, kind: &str, key: &str, exp
     }
 }
 
+/// An account written like the source's copy except that it stays this machine's default: the
+/// source's default (a later item) moves it, and a machine without any default there keeps its
+/// own (`import_*_account` never unsets one). Not a partial write.
+fn only_local_default(a: &Item, now: &Item) -> bool {
+    if !matches!(a.kind, "claudeAccounts" | "codexAccounts" | "googleAccounts")
+        || a.proj.get("is_default").is_some()
+        || now.proj.get("is_default") != Some(&Value::Bool(true))
+        || a.secret_tag != now.secret_tag
+    {
+        return false;
+    }
+    let mut local = now.proj.clone();
+    if let Some(m) = local.as_object_mut() {
+        m.remove("is_default");
+    }
+    local == a.proj
+}
+
 /// The part of an item's secret a compare-and-swap writes, in the form [`Item::secret`] holds
 /// it (the slot holds the whole secret: a VPS server's passphrase + key; a sealed note: the note).
 fn written_secret(_kind: &str, _current: Option<&Value>, written: Option<&Value>) -> Option<Value> {
@@ -2439,7 +2457,12 @@ async fn change_item(
         // compare-and-swap wrote is fingerprinted as WRITTEN: another command may have saved over
         // it since (the store lock is released after the swap) — then the item is partial and its
         // undo refuses it ("edited since") instead of replacing that newer value.
-        let after = current_item(env, tx.db(), kind, key, hmac).await?;
+        // A matched project takes the source's name (`sync_name`): read back under it.
+        let after_key = match (kind, op, item.a.as_ref()) {
+            ("projects", Op::Write, Some(a)) => a.entry["name"].as_str().unwrap_or(key),
+            _ => key,
+        };
+        let after = current_item(env, tx.db(), kind, after_key, hmac).await?;
         let (after_full, as_written) = match after_files_state(kind, after.as_ref(), ctx.written_files.as_ref()) {
             Some(files) => files,
             None => after_state(kind, after.as_ref(), ctx.written.as_ref(), item.a.as_ref(), hmac),
@@ -2467,13 +2490,17 @@ async fn change_item(
         }
         let exact = as_written
             && match (&item.a, &after) {
-                (Some(a), Some(now)) => a.hash == now.hash,
+                (Some(a), Some(now)) => a.hash == now.hash || only_local_default(a, now),
                 // Unset there: no row here is exactly that.
                 (Some(a), None) => is_unset(a),
                 (None, None) => true,
                 _ => false,
             };
         let sid = item.a.as_ref().and_then(source_id);
+        if after_key != key {
+            drop_base(tx.db(), source, kind, key).await?;
+        }
+        let key = after_key;
         if exact {
             match (&item.a, &after) {
                 (Some(a), Some(now)) => {

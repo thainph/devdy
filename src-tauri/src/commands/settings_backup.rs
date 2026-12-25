@@ -3154,6 +3154,8 @@ pub(crate) fn ensure_aws_profiles(inputs: &[AwsProfileInput]) -> Vec<AwsProfileO
 pub(crate) fn ensure_aws_profiles_at(path: &Path, inputs: &[AwsProfileInput]) -> Vec<AwsProfileOutcome> {
     use crate::commands::aws_sso;
     let mut outcomes = Vec::new();
+    // Profiles that were not carried and are not here, reported after the written ones.
+    let mut not_carried = Vec::new();
     let mut jobs: Vec<(&AwsEntry, aws_sso::ProfileJob)> = Vec::new();
     for input in inputs {
         let e = input.entry;
@@ -3165,7 +3167,7 @@ pub(crate) fn ensure_aws_profiles_at(path: &Path, inputs: &[AwsProfileInput]) ->
         }
         let Some(def) = e.profile_config.clone() else {
             if !aws_sso::profile_present_at(path, name) {
-                outcomes.push(AwsProfileOutcome {
+                not_carried.push(AwsProfileOutcome {
                     account: e.label.clone(),
                     profile: name.to_string(),
                     renamed_from: None,
@@ -3192,7 +3194,7 @@ pub(crate) fn ensure_aws_profiles_at(path: &Path, inputs: &[AwsProfileInput]) ->
         ));
     }
     if jobs.is_empty() {
-        return outcomes;
+        return not_carried;
     }
     let plain: Vec<aws_sso::ProfileJob> = jobs.iter().map(|(_, j)| j.clone()).collect();
     let results = aws_sso::ensure_profiles_at(path, &plain).unwrap_or_else(|e| {
@@ -3221,6 +3223,7 @@ pub(crate) fn ensure_aws_profiles_at(path: &Path, inputs: &[AwsProfileInput]) ->
             result: r.result,
         });
     }
+    outcomes.extend(not_carried);
     outcomes
 }
 
@@ -5632,6 +5635,7 @@ mod tests {
     /// A user-path key (readable) is promoted to a managed key when exporting with secrets.
     #[tokio::test]
     async fn collect_vps_carries_user_path_key_bytes_as_managed() {
+        crate::secrets::use_memory_store_for_tests();
         let dir = std::env::temp_dir().join(format!("devdy-vps-collect-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         // Write a fake key at a user path (outside Devdy's managed dir).
@@ -5673,6 +5677,7 @@ mod tests {
     /// A user-path key that cannot be read is exported as-is (path only, not managed).
     #[tokio::test]
     async fn collect_vps_unreadable_user_path_key_stays_as_path() {
+        crate::secrets::use_memory_store_for_tests();
         let db = test_db().await;
         let srv_id = Uuid::new_v4().to_string();
         sqlx::query(
@@ -5698,6 +5703,7 @@ mod tests {
     /// Without a password (with_secrets=false) user-path keys are never promoted.
     #[tokio::test]
     async fn collect_vps_without_secrets_never_promotes_user_path_key() {
+        crate::secrets::use_memory_store_for_tests();
         let dir = std::env::temp_dir().join(format!("devdy-vps-nopw-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let key_path = dir.join("id_rsa");

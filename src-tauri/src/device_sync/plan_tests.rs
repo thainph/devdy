@@ -1584,8 +1584,9 @@ fn r5_after_fingerprint_is_what_the_swap_wrote() {
     let (full, ok) = after_fingerprint("githubAccounts", &find(&wrote, "githubAccounts"), Some(&Some(json!("A1"))), &K);
     assert!(ok);
     assert_eq!(full, find(&wrote, "githubAccounts").full);
-    // VPS passphrase (the slot is only the passphrase within its secret entry).
-    let (full, ok) = after_fingerprint("vpsServers", &find(&saved_over, "vpsServers"), Some(&Some(json!("P1"))), &K);
+    // VPS server: the slot is its whole secret (passphrase + managed key).
+    let written = json!({ "passphrase": "P1", "key_file_name": null, "key_data": null });
+    let (full, ok) = after_fingerprint("vpsServers", &find(&saved_over, "vpsServers"), Some(&Some(written)), &K);
     assert!(!ok);
     assert_eq!(full, find(&wrote, "vpsServers").full);
 }
@@ -2365,7 +2366,7 @@ async fn slack_accounts_sync_creates_and_deletes() {
     });
     let p = payload(cats.clone(), json!({ "slack_accounts": [account] }));
     let report = sync(&db, &dir, p, &cats, Side::A).await;
-    assert_eq!(counts(&report, "slackAccounts").created, 1);
+    assert_eq!(counts(&report, "slackAccounts").created, 1, "{report:?}");
     assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_accounts").await, 1);
     assert_eq!(
         text(&db, "SELECT team_name FROM slack_accounts WHERE team_id = 'T123'").await.as_deref(),
@@ -2376,12 +2377,13 @@ async fn slack_accounts_sync_creates_and_deletes() {
     let account2 = account.clone();
     let p2 = payload(cats.clone(), json!({ "slack_accounts": [account2] }));
     let report2 = sync(&db, &dir, p2, &cats, Side::A).await;
-    assert_eq!(counts(&report2, "slackAccounts").unchanged, 1);
+    assert_eq!(counts(&report2, "slackAccounts").unchanged, 1, "{report2:?}");
 
-    // Source removes the account: deleted here.
+    // Source removes the account: asked, deleted here when its side is taken.
     let p3 = payload(cats.clone(), json!({ "slack_accounts": [] }));
     let report3 = sync(&db, &dir, p3, &cats, Side::A).await;
-    assert_eq!(counts(&report3, "slackAccounts").deleted, 1);
+    // The kind sent empty is asked (more likely a problem there); taking the source's deletes it.
+    assert_eq!(counts(&report3, "slackAccounts").resolved_a, 1, "{report3:?}");
     assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_accounts").await, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2401,7 +2403,7 @@ async fn slack_accounts_unverified_matched_by_id() {
     });
     let p = payload(cats.clone(), json!({ "slack_accounts": [account] }));
     let report = sync(&db, &dir, p, &cats, Side::A).await;
-    assert_eq!(counts(&report, "slackAccounts").created, 1);
+    assert_eq!(counts(&report, "slackAccounts").created, 1, "{report:?}");
     assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_accounts WHERE team_id IS NULL").await, 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2424,7 +2426,7 @@ async fn slack_customers_sync_creates_and_deletes() {
     });
     let p = payload(cats.clone(), json!({ "slack_customers": [customer] }));
     let report = sync(&db, &dir, p, &cats, Side::A).await;
-    assert_eq!(counts(&report, "slackCustomers").created, 1);
+    assert_eq!(counts(&report, "slackCustomers").created, 1, "{report:?}");
     assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_customers").await, 1);
     assert_eq!(
         text(&db, "SELECT project_id FROM slack_customers WHERE team_id = 'T123' AND user_id = 'U456'").await.as_deref(),
@@ -2441,7 +2443,7 @@ async fn slack_customers_sync_creates_and_deletes() {
     });
     let p2 = payload(cats.clone(), json!({ "slack_customers": [customer2] }));
     let report2 = sync(&db, &dir, p2, &cats, Side::A).await;
-    assert_eq!(counts(&report2, "slackCustomers").unchanged, 1);
+    assert_eq!(counts(&report2, "slackCustomers").unchanged, 1, "{report2:?}");
 
     // Note changed on source: updated here.
     let updated = json!({
@@ -2453,16 +2455,17 @@ async fn slack_customers_sync_creates_and_deletes() {
     });
     let p3 = payload(cats.clone(), json!({ "slack_customers": [updated] }));
     let report3 = sync(&db, &dir, p3, &cats, Side::A).await;
-    assert_eq!(counts(&report3, "slackCustomers").updated, 1);
+    assert_eq!(counts(&report3, "slackCustomers").updated, 1, "{report3:?}");
     assert_eq!(
         text(&db, "SELECT note FROM slack_customers WHERE team_id = 'T123' AND user_id = 'U456'").await.as_deref(),
         Some("Super VIP"),
     );
 
-    // Source removes customer: deleted here.
+    // Source removes customer: asked, deleted here when its side is taken.
     let p4 = payload(cats.clone(), json!({ "slack_customers": [] }));
     let report4 = sync(&db, &dir, p4, &cats, Side::A).await;
-    assert_eq!(counts(&report4, "slackCustomers").deleted, 1);
+    // The kind sent empty is asked (more likely a problem there); taking the source's deletes it.
+    assert_eq!(counts(&report4, "slackCustomers").resolved_a, 1, "{report4:?}");
     assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_customers").await, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -3083,9 +3086,13 @@ async fn a_rename_of_an_edited_copy_is_asked_and_deleted_there_suggests_the_sour
     let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [mcp("s1", "slack", "x"), mcp("s9", "linear", "x")] })), &cats).await;
     assert_eq!(decision_of(&plan, "mcpServers/linear"), Decision::Create);
     assert_eq!(decision_of(&plan, "mcpServers/jira"), Decision::Delete);
-    assert_eq!(decision_of(&plan, "mcpServers/slack"), Decision::Conflict(DeletedThere));
+    // Deleted there, edited here: asked, the source's (deleting it) suggested.
+    exec(&db, &["UPDATE mcp_servers SET command = 'edited' WHERE name = 'jira'"]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "mcp_servers": [mcp("s1", "slack", "x"), mcp("s9", "linear", "x")] })), &cats).await;
     assert_eq!(decision_of(&plan, "mcpServers/jira"), Decision::Conflict(DeletedThere));
-    assert!(plan.summary().conflicts.iter().all(|c| c.suggested == Side::A));
+    let conflicts = plan.summary().conflicts;
+    assert_eq!(conflicts.len(), 1);
+    assert!(conflicts.iter().all(|c| c.suggested == Side::A));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3138,11 +3145,12 @@ async fn first_sync_custom_setting_against_a_default_there_is_asked() {
     let db = test_db().await;
     let dir = temp_dir();
     let cats = cats_of(&["settings"]);
-    exec(&db, &["INSERT OR REPLACE INTO settings (key, value) VALUES ('language', 'en')"]).await;
+    // Only 'language' differs (the migrations seed a few defaults as rows; a source sends them too).
+    exec(&db, &["DELETE FROM settings", "INSERT OR REPLACE INTO settings (key, value) VALUES ('language', 'en')"]).await;
     let plan = analyze(&db, &dir, settings_payload(&cats, json!({})), &cats).await;
     assert_eq!(decision_of(&plan, "settings/language"), Decision::Conflict(FirstSync));
     let s = plan.summary();
-    assert_eq!(s.conflicts.len(), 1);
+    assert_eq!(s.conflicts.len(), 1, "{:?}", s.conflicts.iter().map(|c| &c.id).collect::<Vec<_>>());
     assert_eq!(s.conflicts[0].suggested, Side::A);
     // Creating a setting new to this machine is still a plain create.
     let plan = analyze(&db, &dir, settings_payload(&cats, json!({ "language": "en", "translate_style": "formal" })), &cats).await;
@@ -3200,12 +3208,19 @@ fn a_secret_removed_there_is_removed_here_only_when_explicit() {
     // MCP server without values there.
     assert_eq!(secret_write("mcpServers", None, true), Some(None));
     assert_eq!(secret_write("mcpServers", None, false), None);
-    // VPS server: its managed key travels, the passphrase is gone there.
-    let key_only = json!({ "passphrase": null, "key_data": "a2V5" });
-    assert_eq!(secret_write("vpsServers", Some(&key_only), true), Some(None));
-    assert_eq!(secret_write("vpsServers", Some(&key_only), false), None);
+    // VPS server: passphrase + managed key are one Keychain slot. Without either there, the local
+    // one is removed only when explicit; a key without a passphrase replaces both.
+    assert_eq!(secret_write("vpsServers", None, true), Some(None));
+    assert_eq!(secret_write("vpsServers", Some(&json!({ "passphrase": null })), false), None);
+    let key_only = json!({ "passphrase": null, "key_file_name": "id", "key_data": "a2V5" });
+    let slot = json!({ "passphrase": null, "key_file_name": "id", "key_data": "a2V5" });
+    assert_eq!(secret_write("vpsServers", Some(&key_only), true), Some(Some(slot.clone())));
+    assert_eq!(secret_write("vpsServers", Some(&key_only), false), Some(Some(slot)));
     let with = json!({ "passphrase": "p" });
-    assert_eq!(secret_write("vpsServers", Some(&with), false), Some(Some(json!("p"))));
+    assert_eq!(
+        secret_write("vpsServers", Some(&with), false),
+        Some(Some(json!({ "passphrase": "p", "key_file_name": null, "key_data": null })))
+    );
     // The bundle flag the writer follows: set by a current source, absent from an older one.
     let old: SyncPayload = serde_json::from_value(json!({
         "format": "devdy-device-sync", "version": 1, "categories": SyncCategories::default(),

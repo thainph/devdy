@@ -325,7 +325,8 @@ static TEST_MEMORY_STORE: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 pub(crate) fn use_memory_store_for_tests() {
     TEST_MEMORY_STORE.store(true, Ordering::SeqCst);
     let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.is_none() {
+    // A test that read the real Keychain first may have cached an unreadable stand-in.
+    if guard.as_ref().is_none_or(|s| s.unreadable) {
         *guard = Some(SecretStore::default());
     }
 }
@@ -1569,16 +1570,16 @@ mod tests {
     }
 
     #[test]
-    fn slack_tokens_are_local_and_an_unreadable_store_is_an_error() {
+    fn slack_tokens_travel_sealed_and_an_unreadable_store_is_an_error() {
         let mut store: SecretStore = serde_json::from_str(r#"{"github":{"a":"pat"}}"#).unwrap();
         assert!(slack_tokens_from_store(Some(&store)).unwrap().is_empty());
         store.slack.insert("acc1".into(), "xoxp-local-only".into());
         let local = serde_json::to_string(&store).unwrap();
         let back: SecretStore = serde_json::from_str(&local).unwrap();
         assert_eq!(slack_tokens_from_store(Some(&back)).unwrap()["acc1"], "xoxp-local-only");
-        // Backup and device sync share SecretPayload, never SecretStore.
+        // Device sync carries them in the sealed SecretPayload (`slack`), by account id.
         let exported: crate::commands::settings_backup::SecretPayload = serde_json::from_str(&local).unwrap();
-        assert!(!serde_json::to_string(&exported).unwrap().contains("xoxp"));
+        assert_eq!(exported.slack.get("acc1").map(String::as_str), Some("xoxp-local-only"));
         store.unreadable = true;
         assert!(slack_tokens_from_store(Some(&store)).is_err());
         assert!(store_unreadable(Some(&store)) && store_unreadable(None));

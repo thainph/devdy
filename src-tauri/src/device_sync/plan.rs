@@ -310,8 +310,16 @@ pub(crate) fn build_plan(
             decision = Decision::Conflict(ConflictReason::DeletedThere);
         }
         // A project gone from the source (every source project resolved, so it is not merely
-        // unmatched): asked, keeping it suggested — never deleted silently, never ignored.
-        if info.kind == "projects" && decision == Decision::Keep && a.is_none() && b.is_some() && row.is_some() && all_projects_resolved {
+        // unmatched): asked, keeping it suggested — never deleted silently, never ignored. Not
+        // when the source sent no project at all (more likely a problem there): kept.
+        if info.kind == "projects"
+            && decision == Decision::Keep
+            && a.is_none()
+            && b.is_some()
+            && row.is_some()
+            && all_projects_resolved
+            && !emptied
+        {
             decision = Decision::Conflict(ConflictReason::DeletedThere);
         }
         // An item that arrived without its project (not here yet) gets it once it resolves: the
@@ -575,13 +583,21 @@ pub(crate) fn conflict_id(kind: &str, key: &str) -> String {
 
 /// Suggested side of a conflict (also what applying takes when no choice was sent):
 /// - this machine's copy when an earlier sync kept it on purpose (the user chose it, or undid the
-///   sync), or when the source sent the whole kind empty (more likely a problem there);
+///   sync), when the source sent the whole kind empty (more likely a problem there), when taking
+///   the source's would sign out local-only accounts (`BreaksLocal`), or for a project deleted there;
 /// - else the newer `updated_at` when both sides have one;
 /// - else the source's: a pull makes this machine like the source. The local copy replaced or
 ///   deleted stays in the undo history.
 pub(crate) fn suggested_side(item: &PlannedItem) -> Side {
     if item.diverged || item.sent_empty {
         return Side::B;
+    }
+    // Taking the source's copy would break what only this machine has (its Google client), or
+    // delete a whole project here: keeping the local copy is suggested.
+    match item.decision {
+        Decision::Conflict(ConflictReason::BreaksLocal) => return Side::B,
+        Decision::Conflict(ConflictReason::DeletedThere) if item.kind == "projects" => return Side::B,
+        _ => {}
     }
     let (a, b) = (item.a.as_ref(), item.b.as_ref());
     match (a.and_then(|i| i.updated_at.as_deref()), b.and_then(|i| i.updated_at.as_deref())) {
