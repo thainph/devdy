@@ -677,9 +677,13 @@ const convEl = computed(() => convRef.value?.el ?? null)
 const follow = useFollowAfterSend(convEl)
 // The transcript jumping to the top on its own (WebKit, around turn ends):
 // put the reader back. Programmatic moves call `jumpGuard.allow()` first.
-const jumpGuard = useScrollJumpGuard({ scrollEl: convEl, following: () => follow.following.value })
+const jumpGuard = useScrollJumpGuard({
+  scrollEl: convEl,
+  following: () => follow.following.value,
+  onJump: (info) => scrollDiag.caught({ ...info }),
+})
 // Temporary: logs the transcript jumping to the top on its own (see the composable).
-useScrollJumpDiag({
+const scrollDiag = useScrollJumpDiag({
   scrollers: () => [convEl.value],
   context: () => ({
     run: currentRunId.value,

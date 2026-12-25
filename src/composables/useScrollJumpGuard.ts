@@ -11,10 +11,23 @@ import { onBeforeUnmount, watch, type Ref } from 'vue'
 import { isScrollKey } from '@/lib/followScroll'
 import { canHold, isUnexplainedJump, RESTORE_WINDOW_MS } from '@/lib/scrollJumpGuard'
 
+export interface JumpRestore {
+  /** What noticed it: a scroll event, a size change, or the slow tick. */
+  trigger: 'scroll' | 'resize' | 'tick'
+  from: number
+  to: number
+  scrollHeight: number
+  clientHeight: number
+  following: boolean
+  msSinceInput: number
+}
+
 interface Options {
   scrollEl: Ref<HTMLElement | null>
-  /** Follow mode is on (it re-pins by itself). */
+  /** Follow mode is on: the place to go back to is the end, not the old offset. */
   following: () => boolean
+  /** A jump was caught (diagnostics). */
+  onJump?: (info: JumpRestore) => void
 }
 
 const ALLOW_MS = 3000
@@ -64,10 +77,12 @@ export function useScrollJumpGuard(o: Options) {
   function tryRestore(): boolean {
     const el = o.scrollEl.value
     if (!el || !pending) return false
-    if (performance.now() > pending.until || o.following()) {
+    if (performance.now() > pending.until) {
       cancelPending()
       return false
     }
+    // Following: back to the end, wherever it is now.
+    if (o.following()) pending.top = Math.max(0, el.scrollHeight - el.clientHeight)
     if (!canHold(pending.top, el.scrollHeight, el.clientHeight)) {
       frame = requestAnimationFrame(() => {
         frame = 0
@@ -83,6 +98,10 @@ export function useScrollJumpGuard(o: Options) {
   }
 
   function onScroll(): boolean {
+    return check('scroll')
+  }
+
+  function check(trigger: JumpRestore['trigger']): boolean {
     const el = o.scrollEl.value
     // Out of the document / hidden (a kept-alive view): every read is 0. Keep
     // the last position, to put back if it comes back at the top.
@@ -97,15 +116,17 @@ export function useScrollJumpGuard(o: Options) {
       cancelPending()
     }
     const now = performance.now()
-    if (
-      isUnexplainedJump({
+    const msSinceInput = pointerHeld ? 0 : now - lastInputAt
+    if (isUnexplainedJump({ from: lastTop, to: top, msSinceInput, allowed: now < allowedUntil })) {
+      o.onJump?.({
+        trigger,
         from: lastTop,
         to: top,
-        msSinceInput: pointerHeld ? 0 : now - lastInputAt,
-        allowed: now < allowedUntil,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
         following: o.following(),
+        msSinceInput: Math.round(msSinceInput),
       })
-    ) {
       pending = { top: lastTop, until: now + RESTORE_WINDOW_MS }
       tryRestore()
       return true
@@ -138,7 +159,7 @@ export function useScrollJumpGuard(o: Options) {
     ro = null
     mo = null
     if (!el || typeof ResizeObserver === 'undefined') return
-    const r = new ResizeObserver(() => { onScroll() })
+    const r = new ResizeObserver(() => { check('resize') })
     r.observe(el)
     for (const child of Array.from(el.children)) r.observe(child)
     // The content swapped (loading → transcript): watch the new children too.
@@ -153,7 +174,7 @@ export function useScrollJumpGuard(o: Options) {
   }
   const tick = setInterval(() => {
     const el = o.scrollEl.value
-    if (el?.isConnected && el.clientHeight) onScroll()
+    if (el?.isConnected && el.clientHeight) check('tick')
   }, TICK_MS)
 
   watch(o.scrollEl, (el) => {

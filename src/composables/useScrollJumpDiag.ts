@@ -68,13 +68,16 @@ export function useScrollJumpDiag(o: Options) {
     mountedAt: number
     lastTop: number
     sets: { at: number; what: string; stack: string }[]
+    /** Recent DOM changes in the transcript (nodes added / removed, where). */
+    muts: { at: number; what: string }[]
+    mo: MutationObserver | null
     onScroll: () => void
     mountTimer: ReturnType<typeof setTimeout>
     restore: () => void
   }
   const watched = new Map<HTMLElement, Watched>()
 
-  function report(w: Watched, kind: string, from: number, to: number) {
+  function report(w: Watched, kind: string, from: number, to: number, extra?: Record<string, unknown>) {
     const now = performance.now()
     if (reports >= MAX_REPORTS || now - lastReport < MIN_REPORT_GAP_MS) return
     reports++
@@ -97,6 +100,8 @@ export function useScrollJumpDiag(o: Options) {
       view: o.context(),
       events: events.slice(-15).map((e) => `-${Math.round(now - e.at)}ms ${e.what}`),
       sets: w.sets.filter((s) => now - s.at < 3000).map((s) => `-${Math.round(now - s.at)}ms ${s.what} :: ${s.stack}`),
+      muts: w.muts.filter((m) => now - m.at < 1500).map((m) => `-${Math.round(now - m.at)}ms ${m.what}`),
+      ...extra,
     }
     void invoke('log_scroll_diag', { record: JSON.stringify(record) }).catch(() => {})
     // Where it ended up: a reload passes through the top on its way back down.
@@ -121,6 +126,8 @@ export function useScrollJumpDiag(o: Options) {
       mountedAt: performance.now(),
       lastTop: el.scrollTop,
       sets: [],
+      muts: [],
+      mo: null,
       onScroll: () => {},
       mountTimer: setTimeout(() => {}, 0),
       restore: () => {},
@@ -157,6 +164,17 @@ export function useScrollJumpDiag(o: Options) {
     }
     w.onScroll = check
     el.addEventListener('scroll', check, { passive: true })
+    // Structure only (childList), never text: what was swapped in / out.
+    w.mo = new MutationObserver((records) => {
+      const at = performance.now()
+      for (const m of records) {
+        if (!m.addedNodes.length && !m.removedNodes.length) continue
+        const depth = (() => { let d = 0; for (let n: Node | null = m.target; n && n !== el; n = n.parentNode) d++; return d })()
+        w.muts.push({ at, what: `+${m.addedNodes.length}/-${m.removedNodes.length} d${depth} ${describe(m.target)}` })
+      }
+      while (w.muts.length > 25) w.muts.shift()
+    })
+    w.mo.observe(el, { childList: true, subtree: true })
     w.mountTimer = setTimeout(() => {
       if (!el.isConnected) return
       if (el.scrollTop <= TOP_ZONE && el.scrollHeight > el.clientHeight * 3 && performance.now() - lastUserScroll > MOUNT_SETTLE_MS) {
@@ -168,6 +186,7 @@ export function useScrollJumpDiag(o: Options) {
 
   function detach(w: Watched) {
     w.el.removeEventListener('scroll', w.onScroll)
+    w.mo?.disconnect()
     clearTimeout(w.mountTimer)
     w.restore()
     watched.delete(w.el)
@@ -185,6 +204,14 @@ export function useScrollJumpDiag(o: Options) {
     { immediate: true, flush: 'post' },
   )
 
+  /** The jump guard caught (and is undoing) a jump: log what led to it. */
+  function caught(info: Record<string, unknown>) {
+    const w = [...watched.values()].find((x) => x.el.isConnected)
+    if (!w) return
+    note(`guard ${String(info.trigger)}`)
+    report(w, 'guard-caught', Number(info.from), Number(info.to), { guard: info })
+  }
+
   onBeforeUnmount(() => {
     clearInterval(tick)
     for (const w of [...watched.values()]) detach(w)
@@ -192,4 +219,6 @@ export function useScrollJumpDiag(o: Options) {
     for (const t of ['pointerdown', 'click', 'focusin', 'focus', 'blur']) window.removeEventListener(t, onEvent, { capture: true })
     document.removeEventListener('visibilitychange', onVisibility)
   })
+
+  return { caught }
 }

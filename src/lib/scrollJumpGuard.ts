@@ -6,8 +6,10 @@
 // layout — and it stays there once the content is back. The app log
 // (`devdy::scroll_diag`) shows exactly that around turn ends: the reader's
 // scrollTop goes from thousands to 0 with no code setting it and no input from
-// them, while scrollHeight is back to full. Following the stream re-pins on its
-// own; a reader who had scrolled up was left at the top of the window.
+// them, while scrollHeight is back to full. Mostly while following the stream
+// (the reader scrolled down to the end to read): follow re-pins only after the
+// jump has shown and pulled older pages in; a reader who had scrolled up stays
+// at the top of the window.
 
 /** A drop this large, ending this close to the top, is a jump (not a nudge). */
 export const JUMP_MIN_DROP = 800
@@ -26,13 +28,11 @@ export interface JumpCheck {
   msSinceInput: number
   /** A programmatic move (opening a run, jumping to a prompt) is under way. */
   allowed: boolean
-  /** Follow mode re-pins to the bottom on its own. */
-  following: boolean
 }
 
 /** Whether a move to the top is the layout's doing, not the reader's or the app's. */
 export function isUnexplainedJump(c: JumpCheck): boolean {
-  if (c.allowed || c.following) return false
+  if (c.allowed) return false
   if (c.msSinceInput <= INPUT_GRACE_MS) return false
   return c.from - c.to >= JUMP_MIN_DROP && c.to <= TOP_ZONE
 }

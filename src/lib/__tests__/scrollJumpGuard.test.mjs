@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { isUnexplainedJump, canHold, INPUT_GRACE_MS } from '../scrollJumpGuard.ts'
 
-const base = { from: 6611, to: 0, msSinceInput: 10_000, allowed: false, following: false }
+const base = { from: 6611, to: 0, msSinceInput: 10_000, allowed: false }
 
 test('a drop to the top with no input is a jump', () => {
   assert.equal(isUnexplainedJump(base), true)
@@ -16,10 +16,6 @@ test('recent input means the reader moved it', () => {
 
 test('an allowed programmatic move is not a jump', () => {
   assert.equal(isUnexplainedJump({ ...base, allowed: true }), false)
-})
-
-test('following is left to follow mode', () => {
-  assert.equal(isUnexplainedJump({ ...base, following: true }), false)
 })
 
 test('small drops and drops that stop mid-way are not jumps', () => {
