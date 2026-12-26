@@ -582,6 +582,8 @@ function openSurfaceFocused(kind: SurfaceKind, params: Record<string, unknown> =
 // Global listener that mirrors backend-reported active runs into the liveRuns
 // store (see onMounted). Torn down on unmount to avoid a dangling subscription.
 let unlistenProjectsChanged: UnlistenFn | null = null
+let unlistenScale: UnlistenFn | null = null
+let unmounted = false
 let unlistenActivated: UnlistenFn | null = null
 
 // Listeners for a session row / a `tray:act:` row clicked in the menu-bar
@@ -840,6 +842,9 @@ function routeCaptureContext() {
 }
 
 onBeforeUnmount(() => {
+  unmounted = true
+  unlistenScale?.()
+  unlistenScale = null
   unlistenProjectsChanged?.()
   unlistenProjectsChanged = null
   unlistenActivated?.()
@@ -1002,11 +1007,15 @@ async function stepUiScale(direction: -1 | 0 | 1) {
 }
 
 onMounted(async () => {
-  // Every window can show a run: keep the connector warnings of all of them.
-  void claudeConnectorsStore.start()
+  // Only the main window (RunView, Settings, MCP, project screens) and a session
+  // window (its RunView) show connectors; the bare pop-outs never do.
+  if (!isPopoutWindow) void claudeConnectorsStore.start()
   // Every window follows UI scale / reading size changes made in any other.
   void listenScaleSettings((v) => {
     if (appSettings.settings) Object.assign(appSettings.settings, v)
+  }).then((fn) => {
+    if (unmounted) fn?.()
+    else unlistenScale = fn
   })
   if (isPopoutWindow || isSessionWindow) {
     // A project added, removed or renamed from Remote Control or by a run's
