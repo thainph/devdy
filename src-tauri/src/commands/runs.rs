@@ -4392,9 +4392,7 @@ pub(crate) async fn delete_run_tree(
 
 /// Drop the Remote Control audit entries of deleted runs.
 pub(crate) async fn prune_run_audit(db: &sqlx::SqlitePool, run_ids: &[String]) {
-    for id in run_ids {
-        let _ = crate::remote::audit::delete_for_run(db, id).await;
-    }
+    let _ = crate::remote::audit::delete_for_runs(db, run_ids).await;
 }
 
 /// Result of [`delete_run_tree`].
