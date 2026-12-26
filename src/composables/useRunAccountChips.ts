@@ -11,6 +11,8 @@ import { useServersStore, type ProjectServer } from '@/stores/servers'
 import { useAwsAccountsStore } from '@/stores/awsAccounts'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
 import { useCloudflareAccountsStore } from '@/stores/cloudflareAccounts'
+import { useClaudeAccountsStore } from '@/stores/claudeAccounts'
+import { useCodexAccountsStore } from '@/stores/codexAccounts'
 import type { RunCloudflareChip } from '@/components/run/types'
 
 export function useRunAccountChips(deps: {
@@ -25,6 +27,8 @@ export function useRunAccountChips(deps: {
   const awsStore = useAwsAccountsStore()
   const azureStore = useAzureAccountsStore()
   const cloudflareStore = useCloudflareAccountsStore()
+  const claudeStore = useClaudeAccountsStore()
+  const codexAccounts = useCodexAccountsStore()
 
   // GĐ6 (AC3): the project's active git account(s). Shows one badge per linked
   // provider (GitHub first, then GitLab) so both attached accounts are visible.
@@ -208,6 +212,21 @@ export function useRunAccountChips(deps: {
     activeAccounts.value.length + serverChips.value.length + (awsChip.value ? 1 : 0) + (azureChip.value ? 1 : 0) + (cloudflareChip.value ? 1 : 0),
   )
 
+  // The account stores the header badge and the engine banners read; each is
+  // fetched once if not loaded yet (on mount).
+  function ensureAccountStores() {
+    // GĐ6 (AC3): ensure account metadata is available for the header badge.
+    if (ghStore.accounts.length === 0) ghStore.fetch().catch(() => {})
+    if (glStore.accounts.length === 0) glStore.fetch().catch(() => {})
+    if (claudeStore.accounts.length === 0) claudeStore.fetch().catch(() => {})
+    // Codex accounts needed for the not-logged-in banner (status per account).
+    if (codexAccounts.accounts.length === 0) codexAccounts.fetch().catch(() => {})
+    // Header chips: which VPS servers + AWS account this project is wired to.
+    if (awsStore.accounts.length === 0) awsStore.fetch().catch(() => {})
+    if (azureStore.accounts.length === 0) azureStore.fetch().catch(() => {})
+    if (cloudflareStore.accounts.length === 0) cloudflareStore.fetch().catch(() => {})
+  }
+
   return {
     activeAccounts,
     serverChips,
@@ -219,5 +238,6 @@ export function useRunAccountChips(deps: {
     accountCount,
     loadRunGithubAccounts,
     loadProjectServers,
+    ensureAccountStores,
   }
 }

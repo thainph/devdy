@@ -8,12 +8,6 @@ import {
   type ProjectEntry,
 } from '@/stores/runs'
 import { useLiveRunsStore } from '@/stores/liveRuns'
-import { useGithubAccountsStore } from '@/stores/githubAccounts'
-import { useGitlabAccountsStore } from '@/stores/gitlabAccounts'
-import { useAwsAccountsStore } from '@/stores/awsAccounts'
-import { useAzureAccountsStore } from '@/stores/azureAccounts'
-import { useCloudflareAccountsStore } from '@/stores/cloudflareAccounts'
-import { useClaudeAccountsStore } from '@/stores/claudeAccounts'
 import { useCodexAccountsStore } from '@/stores/codexAccounts'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useModelCatalogStore } from '@/stores/modelCatalog'
@@ -115,12 +109,6 @@ const projectStore = useProjectsStore()
 const runsStore = useRunsStore()
 const live = useLiveRunsStore()
 const conductorStore = useConductorStore()
-const ghStore = useGithubAccountsStore()
-const glStore = useGitlabAccountsStore()
-const awsStore = useAwsAccountsStore()
-const azureStore = useAzureAccountsStore()
-const cloudflareStore = useCloudflareAccountsStore()
-const claudeStore = useClaudeAccountsStore()
 const codexAccounts = useCodexAccountsStore()
 const appSettings = useAppSettingsStore()
 const enginesStore = useEnginesStore()
@@ -171,6 +159,7 @@ const {
   accountCount,
   loadRunGithubAccounts,
   loadProjectServers,
+  ensureAccountStores,
 } = useRunAccountChips({ projectId, project, currentRunId })
 
 const activeRunId = computed(() => route.params.runId as string | undefined)
@@ -613,16 +602,7 @@ onMounted(async () => {
   if (projectStore.projects.length === 0) {
     await projectStore.fetchProjects()
   }
-  // GĐ6 (AC3): ensure account metadata is available for the header badge.
-  if (ghStore.accounts.length === 0) ghStore.fetch().catch(() => {})
-  if (glStore.accounts.length === 0) glStore.fetch().catch(() => {})
-  if (claudeStore.accounts.length === 0) claudeStore.fetch().catch(() => {})
-  // Codex accounts needed for the not-logged-in banner (status per account).
-  if (codexAccounts.accounts.length === 0) codexAccounts.fetch().catch(() => {})
-  // Header chips: which VPS servers + AWS account this project is wired to.
-  if (awsStore.accounts.length === 0) awsStore.fetch().catch(() => {})
-  if (azureStore.accounts.length === 0) azureStore.fetch().catch(() => {})
-  if (cloudflareStore.accounts.length === 0) cloudflareStore.fetch().catch(() => {})
+  ensureAccountStores()
   loadProjectServers()
   repos.value = await projectStore.listRepos(projectId.value)
   // Opening the view is the one point where History takes the fresh activity
