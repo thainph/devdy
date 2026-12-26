@@ -89,7 +89,9 @@ fn is_protected_name(name: &std::ffi::OsStr) -> bool {
 /// `path` (inside `root`) has a protected component below `root`.
 fn under_protected(root: &Path, path: &Path) -> bool {
     match path.strip_prefix(root) {
-        Ok(rel) => rel.components().any(|c| matches!(c, Component::Normal(n) if is_protected_name(n))),
+        Ok(rel) => rel
+            .components()
+            .any(|c| matches!(c, Component::Normal(n) if is_protected_name(n))),
         Err(_) => true,
     }
 }
@@ -142,9 +144,14 @@ fn resolve_existing(root: &Path, rel: &str) -> Result<(PathBuf, std::fs::Metadat
 #[cfg(unix)]
 fn same_entry_other_case(a: &Path, a_meta: &std::fs::Metadata, b: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let Ok(b_meta) = std::fs::symlink_metadata(b) else { return false };
+    let Ok(b_meta) = std::fs::symlink_metadata(b) else {
+        return false;
+    };
     let same_inode = a_meta.dev() == b_meta.dev() && a_meta.ino() == b_meta.ino();
-    let same_name = match (a.file_name().and_then(|n| n.to_str()), b.file_name().and_then(|n| n.to_str())) {
+    let same_name = match (
+        a.file_name().and_then(|n| n.to_str()),
+        b.file_name().and_then(|n| n.to_str()),
+    ) {
         (Some(x), Some(y)) => x.to_lowercase() == y.to_lowercase(),
         _ => false,
     };
@@ -233,7 +240,10 @@ async fn parse_project_id_path<'c>(
 /// The idempotency key of a file-op command (its own namespace, so it can
 /// never collide with a chat message's `client_msg_id`).
 fn claim_key(cmd: &CmdPayload) -> Option<String> {
-    cmd.client_msg_id.as_deref().filter(|id| !id.is_empty()).map(|id| format!("fs:{id}"))
+    cmd.client_msg_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(|id| format!("fs:{id}"))
 }
 
 /// Run one of the [`crate::remote::command::FILE_OPS_ACTIONS`]. A command
@@ -277,7 +287,16 @@ async fn finish_file_op(
     match result {
         Err(code) => {
             let reason = format!("{code} {target}");
-            audit::audit(&ctx.db, None, Some(&ctx.room_id), None, action, audit::RESULT_REJECTED, Some(&reason)).await;
+            audit::audit(
+                &ctx.db,
+                None,
+                Some(&ctx.room_id),
+                None,
+                action,
+                audit::RESULT_REJECTED,
+                Some(&reason),
+            )
+            .await;
             command_ack(ctx, cmd, false, Some(code)).await;
             false
         }
@@ -482,8 +501,10 @@ mod tests {
 
     impl Tree {
         fn new(tag: &str) -> Tree {
-            let base = std::env::temp_dir()
-                .join(format!("devdy-remote-fileops-{tag}-{}", uuid::Uuid::new_v4()));
+            let base = std::env::temp_dir().join(format!(
+                "devdy-remote-fileops-{tag}-{}",
+                uuid::Uuid::new_v4()
+            ));
             fs::create_dir_all(base.join("root/src")).unwrap();
             fs::create_dir_all(base.join("outside")).unwrap();
             fs::write(base.join("root/src/main.rs"), "fn main() {}\n").unwrap();
@@ -519,14 +540,21 @@ mod tests {
     #[test]
     fn create_file_already_exists() {
         let t = Tree::new("cf-exists");
-        assert_eq!(create_file_inner(&t.root_str(), "src/main.rs"), Err(ERR_EXISTS));
+        assert_eq!(
+            create_file_inner(&t.root_str(), "src/main.rs"),
+            Err(ERR_EXISTS)
+        );
     }
 
     #[test]
     fn create_file_traversal_blocked() {
         let t = Tree::new("cf-traversal");
         for bad in ["../outside/evil.txt", "../../tmp/x", "src/../../outside/x"] {
-            assert_eq!(create_file_inner(&t.root_str(), bad), Err(ERR_OUTSIDE), "{bad}");
+            assert_eq!(
+                create_file_inner(&t.root_str(), bad),
+                Err(ERR_OUTSIDE),
+                "{bad}"
+            );
         }
     }
 
@@ -534,7 +562,10 @@ mod tests {
     fn create_file_git_dir_blocked() {
         let t = Tree::new("cf-git");
         fs::create_dir_all(t.base.join("root/.git")).unwrap();
-        assert_eq!(create_file_inner(&t.root_str(), ".git/COMMIT_EDITMSG"), Err(ERR_PROTECTED));
+        assert_eq!(
+            create_file_inner(&t.root_str(), ".git/COMMIT_EDITMSG"),
+            Err(ERR_PROTECTED)
+        );
     }
 
     #[test]
@@ -563,15 +594,24 @@ mod tests {
     #[test]
     fn create_dir_traversal_blocked() {
         let t = Tree::new("cd-traversal");
-        assert_eq!(create_dir_inner(&t.root_str(), "../outside/evil"), Err(ERR_OUTSIDE));
-        assert_eq!(create_dir_inner(&t.root_str(), "src/../../../tmp/x"), Err(ERR_OUTSIDE));
+        assert_eq!(
+            create_dir_inner(&t.root_str(), "../outside/evil"),
+            Err(ERR_OUTSIDE)
+        );
+        assert_eq!(
+            create_dir_inner(&t.root_str(), "src/../../../tmp/x"),
+            Err(ERR_OUTSIDE)
+        );
     }
 
     #[test]
     fn create_dir_git_blocked() {
         let t = Tree::new("cd-git");
         // Even if .git doesn't exist, the path is refused.
-        assert_eq!(create_dir_inner(&t.root_str(), ".git/refs"), Err(ERR_PROTECTED));
+        assert_eq!(
+            create_dir_inner(&t.root_str(), ".git/refs"),
+            Err(ERR_PROTECTED)
+        );
     }
 
     // ── rename_inner ─────────────────────────────────────────────────────────
@@ -594,14 +634,20 @@ mod tests {
     #[test]
     fn rename_from_nonexistent() {
         let t = Tree::new("rn-nf");
-        assert_eq!(rename_inner(&t.root_str(), "src/missing.rs", "src/x.rs"), Err(ERR_NOT_FOUND));
+        assert_eq!(
+            rename_inner(&t.root_str(), "src/missing.rs", "src/x.rs"),
+            Err(ERR_NOT_FOUND)
+        );
     }
 
     #[test]
     fn rename_to_existing_target() {
         let t = Tree::new("rn-exists");
         fs::write(t.base.join("root/src/other.rs"), "x").unwrap();
-        assert_eq!(rename_inner(&t.root_str(), "src/main.rs", "src/other.rs"), Err(ERR_EXISTS));
+        assert_eq!(
+            rename_inner(&t.root_str(), "src/main.rs", "src/other.rs"),
+            Err(ERR_EXISTS)
+        );
     }
 
     #[test]
@@ -621,7 +667,10 @@ mod tests {
     fn rename_to_git_dir_blocked() {
         let t = Tree::new("rn-git");
         fs::create_dir_all(t.base.join("root/.git")).unwrap();
-        assert_eq!(rename_inner(&t.root_str(), "src/main.rs", ".git/main.rs"), Err(ERR_PROTECTED));
+        assert_eq!(
+            rename_inner(&t.root_str(), "src/main.rs", ".git/main.rs"),
+            Err(ERR_PROTECTED)
+        );
     }
 
     // ── delete_inner ─────────────────────────────────────────────────────────
@@ -640,14 +689,20 @@ mod tests {
     #[test]
     fn delete_nonexistent() {
         let t = Tree::new("del-nf");
-        assert_eq!(delete_inner(&t.root_str(), "src/gone.rs"), Err(ERR_NOT_FOUND));
+        assert_eq!(
+            delete_inner(&t.root_str(), "src/gone.rs"),
+            Err(ERR_NOT_FOUND)
+        );
     }
 
     #[test]
     fn delete_traversal_blocked() {
         let t = Tree::new("del-traversal");
         assert_eq!(delete_inner(&t.root_str(), "../outside"), Err(ERR_OUTSIDE));
-        assert_eq!(delete_inner(&t.root_str(), "src/../../outside"), Err(ERR_OUTSIDE));
+        assert_eq!(
+            delete_inner(&t.root_str(), "src/../../outside"),
+            Err(ERR_OUTSIDE)
+        );
     }
 
     #[test]
@@ -664,16 +719,28 @@ mod tests {
         let t = Tree::new("sym-out");
         symlink(t.base.join("outside"), t.base.join("root/escape")).unwrap();
         // Through the link: the parent resolves outside the project.
-        assert_eq!(create_file_inner(&t.root_str(), "escape/evil.txt"), Err(ERR_OUTSIDE));
-        assert_eq!(rename_inner(&t.root_str(), "src/main.rs", "escape/main.rs"), Err(ERR_OUTSIDE));
+        assert_eq!(
+            create_file_inner(&t.root_str(), "escape/evil.txt"),
+            Err(ERR_OUTSIDE)
+        );
+        assert_eq!(
+            rename_inner(&t.root_str(), "src/main.rs", "escape/main.rs"),
+            Err(ERR_OUTSIDE)
+        );
         // The link itself is the entry a delete / rename acts on.
         let root = project_root(&t.root_str()).unwrap();
         let (entry, meta) = resolve_existing(&root, "escape").unwrap();
         assert!(meta.file_type().is_symlink());
         assert_eq!(entry, root.join("escape"));
         rename_inner(&t.root_str(), "escape", "moved").unwrap();
-        assert!(fs::symlink_metadata(t.base.join("root/moved")).unwrap().file_type().is_symlink());
-        assert!(t.base.join("outside").is_dir(), "the target directory is untouched");
+        assert!(fs::symlink_metadata(t.base.join("root/moved"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(
+            t.base.join("outside").is_dir(),
+            "the target directory is untouched"
+        );
     }
 
     #[cfg(unix)]
@@ -683,7 +750,10 @@ mod tests {
         let t = Tree::new("sym-file");
         symlink(t.base.join("root/src/main.rs"), t.base.join("root/alias")).unwrap();
         rename_inner(&t.root_str(), "alias", "alias2").unwrap();
-        assert!(fs::symlink_metadata(t.base.join("root/alias2")).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(t.base.join("root/alias2"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert!(t.base.join("root/src/main.rs").is_file());
         // A dangling link is still an entry.
         symlink(t.base.join("root/nowhere"), t.base.join("root/dangling")).unwrap();
@@ -695,13 +765,23 @@ mod tests {
         let t = Tree::new("git-case");
         fs::create_dir_all(t.base.join("root/.git/hooks")).unwrap();
         let r = t.root_str();
-        for bad in [".GIT/hooks/x", ".Git/config", "src/.gIt/x", ".git./x", ".git /x", ".g\u{200C}it/x"] {
+        for bad in [
+            ".GIT/hooks/x",
+            ".Git/config",
+            "src/.gIt/x",
+            ".git./x",
+            ".git /x",
+            ".g\u{200C}it/x",
+        ] {
             assert_eq!(create_file_inner(&r, bad), Err(ERR_PROTECTED), "{bad}");
         }
         assert_eq!(create_dir_inner(&r, ".GIT"), Err(ERR_PROTECTED));
         assert_eq!(delete_inner(&r, ".Git"), Err(ERR_PROTECTED));
         assert_eq!(delete_inner(&r, ".GIT/hooks"), Err(ERR_PROTECTED));
-        assert_eq!(rename_inner(&r, "src/main.rs", ".GIT/hooks/pre-commit"), Err(ERR_PROTECTED));
+        assert_eq!(
+            rename_inner(&r, "src/main.rs", ".GIT/hooks/pre-commit"),
+            Err(ERR_PROTECTED)
+        );
         assert_eq!(rename_inner(&r, ".GIT", "notgit"), Err(ERR_PROTECTED));
         assert!(t.base.join("root/.git/hooks").is_dir());
         assert!(!t.base.join("root/.git/hooks/pre-commit").exists());
@@ -715,9 +795,15 @@ mod tests {
         fs::create_dir_all(t.base.join("root/.git/hooks")).unwrap();
         symlink(t.base.join("root/.git"), t.base.join("root/link")).unwrap();
         let r = t.root_str();
-        assert_eq!(create_file_inner(&r, "link/hooks/pre-commit"), Err(ERR_PROTECTED));
+        assert_eq!(
+            create_file_inner(&r, "link/hooks/pre-commit"),
+            Err(ERR_PROTECTED)
+        );
         assert_eq!(create_dir_inner(&r, "link/x"), Err(ERR_PROTECTED));
-        assert_eq!(rename_inner(&r, "src/main.rs", "link/hooks/pre-commit"), Err(ERR_PROTECTED));
+        assert_eq!(
+            rename_inner(&r, "src/main.rs", "link/hooks/pre-commit"),
+            Err(ERR_PROTECTED)
+        );
         assert_eq!(rename_inner(&r, "link/hooks", "hooks"), Err(ERR_PROTECTED));
         assert_eq!(delete_inner(&r, "link/hooks"), Err(ERR_PROTECTED));
         assert!(!t.base.join("root/.git/hooks/pre-commit").exists());
@@ -729,31 +815,82 @@ mod tests {
     #[test]
     fn engine_and_devdy_config_is_protected_at_any_depth() {
         let t = Tree::new("protected");
-        for d in [".claude/skills", ".codex", ".devdy/uploads", ".devdy/worktrees/w1", ".husky", ".vscode", ".idea", "pkg/.claude"] {
+        for d in [
+            ".claude/skills",
+            ".codex",
+            ".devdy/uploads",
+            ".devdy/worktrees/w1",
+            ".husky",
+            ".vscode",
+            ".idea",
+            "pkg/.claude",
+        ] {
             fs::create_dir_all(t.base.join("root").join(d)).unwrap();
         }
-        for f in [".mcp.json", ".envrc", ".gitmodules", ".gitattributes", ".devdy/uploads/shot.png", "pkg/.mcp.json"] {
+        for f in [
+            ".mcp.json",
+            ".envrc",
+            ".gitmodules",
+            ".gitattributes",
+            ".devdy/uploads/shot.png",
+            "pkg/.mcp.json",
+        ] {
             fs::write(t.base.join("root").join(f), "x").unwrap();
         }
         let r = t.root_str();
         // Create inside / as a protected name, any case, any depth.
         for bad in [
-            ".claude/settings.json", ".CLAUDE/skills/x/SKILL.md", "pkg/.Claude/x", ".codex/config.toml",
-            ".devdy/runs/x.log", ".DEVDY/worktrees/w1/a", ".husky/pre-commit", ".vscode/tasks.json",
-            ".idea/workspace.xml", ".mcp.json", "pkg/.MCP.json", ".envrc", ".Envrc ", ".gitmodules",
-            ".GitAttributes", ".mcp.json.",
+            ".claude/settings.json",
+            ".CLAUDE/skills/x/SKILL.md",
+            "pkg/.Claude/x",
+            ".codex/config.toml",
+            ".devdy/runs/x.log",
+            ".DEVDY/worktrees/w1/a",
+            ".husky/pre-commit",
+            ".vscode/tasks.json",
+            ".idea/workspace.xml",
+            ".mcp.json",
+            "pkg/.MCP.json",
+            ".envrc",
+            ".Envrc ",
+            ".gitmodules",
+            ".GitAttributes",
+            ".mcp.json.",
         ] {
-            assert_eq!(create_file_inner(&r, bad), Err(ERR_PROTECTED), "create {bad}");
+            assert_eq!(
+                create_file_inner(&r, bad),
+                Err(ERR_PROTECTED),
+                "create {bad}"
+            );
         }
         assert_eq!(create_dir_inner(&r, "src/.vscode"), Err(ERR_PROTECTED));
         // Rename from and to.
-        assert_eq!(rename_inner(&r, ".mcp.json", "mcp.json"), Err(ERR_PROTECTED));
-        assert_eq!(rename_inner(&r, "src/main.rs", ".envrc"), Err(ERR_PROTECTED));
-        assert_eq!(rename_inner(&r, "src/main.rs", ".claude/skills/main.rs"), Err(ERR_PROTECTED));
-        assert_eq!(rename_inner(&r, ".devdy/uploads/shot.png", "shot.png"), Err(ERR_PROTECTED), "no moving uploads out");
+        assert_eq!(
+            rename_inner(&r, ".mcp.json", "mcp.json"),
+            Err(ERR_PROTECTED)
+        );
+        assert_eq!(
+            rename_inner(&r, "src/main.rs", ".envrc"),
+            Err(ERR_PROTECTED)
+        );
+        assert_eq!(
+            rename_inner(&r, "src/main.rs", ".claude/skills/main.rs"),
+            Err(ERR_PROTECTED)
+        );
+        assert_eq!(
+            rename_inner(&r, ".devdy/uploads/shot.png", "shot.png"),
+            Err(ERR_PROTECTED),
+            "no moving uploads out"
+        );
         assert_eq!(rename_inner(&r, ".devdy", "devdy"), Err(ERR_PROTECTED));
         // Delete.
-        for bad in [".claude", ".devdy/worktrees/w1", ".gitattributes", "pkg/.mcp.json", ".Idea"] {
+        for bad in [
+            ".claude",
+            ".devdy/worktrees/w1",
+            ".gitattributes",
+            "pkg/.mcp.json",
+            ".Idea",
+        ] {
             assert_eq!(delete_inner(&r, bad), Err(ERR_PROTECTED), "delete {bad}");
         }
         assert!(t.base.join("root/.devdy/uploads/shot.png").is_file());
@@ -772,8 +909,14 @@ mod tests {
         fs::create_dir_all(t.base.join("root/.claude/skills")).unwrap();
         symlink(t.base.join("root/.claude"), t.base.join("root/cfg")).unwrap();
         let r = t.root_str();
-        assert_eq!(create_file_inner(&r, "cfg/skills/evil.md"), Err(ERR_PROTECTED));
-        assert_eq!(rename_inner(&r, "src/main.rs", "cfg/settings.json"), Err(ERR_PROTECTED));
+        assert_eq!(
+            create_file_inner(&r, "cfg/skills/evil.md"),
+            Err(ERR_PROTECTED)
+        );
+        assert_eq!(
+            rename_inner(&r, "src/main.rs", "cfg/settings.json"),
+            Err(ERR_PROTECTED)
+        );
         assert_eq!(delete_inner(&r, "cfg/skills"), Err(ERR_PROTECTED));
         assert!(t.base.join("root/.claude/skills").is_dir());
     }
@@ -781,7 +924,10 @@ mod tests {
     #[test]
     fn rename_directory_into_itself_blocked() {
         let t = Tree::new("mv-self");
-        assert_eq!(rename_inner(&t.root_str(), "src", "src/inner"), Err(ERR_OUTSIDE));
+        assert_eq!(
+            rename_inner(&t.root_str(), "src", "src/inner"),
+            Err(ERR_OUTSIDE)
+        );
     }
 
     #[test]
@@ -794,7 +940,11 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, vec!["Main.rs".to_string()], "case-insensitive volume: {case_insensitive}");
+        assert_eq!(
+            names,
+            vec!["Main.rs".to_string()],
+            "case-insensitive volume: {case_insensitive}"
+        );
     }
 
     /// The command frames the web builds (`fsRenameCmd` etc. in
@@ -818,11 +968,21 @@ mod tests {
     #[test]
     fn audit_names_the_project_and_paths() {
         let cmd = |v: serde_json::Value| -> CmdPayload { serde_json::from_value(v).unwrap() };
-        let rename = cmd(serde_json::json!({ "kind": "cmd", "action": "fs_rename", "project_id": "p1", "from": "a.ts", "to": "src/b.ts" }));
+        let rename = cmd(
+            serde_json::json!({ "kind": "cmd", "action": "fs_rename", "project_id": "p1", "from": "a.ts", "to": "src/b.ts" }),
+        );
         assert_eq!(audit_target("p1", &rename), "p1:a.ts→src/b.ts");
-        let delete = cmd(serde_json::json!({ "kind": "cmd", "action": "fs_delete", "project_id": "p1", "path": "old\nlog.txt" }));
-        assert_eq!(audit_target("p1", &delete), "p1:oldlog.txt", "control characters dropped");
-        let long = cmd(serde_json::json!({ "kind": "cmd", "action": "fs_create_file", "project_id": "p1", "path": "x".repeat(1000) }));
+        let delete = cmd(
+            serde_json::json!({ "kind": "cmd", "action": "fs_delete", "project_id": "p1", "path": "old\nlog.txt" }),
+        );
+        assert_eq!(
+            audit_target("p1", &delete),
+            "p1:oldlog.txt",
+            "control characters dropped"
+        );
+        let long = cmd(
+            serde_json::json!({ "kind": "cmd", "action": "fs_create_file", "project_id": "p1", "path": "x".repeat(1000) }),
+        );
         let t = audit_target("p1", &long);
         assert!(t.ends_with('…') && t.chars().count() == "p1:".len() + AUDIT_PATH_MAX + 1);
     }
@@ -844,13 +1004,25 @@ mod tests {
         let mut idem = IdempotencyGuard::new();
         let key = claim_key(&cmd("m1")).unwrap();
         assert_eq!(idem.begin_message(&key), MessageClaim::Fresh);
-        assert_eq!(idem.begin_message(&key), MessageClaim::InFlight, "a re-send while running");
+        assert_eq!(
+            idem.begin_message(&key),
+            MessageClaim::InFlight,
+            "a re-send while running"
+        );
         idem.finish_message(&key, true);
-        assert_eq!(idem.begin_message(&key), MessageClaim::Delivered, "applied once, acked as duplicate");
+        assert_eq!(
+            idem.begin_message(&key),
+            MessageClaim::Delivered,
+            "applied once, acked as duplicate"
+        );
 
         let failed = claim_key(&cmd("m2")).unwrap();
         assert_eq!(idem.begin_message(&failed), MessageClaim::Fresh);
         idem.finish_message(&failed, false);
-        assert_eq!(idem.begin_message(&failed), MessageClaim::Fresh, "a refused op can be retried");
+        assert_eq!(
+            idem.begin_message(&failed),
+            MessageClaim::Fresh,
+            "a refused op can be retried"
+        );
     }
 }

@@ -70,7 +70,11 @@ pub struct Hlc {
 
 impl Hlc {
     pub fn new(device_id: &str) -> Self {
-        let device: String = device_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+        let device: String = device_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(8)
+            .collect();
         Self {
             device: format!("{device:0<8}"),
             last_ms: 0,
@@ -221,7 +225,10 @@ mod tests {
     fn canonical_json_ignores_key_order_and_hashes_the_same() {
         let a = json!({ "b": 1, "a": { "y": [1, { "q": 2, "p": "x" }], "x": null } });
         let b = json!({ "a": { "x": null, "y": [1, { "p": "x", "q": 2 }] }, "b": 1 });
-        assert_eq!(canonical_json(&a), r#"{"a":{"x":null,"y":[1,{"p":"x","q":2}]},"b":1}"#);
+        assert_eq!(
+            canonical_json(&a),
+            r#"{"a":{"x":null,"y":[1,{"p":"x","q":2}]},"b":1}"#
+        );
         assert_eq!(content_hash(&a), content_hash(&b));
         // Array order is content.
         assert_ne!(content_hash(&json!([1, 2])), content_hash(&json!([2, 1])));
@@ -235,9 +242,15 @@ mod tests {
         let v = json!({ "token": "ghp_x" });
         let k1 = [1u8; 32];
         let k2 = [2u8; 32];
-        assert_eq!(secret_hash(&k1, &v), secret_hash(&k1, &json!({ "token": "ghp_x" })));
+        assert_eq!(
+            secret_hash(&k1, &v),
+            secret_hash(&k1, &json!({ "token": "ghp_x" }))
+        );
         assert_ne!(secret_hash(&k1, &v), secret_hash(&k2, &v));
-        assert_ne!(secret_hash(&k1, &v), secret_hash(&k1, &json!({ "token": "ghp_y" })));
+        assert_ne!(
+            secret_hash(&k1, &v),
+            secret_hash(&k1, &json!({ "token": "ghp_y" }))
+        );
         let h = secret_hash(&k1, &v);
         assert!(h.starts_with("h:") && !h.contains(&content_hash(&v)));
         // RFC 4231 test case 2 ("Jefe"), through the same primitive.
@@ -285,47 +298,83 @@ mod tests {
     // One test per row of the decision table (A = source, B = here).
     #[test]
     fn a_same_keeps_b_whatever_b_did() {
-        assert_eq!(decide(Some("h0"), None, false, Some("h0"), Some("h0"), true), Keep);
-        assert_eq!(decide(Some("h0"), None, false, Some("h0"), Some("hb"), true), Keep);
+        assert_eq!(
+            decide(Some("h0"), None, false, Some("h0"), Some("h0"), true),
+            Keep
+        );
+        assert_eq!(
+            decide(Some("h0"), None, false, Some("h0"), Some("hb"), true),
+            Keep
+        );
     }
 
     #[test]
     fn a_changed_b_same_takes_a() {
-        assert_eq!(decide(Some("h0"), None, false, Some("ha"), Some("h0"), true), Take);
+        assert_eq!(
+            decide(Some("h0"), None, false, Some("ha"), Some("h0"), true),
+            Take
+        );
         // B's own hash right after the last sync counts as "same".
-        assert_eq!(decide(Some("h0"), Some("l0"), false, Some("ha"), Some("l0"), true), Take);
+        assert_eq!(
+            decide(Some("h0"), Some("l0"), false, Some("ha"), Some("l0"), true),
+            Take
+        );
     }
 
     #[test]
     fn both_changed_to_the_same_only_records_the_base() {
-        assert_eq!(decide(Some("h0"), None, false, Some("h1"), Some("h1"), true), RecordBase);
+        assert_eq!(
+            decide(Some("h0"), None, false, Some("h1"), Some("h1"), true),
+            RecordBase
+        );
     }
 
     #[test]
     fn both_changed_differently_is_a_conflict() {
-        assert_eq!(decide(Some("h0"), None, false, Some("ha"), Some("hb"), true), Conflict(BothChanged));
-        assert_eq!(decide(Some("h0"), Some("l0"), false, Some("ha"), Some("h0"), true), Conflict(BothChanged));
+        assert_eq!(
+            decide(Some("h0"), None, false, Some("ha"), Some("hb"), true),
+            Conflict(BothChanged)
+        );
+        assert_eq!(
+            decide(Some("h0"), Some("l0"), false, Some("ha"), Some("h0"), true),
+            Conflict(BothChanged)
+        );
     }
 
     #[test]
     fn a_deleted_b_same_deletes_here() {
-        assert_eq!(decide(Some("h0"), None, false, None, Some("h0"), true), Delete);
+        assert_eq!(
+            decide(Some("h0"), None, false, None, Some("h0"), true),
+            Delete
+        );
     }
 
     #[test]
     fn a_deleted_b_changed_is_a_conflict() {
-        assert_eq!(decide(Some("h0"), None, false, None, Some("hb"), true), Conflict(DeletedThere));
+        assert_eq!(
+            decide(Some("h0"), None, false, None, Some("hb"), true),
+            Conflict(DeletedThere)
+        );
     }
 
     #[test]
     fn a_same_b_deleted_is_asked_unless_kept_deleted_before() {
         // Deleted here, unchanged there: re-created by default (the user can keep it deleted).
-        assert_eq!(decide(Some("h0"), None, false, Some("h0"), None, true), Conflict(MissingHere));
+        assert_eq!(
+            decide(Some("h0"), None, false, Some("h0"), None, true),
+            Conflict(MissingHere)
+        );
         // Kept deleted at an earlier sync (diverged), or a kind a sync never deletes: left alone.
         assert_eq!(decide(Some("h0"), None, true, Some("h0"), None, true), Keep);
-        assert_eq!(decide(Some("h0"), None, false, Some("h0"), None, false), Keep);
+        assert_eq!(
+            decide(Some("h0"), None, false, Some("h0"), None, false),
+            Keep
+        );
         // A changed meanwhile: the user decides (re-create or keep it deleted).
-        assert_eq!(decide(Some("h0"), None, false, Some("ha"), None, true), Conflict(DeletedHere));
+        assert_eq!(
+            decide(Some("h0"), None, false, Some("ha"), None, true),
+            Conflict(DeletedHere)
+        );
         assert_eq!(decide(Some("h0"), None, false, None, None, true), Forget);
     }
 
@@ -336,19 +385,31 @@ mod tests {
 
     #[test]
     fn first_sync_equal_records_the_base() {
-        assert_eq!(decide(None, None, false, Some("h"), Some("h"), true), RecordBase);
+        assert_eq!(
+            decide(None, None, false, Some("h"), Some("h"), true),
+            RecordBase
+        );
     }
 
     #[test]
     fn first_sync_different_is_a_conflict() {
-        assert_eq!(decide(None, None, false, Some("ha"), Some("hb"), true), Conflict(FirstSync));
+        assert_eq!(
+            decide(None, None, false, Some("ha"), Some("hb"), true),
+            Conflict(FirstSync)
+        );
     }
 
     #[test]
     fn only_here_is_never_touched_and_never_deleting_kinds_ignore_deletions() {
         assert_eq!(decide(None, None, false, None, Some("hb"), true), Keep);
-        assert_eq!(decide(Some("h0"), None, false, None, Some("h0"), false), Keep);
-        assert_eq!(decide(Some("h0"), None, false, None, Some("hb"), false), Keep);
+        assert_eq!(
+            decide(Some("h0"), None, false, None, Some("h0"), false),
+            Keep
+        );
+        assert_eq!(
+            decide(Some("h0"), None, false, None, Some("hb"), false),
+            Keep
+        );
     }
 
     #[test]
@@ -363,8 +424,14 @@ mod tests {
         assert_eq!(d(Some("b1"), Some("b1")), RecordBase);
         assert_eq!(d(None, None), Forget);
         // Same base without divergence: the usual automatic take / delete.
-        assert_eq!(decide(Some("a1"), Some("b1"), false, Some("a2"), Some("b1"), true), Take);
-        assert_eq!(decide(Some("a1"), Some("b1"), false, None, Some("b1"), true), Delete);
+        assert_eq!(
+            decide(Some("a1"), Some("b1"), false, Some("a2"), Some("b1"), true),
+            Take
+        );
+        assert_eq!(
+            decide(Some("a1"), Some("b1"), false, None, Some("b1"), true),
+            Delete
+        );
     }
 
     #[test]
@@ -373,12 +440,18 @@ mod tests {
         let now = 10 * day;
         let e = |id: &str, at: i64| (id.to_string(), at);
         // Seven recent ones: the two oldest go.
-        let entries: Vec<(String, i64)> = (0..7).map(|i| e(&format!("r{i}"), now - i * 1000)).collect();
+        let entries: Vec<(String, i64)> = (0..7)
+            .map(|i| e(&format!("r{i}"), now - i * 1000))
+            .collect();
         let mut pruned = entries_to_prune(&entries, now);
         pruned.sort();
         assert_eq!(pruned, vec!["r5".to_string(), "r6".to_string()]);
         // Older than 3 days goes even when there are few.
-        let entries = vec![e("new", now - day), e("edge", now - 3 * day), e("old", now - 3 * day - 1)];
+        let entries = vec![
+            e("new", now - day),
+            e("edge", now - 3 * day),
+            e("old", now - 3 * day - 1),
+        ];
         assert_eq!(entries_to_prune(&entries, now), vec!["old".to_string()]);
         assert!(entries_to_prune(&[], now).is_empty());
     }

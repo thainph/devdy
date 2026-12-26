@@ -259,6 +259,7 @@
     "deliveryFailed": "Host did not receive the response — try again.",
     "rememberNotAllowed": "Cannot be saved as Always.",
     "notFound": "No longer exists on the host.",
+    "wrong_run": "This session no longer exists on the host.",
     "rateLimited": "Too many requests — wait a moment.",
     "forbidden": "That action is not permitted.",
     "pairInvalid": "Link is invalid or expired.",

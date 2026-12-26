@@ -23,7 +23,8 @@ use uuid::Uuid;
 
 use crate::cloudflare::token::{classify_failure, invalidate, runner_for, CfTokenError};
 use crate::cloudflare::wrangler::{
-    self, E1Command, ManagedWranglerStatus, WranglerRunner, CLOUDFLARE_WRANGLER_MISSING, WRANGLER_PIN,
+    self, E1Command, ManagedWranglerStatus, WranglerRunner, CLOUDFLARE_WRANGLER_MISSING,
+    WRANGLER_PIN,
 };
 use crate::cloudflare_sandbox::{self as sandbox, account_lock};
 use crate::db::Db;
@@ -84,7 +85,12 @@ struct WhoamiJson {
 /// `workers:read` scope; `workers_tail:read` is the closest read-only one.
 /// `full` = wrangler's default scope set (no `--scopes`).
 pub fn scopes_for_preset(preset: &str) -> Result<Option<Vec<String>>, String> {
-    const READ: &[&str] = &["account:read", "user:read", "zone:read", "workers_tail:read"];
+    const READ: &[&str] = &[
+        "account:read",
+        "user:read",
+        "zone:read",
+        "workers_tail:read",
+    ];
     const DEPLOY: &[&str] = &[
         "workers:write",
         "workers_scripts:write",
@@ -109,7 +115,9 @@ fn last_validated() -> &'static Mutex<HashMap<String, Vec<CfAccountRef>>> {
 }
 
 fn clean_optional(value: Option<String>) -> Option<String> {
-    value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
 }
 
 fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -124,7 +132,8 @@ fn dir_in(root: &Path, id: &str) -> Result<PathBuf, String> {
     sandbox::account_dir_in(root, id).ok_or_else(|| "invalid Cloudflare account id".to_string())
 }
 
-const SELECT_COLUMNS: &str = "SELECT id, label, auth_method, cf_account_id, cf_account_name, user_email, \
+const SELECT_COLUMNS: &str =
+    "SELECT id, label, auth_method, cf_account_id, cf_account_name, user_email, \
      scopes, wrangler_version, tags, last_validated_at, created_at FROM cloudflare_accounts";
 
 fn row_to_account(row: &sqlx::sqlite::SqliteRow, root: &Path) -> CloudflareAccount {
@@ -161,7 +170,10 @@ async fn fetch_account(db: &Db, root: &Path, id: &str) -> Result<CloudflareAccou
     Ok(row_to_account(&row, root))
 }
 
-pub async fn list_cloudflare_accounts_inner(db: &Db, root: &Path) -> Result<Vec<CloudflareAccount>, String> {
+pub async fn list_cloudflare_accounts_inner(
+    db: &Db,
+    root: &Path,
+) -> Result<Vec<CloudflareAccount>, String> {
     let rows = sqlx::query(&format!("{SELECT_COLUMNS} ORDER BY label COLLATE NOCASE"))
         .fetch_all(db)
         .await
@@ -227,9 +239,9 @@ async fn whoami(runner: &dyn WranglerRunner, dir: &Path) -> Result<WhoamiJson, S
     match parsed {
         Some(w) if out.success && w.logged_in => Ok(w),
         _ => match classify_failure(dir, &out.stderr, chrono::Utc::now()) {
-            CfTokenError::LoginRequired | CfTokenError::RefreshFailed => {
-                Err(login_required("the Cloudflare session expired or was revoked — sign in again"))
-            }
+            CfTokenError::LoginRequired | CfTokenError::RefreshFailed => Err(login_required(
+                "the Cloudflare session expired or was revoked — sign in again",
+            )),
             CfTokenError::Unsupported => Err(format!(
                 "{CLOUDFLARE_WRANGLER_MISSING}: the managed wrangler does not support this command"
             )),
@@ -244,13 +256,19 @@ async fn whoami(runner: &dyn WranglerRunner, dir: &Path) -> Result<WhoamiJson, S
 /// `cloudflare_account_unvalidated` and the user picks again) — it is never
 /// auto-replaced, even by a single visible account. Without a pin, a single
 /// visible account is selected.
-fn selected_cf_account(pinned: Option<&str>, visible: &[CfAccountRef]) -> (Option<String>, Option<String>) {
+fn selected_cf_account(
+    pinned: Option<&str>,
+    visible: &[CfAccountRef],
+) -> (Option<String>, Option<String>) {
     match pinned {
         Some(cur) => match visible.iter().find(|a| a.id == cur) {
             Some(a) => (Some(a.id.clone()), clean_optional(Some(a.name.clone()))),
             None => (None, None),
         },
-        None if visible.len() == 1 => (Some(visible[0].id.clone()), clean_optional(Some(visible[0].name.clone()))),
+        None if visible.len() == 1 => (
+            Some(visible[0].id.clone()),
+            clean_optional(Some(visible[0].name.clone())),
+        ),
         None => (None, None),
     }
 }
@@ -271,7 +289,10 @@ async fn validate_locked(
     let scopes: Option<String> = sandbox::read_auth_config(&dir)
         .and_then(|t| t.get("scopes").and_then(|v| v.as_array()).cloned())
         .map(|a| {
-            let v: Vec<String> = a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+            let v: Vec<String> = a
+                .iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect();
             serde_json::to_string(&v).unwrap_or_default()
         });
     let (cf_id, cf_name) = selected_cf_account(current.cf_account_id.as_deref(), &who.accounts);
@@ -325,9 +346,12 @@ pub async fn cloudflare_login_inner(
     let dir = dir_in(root, id)?;
     let lock = account_lock(id);
     let _guard = lock.lock().await;
-    sandbox::create_account_dir(&dir).map_err(|e| format!("Failed to create the Cloudflare account dir: {e}"))?;
+    sandbox::create_account_dir(&dir)
+        .map_err(|e| format!("Failed to create the Cloudflare account dir: {e}"))?;
     invalidate(id);
-    let out = runner.run(&dir, &E1Command::Login { scopes }, LOGIN_TIMEOUT).await;
+    let out = runner
+        .run(&dir, &E1Command::Login { scopes }, LOGIN_TIMEOUT)
+        .await;
     invalidate(id);
     let out = out?;
     if !out.success || !sandbox::is_logged_in(&dir) {
@@ -337,7 +361,12 @@ pub async fn cloudflare_login_inner(
     fetch_account(db, root, id).await
 }
 
-pub async fn cloudflare_logout_inner(db: &Db, root: &Path, id: &str, runner: &dyn WranglerRunner) -> Result<(), String> {
+pub async fn cloudflare_logout_inner(
+    db: &Db,
+    root: &Path,
+    id: &str,
+    runner: &dyn WranglerRunner,
+) -> Result<(), String> {
     fetch_account(db, root, id).await?;
     let dir = dir_in(root, id)?;
     let lock = account_lock(id);
@@ -349,13 +378,22 @@ pub async fn cloudflare_logout_inner(db: &Db, root: &Path, id: &str, runner: &dy
         // account out of Devdy.
         match runner.run(&dir, &E1Command::Logout, LOGOUT_TIMEOUT).await {
             Ok(out) if out.success => {}
-            Ok(_) => tracing::warn!(account = id, "wrangler logout failed; the session may not be revoked at Cloudflare"),
-            Err(_) => tracing::warn!(account = id, "wrangler logout did not run; the session may not be revoked at Cloudflare"),
+            Ok(_) => tracing::warn!(
+                account = id,
+                "wrangler logout failed; the session may not be revoked at Cloudflare"
+            ),
+            Err(_) => tracing::warn!(
+                account = id,
+                "wrangler logout did not run; the session may not be revoked at Cloudflare"
+            ),
         }
     }
     let local = remove_local_session(&dir);
     invalidate(id);
-    last_validated().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    last_validated()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id);
     local?;
     if sandbox::is_logged_in(&dir) {
         return Err("Cloudflare sign-out failed: the local session is still present".into());
@@ -368,7 +406,10 @@ fn remove_local_session(dir: &Path) -> Result<(), String> {
     match std::fs::remove_file(sandbox::auth_config_path(dir)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Cloudflare sign-out failed: could not remove the local session ({})", e.kind())),
+        Err(e) => Err(format!(
+            "Cloudflare sign-out failed: could not remove the local session ({})",
+            e.kind()
+        )),
     }
 }
 
@@ -391,7 +432,9 @@ pub async fn update_cloudflare_account_inner(
         None => None,
         // Callers resend the current pin with every edit: it was checked when
         // it was set, so a label/tags edit needs no fresh sign-in check.
-        Some(want) if Some(want) == current.cf_account_id.as_deref() => current.cf_account_name.clone(),
+        Some(want) if Some(want) == current.cf_account_id.as_deref() => {
+            current.cf_account_name.clone()
+        }
         Some(want) => {
             let known = last_validated()
                 .lock()
@@ -426,7 +469,11 @@ pub async fn update_cloudflare_account_inner(
 }
 
 /// `app_data_dir` holds the account dir (`None` leaves it on disk).
-pub async fn delete_cloudflare_account_inner(app_data_dir: Option<&Path>, db: &Db, id: &str) -> Result<(), String> {
+pub async fn delete_cloudflare_account_inner(
+    app_data_dir: Option<&Path>,
+    db: &Db,
+    id: &str,
+) -> Result<(), String> {
     delete_cloudflare_account_rows(db, id).await?;
     if let Some(dir) = app_data_dir.and_then(|root| sandbox::account_dir(root, id)) {
         sandbox::remove_account_dir(&dir);
@@ -441,10 +488,12 @@ pub(crate) async fn delete_cloudflare_account_rows(db: &Db, id: &str) -> Result<
     let lock = account_lock(id);
     let _guard = lock.lock().await;
     invalidate(id);
-    let _ = sqlx::query("UPDATE projects SET cloudflare_account_id = NULL WHERE cloudflare_account_id = ?")
-        .bind(id)
-        .execute(db)
-        .await;
+    let _ = sqlx::query(
+        "UPDATE projects SET cloudflare_account_id = NULL WHERE cloudflare_account_id = ?",
+    )
+    .bind(id)
+    .execute(db)
+    .await;
     sqlx::query("DELETE FROM project_cloudflare_accounts WHERE account_id = ?")
         .bind(id)
         .execute(db)
@@ -455,15 +504,22 @@ pub(crate) async fn delete_cloudflare_account_rows(db: &Db, id: &str) -> Result<
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
-    super::project_git_accounts::repair_defaults(db, super::project_git_accounts::CLOUDFLARE, None).await?;
-    last_validated().lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    super::project_git_accounts::repair_defaults(db, super::project_git_accounts::CLOUDFLARE, None)
+        .await?;
+    last_validated()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id);
     Ok(())
 }
 
 // ------------------------------------------------------------- commands --
 
 #[tauri::command]
-pub async fn list_cloudflare_accounts(app: AppHandle, db: State<'_, Db>) -> Result<Vec<CloudflareAccount>, String> {
+pub async fn list_cloudflare_accounts(
+    app: AppHandle,
+    db: State<'_, Db>,
+) -> Result<Vec<CloudflareAccount>, String> {
     list_cloudflare_accounts_inner(db.inner(), &root_of(&app)?).await
 }
 
@@ -493,11 +549,24 @@ pub async fn update_cloudflare_account(
     let _sync = crate::sync_freeze::shared().await?;
     let root = root_of(&app)?;
     let runner = runner_for(&dir_in(&root, &id)?);
-    update_cloudflare_account_inner(db.inner(), &root, &id, label, tags, cf_account_id, runner.as_ref()).await
+    update_cloudflare_account_inner(
+        db.inner(),
+        &root,
+        &id,
+        label,
+        tags,
+        cf_account_id,
+        runner.as_ref(),
+    )
+    .await
 }
 
 #[tauri::command]
-pub async fn delete_cloudflare_account(app: AppHandle, db: State<'_, Db>, id: String) -> Result<(), String> {
+pub async fn delete_cloudflare_account(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+) -> Result<(), String> {
     let _sync = crate::sync_freeze::shared().await?;
     delete_cloudflare_account_inner(app_data_dir(&app).ok().as_deref(), db.inner(), &id).await
 }
@@ -516,7 +585,11 @@ pub async fn cloudflare_login(
 }
 
 #[tauri::command]
-pub async fn cloudflare_logout(app: AppHandle, db: State<'_, Db>, id: String) -> Result<(), String> {
+pub async fn cloudflare_logout(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+) -> Result<(), String> {
     let _sync = crate::sync_freeze::shared().await?;
     let root = root_of(&app)?;
     let runner = runner_for(&dir_in(&root, &id)?);
@@ -555,7 +628,9 @@ pub async fn set_project_cloudflare_account(
 
 #[tauri::command]
 pub async fn managed_wrangler_status(app: AppHandle) -> Result<ManagedWranglerStatus, String> {
-    Ok(wrangler::status_in(&wrangler::tools_dir(&app_data_dir(&app)?)))
+    Ok(wrangler::status_in(&wrangler::tools_dir(&app_data_dir(
+        &app,
+    )?)))
 }
 
 #[tauri::command]
@@ -597,9 +672,14 @@ mod tests {
         assert_eq!(scopes_for_preset("full").unwrap(), None);
         let read = scopes_for_preset("read").unwrap().unwrap();
         assert!(read.contains(&"account:read".to_string()));
-        assert!(!read.iter().any(|s| s.ends_with(":write") || s == "offline_access"));
+        assert!(!read
+            .iter()
+            .any(|s| s.ends_with(":write") || s == "offline_access"));
         let deploy = scopes_for_preset("deploy").unwrap().unwrap();
-        assert!(deploy.contains(&"workers_scripts:write".to_string()) && deploy.contains(&"user:read".to_string()));
+        assert!(
+            deploy.contains(&"workers_scripts:write".to_string())
+                && deploy.contains(&"user:read".to_string())
+        );
         assert!(scopes_for_preset("admin").is_err());
     }
 
@@ -607,21 +687,31 @@ mod tests {
     async fn create_login_validate_and_labels() {
         let db = mem_db().await;
         let root = root();
-        let a = create_cloudflare_account_inner(&db, &root, " Main ", None).await.unwrap();
+        let a = create_cloudflare_account_inner(&db, &root, " Main ", None)
+            .await
+            .unwrap();
         assert_eq!(a.label, "Main");
         assert_eq!(a.auth_method, "oauth");
         assert!(!a.logged_in);
         assert!(root.join(&a.id).join(".wrangler").is_dir());
-        let dup = create_cloudflare_account_inner(&db, &root, "main", None).await.err().unwrap();
+        let dup = create_cloudflare_account_inner(&db, &root, "main", None)
+            .await
+            .err()
+            .unwrap();
         assert!(dup.contains("already exists"), "{dup}");
 
         let w = FakeWrangler::new(Refresh::Fail);
         // Validate before sign-in → the login-required sentinel, no wrangler call.
-        let e = validate_cloudflare_account_inner(&db, &root, &a.id, w.as_ref()).await.err().unwrap();
+        let e = validate_cloudflare_account_inner(&db, &root, &a.id, w.as_ref())
+            .await
+            .err()
+            .unwrap();
         assert!(e.starts_with(CLOUDFLARE_LOGIN_REQUIRED), "{e}");
         assert!(w.other.lock().unwrap().is_empty());
 
-        let acc = cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref()).await.unwrap();
+        let acc = cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref())
+            .await
+            .unwrap();
         assert!(acc.logged_in);
         // The single Cloudflare account is selected automatically.
         assert_eq!(acc.cf_account_id.as_deref(), Some("cf-acc-1"));
@@ -630,14 +720,27 @@ mod tests {
         assert_eq!(acc.wrangler_version.as_deref(), Some(WRANGLER_PIN));
         assert_eq!(acc.scopes, vec!["account:read", "user:read"]);
         let calls = w.other.lock().unwrap().clone();
-        assert!(matches!(&calls[0], E1Command::Login { scopes: Some(s) } if s.contains(&"account:read".to_string())));
+        assert!(
+            matches!(&calls[0], E1Command::Login { scopes: Some(s) } if s.contains(&"account:read".to_string()))
+        );
 
-        let v = validate_cloudflare_account_inner(&db, &root, &a.id, w.as_ref()).await.unwrap();
-        assert_eq!(v.cf_accounts, vec![CfAccountRef { id: "cf-acc-1".into(), name: "Main".into() }]);
+        let v = validate_cloudflare_account_inner(&db, &root, &a.id, w.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(
+            v.cf_accounts,
+            vec![CfAccountRef {
+                id: "cf-acc-1".into(),
+                name: "Main".into()
+            }]
+        );
         // Serialized camelCase as the contract says.
         let json = serde_json::to_value(&v).unwrap();
         assert!(json.get("cfAccounts").is_some());
-        assert!(json["account"].get("cfAccountId").is_some() && json["account"].get("loggedIn").is_some());
+        assert!(
+            json["account"].get("cfAccountId").is_some()
+                && json["account"].get("loggedIn").is_some()
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -647,50 +750,91 @@ mod tests {
     async fn mutations_invalidate_the_token_cache() {
         let db = mem_db().await;
         let root = root();
-        let a = create_cloudflare_account_inner(&db, &root, "Main", None).await.unwrap();
+        let a = create_cloudflare_account_inner(&db, &root, "Main", None)
+            .await
+            .unwrap();
         let dir = root.join(&a.id);
         let w = FakeWrangler::new(Refresh::Fail);
         *w.whoami.lock().unwrap() = r#"{"loggedIn":true,"email":"me@example.com","accounts":[{"id":"cf-1","name":"One"},{"id":"cf-2","name":"Two"}]}"#.into();
-        cloudflare_login_inner(&db, &root, &a.id, "full", w.as_ref()).await.unwrap();
+        cloudflare_login_inner(&db, &root, &a.id, "full", w.as_ref())
+            .await
+            .unwrap();
         let warm = |w: std::sync::Arc<FakeWrangler>, id: String, dir: PathBuf| async move {
-            access_token(&id, &dir, w.as_ref(), chrono::Utc::now).await.unwrap();
+            access_token(&id, &dir, w.as_ref(), chrono::Utc::now)
+                .await
+                .unwrap();
             assert!(is_cached(&id));
         };
 
         // Two Cloudflare accounts: none picked automatically; an unknown one is refused.
         let acc = fetch_account(&db, &root, &a.id).await.unwrap();
         assert_eq!(acc.cf_account_id, None);
-        let e = update_cloudflare_account_inner(&db, &root, &a.id, None, None, Some("cf-9".into()), w.as_ref())
-            .await
-            .err()
-            .unwrap();
+        let e = update_cloudflare_account_inner(
+            &db,
+            &root,
+            &a.id,
+            None,
+            None,
+            Some("cf-9".into()),
+            w.as_ref(),
+        )
+        .await
+        .err()
+        .unwrap();
         assert!(e.contains("not accessible"), "{e}");
 
         warm(w.clone(), a.id.clone(), dir.clone()).await;
-        let acc = update_cloudflare_account_inner(&db, &root, &a.id, None, Some("t".into()), Some("cf-2".into()), w.as_ref())
-            .await
-            .unwrap();
+        let acc = update_cloudflare_account_inner(
+            &db,
+            &root,
+            &a.id,
+            None,
+            Some("t".into()),
+            Some("cf-2".into()),
+            w.as_ref(),
+        )
+        .await
+        .unwrap();
         assert_eq!(acc.cf_account_name.as_deref(), Some("Two"));
         assert!(!is_cached(&a.id), "account change");
 
         warm(w.clone(), a.id.clone(), dir.clone()).await;
         // Label-only update keeps the target and the cache.
-        update_cloudflare_account_inner(&db, &root, &a.id, Some("Renamed".into()), None, Some("cf-2".into()), w.as_ref())
-            .await
-            .unwrap();
+        update_cloudflare_account_inner(
+            &db,
+            &root,
+            &a.id,
+            Some("Renamed".into()),
+            None,
+            Some("cf-2".into()),
+            w.as_ref(),
+        )
+        .await
+        .unwrap();
         assert!(is_cached(&a.id));
 
-        cloudflare_logout_inner(&db, &root, &a.id, w.as_ref()).await.unwrap();
+        cloudflare_logout_inner(&db, &root, &a.id, w.as_ref())
+            .await
+            .unwrap();
         assert!(!is_cached(&a.id), "logout");
         assert!(!sandbox::is_logged_in(&dir));
         assert!(w.other.lock().unwrap().contains(&E1Command::Logout));
 
-        cloudflare_login_inner(&db, &root, &a.id, "deploy", w.as_ref()).await.unwrap();
+        cloudflare_login_inner(&db, &root, &a.id, "deploy", w.as_ref())
+            .await
+            .unwrap();
         warm(w.clone(), a.id.clone(), dir.clone()).await;
-        cloudflare_login_inner(&db, &root, &a.id, "deploy", w.as_ref()).await.unwrap();
+        cloudflare_login_inner(&db, &root, &a.id, "deploy", w.as_ref())
+            .await
+            .unwrap();
         assert!(!is_cached(&a.id), "re-login");
 
-        write_state(&dir, "T", chrono::Utc::now() + chrono::Duration::hours(1), Some("R"));
+        write_state(
+            &dir,
+            "T",
+            chrono::Utc::now() + chrono::Duration::hours(1),
+            Some("R"),
+        );
         warm(w.clone(), a.id.clone(), dir.clone()).await;
         sqlx::query("UPDATE projects SET cloudflare_account_id = ? WHERE id = 'p1'")
             .bind(&a.id)
@@ -699,11 +843,12 @@ mod tests {
             .unwrap();
         delete_cloudflare_account_rows(&db, &a.id).await.unwrap();
         assert!(!is_cached(&a.id), "delete (device-sync path)");
-        let p: Option<String> = sqlx::query("SELECT cloudflare_account_id FROM projects WHERE id = 'p1'")
-            .fetch_one(&db)
-            .await
-            .unwrap()
-            .get(0);
+        let p: Option<String> =
+            sqlx::query("SELECT cloudflare_account_id FROM projects WHERE id = 'p1'")
+                .fetch_one(&db)
+                .await
+                .unwrap()
+                .get(0);
         assert_eq!(p, None);
         assert!(dir.exists(), "rows-only delete keeps the dir");
         let _ = std::fs::remove_dir_all(root);
@@ -715,10 +860,16 @@ mod tests {
     async fn update_with_the_current_pin_skips_validation() {
         let db = mem_db().await;
         let root = root();
-        let a = create_cloudflare_account_inner(&db, &root, "Main", Some("prod".into())).await.unwrap();
+        let a = create_cloudflare_account_inner(&db, &root, "Main", Some("prod".into()))
+            .await
+            .unwrap();
         let w = FakeWrangler::new(Refresh::Fail);
-        cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref()).await.unwrap();
-        cloudflare_logout_inner(&db, &root, &a.id, w.as_ref()).await.unwrap();
+        cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref())
+            .await
+            .unwrap();
+        cloudflare_logout_inner(&db, &root, &a.id, w.as_ref())
+            .await
+            .unwrap();
         let calls = w.other.lock().unwrap().len();
         let acc = update_cloudflare_account_inner(
             &db,
@@ -741,17 +892,32 @@ mod tests {
 
     #[test]
     fn a_pin_the_sign_in_cannot_see_is_dropped() {
-        let r = |id: &str, name: &str| CfAccountRef { id: id.into(), name: name.into() };
+        let r = |id: &str, name: &str| CfAccountRef {
+            id: id.into(),
+            name: name.into(),
+        };
         let two = [r("x", "X"), r("y", "Y")];
-        assert_eq!(selected_cf_account(Some("x"), &two), (Some("x".into()), Some("X".into())));
+        assert_eq!(
+            selected_cf_account(Some("x"), &two),
+            (Some("x".into()), Some("X".into()))
+        );
         // Another user: the old pin goes, the single visible one is NOT taken.
         assert_eq!(selected_cf_account(Some("x"), &[r("y", "Y")]), (None, None));
-        assert_eq!(selected_cf_account(None, &[r("y", "Y")]), (Some("y".into()), Some("Y".into())));
+        assert_eq!(
+            selected_cf_account(None, &[r("y", "Y")]),
+            (Some("y".into()), Some("Y".into()))
+        );
         assert_eq!(selected_cf_account(None, &two), (None, None));
         assert_eq!(selected_cf_account(Some("x"), &[]), (None, None));
         // An empty Cloudflare account name is stored as NULL, not ''.
-        assert_eq!(selected_cf_account(None, &[r("y", " ")]), (Some("y".into()), None));
-        assert_eq!(selected_cf_account(Some("x"), &[r("x", "")]), (Some("x".into()), None));
+        assert_eq!(
+            selected_cf_account(None, &[r("y", " ")]),
+            (Some("y".into()), None)
+        );
+        assert_eq!(
+            selected_cf_account(Some("x"), &[r("x", "")]),
+            (Some("x".into()), None)
+        );
     }
 
     /// Re-login as another Cloudflare user (A sees X, B only Y) clears the pin.
@@ -759,19 +925,31 @@ mod tests {
     async fn relogin_as_another_user_clears_the_pin() {
         let db = mem_db().await;
         let root = root();
-        let a = create_cloudflare_account_inner(&db, &root, "Main", None).await.unwrap();
+        let a = create_cloudflare_account_inner(&db, &root, "Main", None)
+            .await
+            .unwrap();
         let w = FakeWrangler::new(Refresh::Fail);
-        *w.whoami.lock().unwrap() = r#"{"loggedIn":true,"email":"a@example.com","accounts":[{"id":"cf-x","name":"X"}]}"#.into();
-        let acc = cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref()).await.unwrap();
+        *w.whoami.lock().unwrap() =
+            r#"{"loggedIn":true,"email":"a@example.com","accounts":[{"id":"cf-x","name":"X"}]}"#
+                .into();
+        let acc = cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref())
+            .await
+            .unwrap();
         assert_eq!(acc.cf_account_id.as_deref(), Some("cf-x"));
-        *w.whoami.lock().unwrap() = r#"{"loggedIn":true,"email":"b@example.com","accounts":[{"id":"cf-y","name":"Y"}]}"#.into();
-        let acc = cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref()).await.unwrap();
+        *w.whoami.lock().unwrap() =
+            r#"{"loggedIn":true,"email":"b@example.com","accounts":[{"id":"cf-y","name":"Y"}]}"#
+                .into();
+        let acc = cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref())
+            .await
+            .unwrap();
         assert_eq!(acc.cf_account_id, None);
         assert_eq!(acc.cf_account_name, None);
         assert_eq!(acc.user_email.as_deref(), Some("b@example.com"));
         // A later explicit Validate with no pin applies the usual rule: the
         // only visible account is selected.
-        let v = validate_cloudflare_account_inner(&db, &root, &a.id, w.as_ref()).await.unwrap();
+        let v = validate_cloudflare_account_inner(&db, &root, &a.id, w.as_ref())
+            .await
+            .unwrap();
         assert_eq!(v.account.cf_account_id.as_deref(), Some("cf-y"));
         let _ = std::fs::remove_dir_all(root);
     }
@@ -781,13 +959,20 @@ mod tests {
     async fn logout_revoke_failure_still_signs_out_locally() {
         let db = mem_db().await;
         let root = root();
-        let a = create_cloudflare_account_inner(&db, &root, "Main", None).await.unwrap();
+        let a = create_cloudflare_account_inner(&db, &root, "Main", None)
+            .await
+            .unwrap();
         let w = FakeWrangler::new(Refresh::Fail);
-        cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref()).await.unwrap();
-        w.logout_fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref())
+            .await
+            .unwrap();
+        w.logout_fails
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let dir = root.join(&a.id);
         assert!(sandbox::is_logged_in(&dir));
-        cloudflare_logout_inner(&db, &root, &a.id, w.as_ref()).await.unwrap();
+        cloudflare_logout_inner(&db, &root, &a.id, w.as_ref())
+            .await
+            .unwrap();
         assert!(!sandbox::is_logged_in(&dir));
         assert!(w.other.lock().unwrap().contains(&E1Command::Logout));
         let _ = std::fs::remove_dir_all(root);
@@ -799,12 +984,20 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let db = mem_db().await;
         let root = root();
-        let a = create_cloudflare_account_inner(&db, &root, "Main", None).await.unwrap();
+        let a = create_cloudflare_account_inner(&db, &root, "Main", None)
+            .await
+            .unwrap();
         let w = FakeWrangler::new(Refresh::Fail);
-        cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref()).await.unwrap();
-        w.logout_fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref())
+            .await
+            .unwrap();
+        w.logout_fails
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let dir = root.join(&a.id);
-        let cfg_dir = sandbox::auth_config_path(&dir).parent().unwrap().to_path_buf();
+        let cfg_dir = sandbox::auth_config_path(&dir)
+            .parent()
+            .unwrap()
+            .to_path_buf();
         let before = std::fs::metadata(&cfg_dir).unwrap().permissions();
         std::fs::set_permissions(&cfg_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
         let r = cloudflare_logout_inner(&db, &root, &a.id, w.as_ref()).await;
@@ -820,13 +1013,25 @@ mod tests {
     async fn update_never_stores_an_empty_account_name() {
         let db = mem_db().await;
         let root = root();
-        let a = create_cloudflare_account_inner(&db, &root, "Main", None).await.unwrap();
-        let w = FakeWrangler::new(Refresh::Fail);
-        *w.whoami.lock().unwrap() = r#"{"loggedIn":true,"email":"me@example.com","accounts":[{"id":"cf-1","name":""},{"id":"cf-2","name":"Two"}]}"#.into();
-        cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref()).await.unwrap();
-        let acc = update_cloudflare_account_inner(&db, &root, &a.id, None, None, Some("cf-1".into()), w.as_ref())
+        let a = create_cloudflare_account_inner(&db, &root, "Main", None)
             .await
             .unwrap();
+        let w = FakeWrangler::new(Refresh::Fail);
+        *w.whoami.lock().unwrap() = r#"{"loggedIn":true,"email":"me@example.com","accounts":[{"id":"cf-1","name":""},{"id":"cf-2","name":"Two"}]}"#.into();
+        cloudflare_login_inner(&db, &root, &a.id, "read", w.as_ref())
+            .await
+            .unwrap();
+        let acc = update_cloudflare_account_inner(
+            &db,
+            &root,
+            &a.id,
+            None,
+            None,
+            Some("cf-1".into()),
+            w.as_ref(),
+        )
+        .await
+        .unwrap();
         assert_eq!(acc.cf_account_id.as_deref(), Some("cf-1"));
         assert_eq!(acc.cf_account_name, None);
         let _ = std::fs::remove_dir_all(root);

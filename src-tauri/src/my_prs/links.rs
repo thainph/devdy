@@ -27,7 +27,11 @@ pub struct PrRef {
 
 impl PrRef {
     pub fn new(owner: &str, repo: &str, number: u64) -> PrRef {
-        PrRef { owner: owner.to_lowercase(), repo: repo.to_lowercase(), number }
+        PrRef {
+            owner: owner.to_lowercase(),
+            repo: repo.to_lowercase(),
+            number,
+        }
     }
 }
 
@@ -48,7 +52,9 @@ pub fn pr_urls(text: &str) -> Vec<PrRef> {
             continue;
         };
         let valid = |s: &str| !s.is_empty() && !s.starts_with('.');
-        let Ok(number) = number.parse::<u64>() else { continue };
+        let Ok(number) = number.parse::<u64>() else {
+            continue;
+        };
         if valid(owner) && valid(repo) && number > 0 {
             let pr = PrRef::new(owner, repo, number);
             if !out.contains(&pr) {
@@ -120,13 +126,18 @@ fn program(word: &str) -> &str {
 fn creates_pr(line: &str) -> bool {
     simple_commands(line).iter().any(|words| {
         let mut rest = words.iter().map(String::as_str).skip_while(|w| {
-            w.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+            w.split_once('=').is_some_and(|(name, _)| {
+                !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
         });
-        let Some(first) = rest.next() else { return false };
+        let Some(first) = rest.next() else {
+            return false;
+        };
         match program(first) {
             "gh" => {
                 // `--repo=o/r` / `-Ro/r` carry their value: dropped whole.
-                let mut args = rest.filter(|w| (!w.starts_with("--repo=") && !w.starts_with("-R")) || *w == "-R");
+                let mut args = rest
+                    .filter(|w| (!w.starts_with("--repo=") && !w.starts_with("-R")) || *w == "-R");
                 // Skip global flags before the subcommand (`-R o/r`, `--repo o/r`).
                 let mut sub = Vec::new();
                 while let Some(w) = args.next() {
@@ -191,8 +202,14 @@ impl PrCreateWatch {
         for b in blocks(v, "assistant") {
             let is_bash = b.get("type").and_then(Value::as_str) == Some("tool_use")
                 && b.get("name").and_then(Value::as_str) == Some("Bash");
-            let command = b.pointer("/input/command").and_then(Value::as_str).unwrap_or_default();
-            if let (true, Some(id)) = (is_bash && creates_pr(command), b.get("id").and_then(Value::as_str)) {
+            let command = b
+                .pointer("/input/command")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if let (true, Some(id)) = (
+                is_bash && creates_pr(command),
+                b.get("id").and_then(Value::as_str),
+            ) {
                 self.pending.insert(id.to_string());
             }
         }
@@ -204,8 +221,11 @@ impl PrCreateWatch {
             if b.get("type").and_then(Value::as_str) != Some("tool_result") {
                 continue;
             }
-            let Some(id) = b.get("tool_use_id").and_then(Value::as_str) else { continue };
-            if !self.pending.remove(id) || b.get("is_error").and_then(Value::as_bool) == Some(true) {
+            let Some(id) = b.get("tool_use_id").and_then(Value::as_str) else {
+                continue;
+            };
+            if !self.pending.remove(id) || b.get("is_error").and_then(Value::as_bool) == Some(true)
+            {
                 continue;
             }
             // `gh pr create` ends its output with the new PR's URL; earlier
@@ -256,7 +276,9 @@ pub async fn record_created(db: &Db, run_id: &str, prs: &[PrRef]) -> bool {
 pub(super) async fn link_branches(db: &Db, items: &[MyPrItem]) -> bool {
     let mut added = false;
     for i in items {
-        let Some(branch) = i.head_ref.as_deref().filter(|b| !b.is_empty()) else { continue };
+        let Some(branch) = i.head_ref.as_deref().filter(|b| !b.is_empty()) else {
+            continue;
+        };
         let pr = PrRef::new(&i.owner, &i.repo, i.number);
         let done = sqlx::query(
             "INSERT INTO run_pr_links (run_id, owner, repo, pr_number, source, created_at)
@@ -315,7 +337,10 @@ pub async fn sessions(db: &Db, pr: &PrRef) -> Result<Vec<MyPrSession>, String> {
 }
 
 /// A live run is `running`, whatever the DB said when it was read.
-pub async fn with_live_status(registry: &RunRegistry, mut list: Vec<MyPrSession>) -> Vec<MyPrSession> {
+pub async fn with_live_status(
+    registry: &RunRegistry,
+    mut list: Vec<MyPrSession>,
+) -> Vec<MyPrSession> {
     let reg = registry.lock().await;
     for s in &mut list {
         if reg.contains_key(&s.run_id) {
@@ -330,7 +355,9 @@ pub(super) async fn attach_sessions(db: &Db, registry: &RunRegistry, items: &mut
     for i in items.iter_mut() {
         let pr = PrRef::new(&i.owner, &i.repo, i.number);
         let found = sessions(db, &pr).await.unwrap_or_default();
-        i.session = with_live_status(registry, found.into_iter().take(1).collect()).await.pop();
+        i.session = with_live_status(registry, found.into_iter().take(1).collect())
+            .await
+            .pop();
     }
 }
 
@@ -385,7 +412,11 @@ pub async fn unlink(db: &Db, run_id: &str, pr: &PrRef) -> Result<(), String> {
 
 /// `body` as a quoted block under a list item.
 fn quoted(body: &str) -> String {
-    body.trim().lines().map(|l| format!("   > {l}")).collect::<Vec<_>>().join("\n")
+    body.trim()
+        .lines()
+        .map(|l| format!("   > {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The message that asks a session to address the PR's review feedback:
@@ -400,7 +431,11 @@ pub fn feedback_prompt(i: &MyPrItem) -> String {
         i.number,
         i.title,
         i.html_url,
-        if branch.is_empty() { String::new() } else { format!(", branch `{branch}`") },
+        if branch.is_empty() {
+            String::new()
+        } else {
+            format!(", branch `{branch}`")
+        },
     );
     if !i.change_requests.is_empty() {
         out.push_str("\n## Changes requested\n");
@@ -417,8 +452,17 @@ pub fn feedback_prompt(i: &MyPrItem) -> String {
                 (Some(p), None) => p.clone(),
                 _ => "(PR conversation)".to_string(),
             };
-            let link = t.url.as_deref().map(|u| format!(" ({u})")).unwrap_or_default();
-            out.push_str(&format!("{}. {place} — @{}{link}:\n{}\n", n + 1, t.author, quoted(&t.body)));
+            let link = t
+                .url
+                .as_deref()
+                .map(|u| format!(" ({u})"))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "{}. {place} — @{}{link}:\n{}\n",
+                n + 1,
+                t.author,
+                quoted(&t.body)
+            ));
         }
         let more = (i.unresolved_count as usize).saturating_sub(threads.len());
         if more > 0 {
@@ -472,15 +516,26 @@ mod tests {
             pr_urls("Created https://github.com/Acme/Web.app/pull/412\nsee https://github.com/acme/web.app/pull/412."),
             vec![PrRef::new("acme", "web.app", 412)],
         );
-        assert_eq!(pr_urls("https://github.com/a/b/issues/3 https://github.com/a/b/pull/x"), vec![]);
-        assert_eq!(pr_urls("(https://github.com/o-1/r_2/pull/9)"), vec![PrRef::new("o-1", "r_2", 9)]);
-        assert_eq!(pr_urls("https://github.com/o/r/pull/0 https://github.com/o/pull/3"), vec![]);
+        assert_eq!(
+            pr_urls("https://github.com/a/b/issues/3 https://github.com/a/b/pull/x"),
+            vec![]
+        );
+        assert_eq!(
+            pr_urls("(https://github.com/o-1/r_2/pull/9)"),
+            vec![PrRef::new("o-1", "r_2", 9)]
+        );
+        assert_eq!(
+            pr_urls("https://github.com/o/r/pull/0 https://github.com/o/pull/3"),
+            vec![]
+        );
     }
 
     #[test]
     fn gh_pr_create_is_a_command() {
         assert!(creates_pr("gh pr create --fill"));
-        assert!(creates_pr("git push -u origin HEAD && gh pr create --title x --body y"));
+        assert!(creates_pr(
+            "git push -u origin HEAD && gh pr create --title x --body y"
+        ));
         assert!(creates_pr("/bin/zsh -lc \"gh pr create --draft\""));
         assert!(creates_pr("/opt/homebrew/bin/gh pr create"));
         assert!(creates_pr("GH_PROMPT_DISABLED=1 gh pr create --fill"));
@@ -509,18 +564,31 @@ mod tests {
         // Another tool's result is not this one's.
         assert!(w.see(&result("z", json!(url))).is_empty());
         // Claude: content as text blocks.
-        assert_eq!(w.see(&result("b", json!([{ "type": "text", "text": url }]))), vec![PrRef::new("acme", "web", 7)]);
+        assert_eq!(
+            w.see(&result("b", json!([{ "type": "text", "text": url }]))),
+            vec![PrRef::new("acme", "web", 7)]
+        );
         assert!(w.see(&result("b", json!(url))).is_empty(), "once");
         // Codex (Claude-shaped by sidecar-codex): a plain string, shell-wrapped command.
         w.see(&call("c", "/bin/zsh -lc 'gh pr create --title t --body b'"));
-        assert_eq!(w.see(&result("c", json!(format!("{url}\n")))), vec![PrRef::new("acme", "web", 7)]);
+        assert_eq!(
+            w.see(&result("c", json!(format!("{url}\n")))),
+            vec![PrRef::new("acme", "web", 7)]
+        );
         // Only the URL it ends with is the new PR's.
         w.see(&call("e", "gh pr create --fill"));
-        let printed = "Warning: see https://github.com/acme/web/pull/3\nhttps://github.com/acme/web/pull/8\n";
-        assert_eq!(w.see(&result("e", json!(printed))), vec![PrRef::new("acme", "web", 8)]);
+        let printed =
+            "Warning: see https://github.com/acme/web/pull/3\nhttps://github.com/acme/web/pull/8\n";
+        assert_eq!(
+            w.see(&result("e", json!(printed))),
+            vec![PrRef::new("acme", "web", 8)]
+        );
         // A failed create links nothing.
         w.see(&call("d", "gh pr create"));
-        let mut failed = result("d", json!("a pull request already exists: https://github.com/acme/web/pull/7"));
+        let mut failed = result(
+            "d",
+            json!("a pull request already exists: https://github.com/acme/web/pull/7"),
+        );
         failed["message"]["content"][0]["is_error"] = json!(true);
         assert!(w.see(&failed).is_empty());
     }
@@ -556,7 +624,13 @@ mod tests {
         }
     }
 
-    fn thread(author: &str, is_bot: bool, path: Option<&str>, line: Option<u64>, body: &str) -> MyPrThread {
+    fn thread(
+        author: &str,
+        is_bot: bool,
+        path: Option<&str>,
+        line: Option<u64>,
+        body: &str,
+    ) -> MyPrThread {
         MyPrThread {
             author: author.into(),
             is_bot,
@@ -587,7 +661,9 @@ mod tests {
         assert!(p.contains("acme/web#7 \"Fix login\""));
         assert!(p.contains("branch `fix/login`"));
         assert!(p.contains("1. @bob:\n   > Split this up\n   > please"));
-        assert!(p.contains("1. src/a.rs:12 — @ann (https://github.com/acme/web/pull/7#r1):\n   > Off by one?"));
+        assert!(p.contains(
+            "1. src/a.rs:12 — @ann (https://github.com/acme/web/pull/7#r1):\n   > Off by one?"
+        ));
         assert!(p.contains("2. (PR conversation) — @cid"));
         assert!(!p.contains("style"), "bot threads are left out");
         assert!(p.contains("1 more unresolved thread(s)"));
@@ -632,7 +708,9 @@ mod tests {
     }
 
     fn ids(list: &[MyPrSession]) -> Vec<(&str, &str)> {
-        list.iter().map(|s| (s.run_id.as_str(), s.source.as_str())).collect()
+        list.iter()
+            .map(|s| (s.run_id.as_str(), s.source.as_str()))
+            .collect()
     }
 
     #[tokio::test]
@@ -651,7 +729,10 @@ mod tests {
         assert_eq!(sessions(&db, &pr).await.unwrap().len(), 1);
 
         record_created(&db, "maker", &[pr.clone()]).await;
-        assert_eq!(ids(&sessions(&db, &pr).await.unwrap()), [("maker", "created"), ("new", "branch")]);
+        assert_eq!(
+            ids(&sessions(&db, &pr).await.unwrap()),
+            [("maker", "created"), ("new", "branch")]
+        );
 
         // Unlinked: neither detection brings it back, nor links another run
         // of the branch's worktree — the user decided about this PR.
@@ -670,10 +751,16 @@ mod tests {
         let mut items = [item()];
         attach_sessions(&db, &registry, &mut items).await;
         let s = items[0].session.as_ref().unwrap();
-        assert_eq!((s.run_id.as_str(), s.status.as_str(), s.project_id.as_str()), ("new", "done", "p"));
+        assert_eq!(
+            (s.run_id.as_str(), s.status.as_str(), s.project_id.as_str()),
+            ("new", "done", "p")
+        );
 
         // Deleting the run drops its links.
-        sqlx::query("DELETE FROM runs WHERE id = 'new'").execute(&db).await.unwrap();
+        sqlx::query("DELETE FROM runs WHERE id = 'new'")
+            .execute(&db)
+            .await
+            .unwrap();
         assert!(sessions(&db, &pr).await.unwrap().is_empty());
     }
 }

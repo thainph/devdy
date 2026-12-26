@@ -127,14 +127,36 @@ pub fn next_generation() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Per-run handover gates (see [`handover_gate`]).
+static HANDOVER_GATES: LazyLock<StdMutex<HashMap<String, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+/// Past this many remembered gates, the ones nobody holds or waits on are
+/// dropped (a fresh one is made on the next use — nothing is lost: an unheld
+/// gate carries no state).
+const MAX_HANDOVER_GATES: usize = 1024;
+
 /// Serializes a turn's end (unregister → final status → `run:done`) with the
-/// registration of the next turn of any run, so a following `run:activated`
-/// can never overtake the previous turn's `run:done`. Unlike the registry lock
-/// it is safe to hold across the final DB write: nothing else (input, cancel,
-/// permission answers, listings) waits on it. Lock order: this, then registry.
-pub fn handover_gate() -> &'static Mutex<()> {
-    static GATE: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-    &GATE
+/// registration of the run's next turn, so its `run:activated` can never
+/// overtake the previous turn's `run:done`, the previous turn's final status
+/// write can't land on top of the next turn's `running`, and a log record
+/// appended for an idle run can't race the run going live or finishing.
+/// Every one of those is about a single run id (events, the `runs` row, the
+/// log file and the warm slot are all keyed by it), so the gate is per run:
+/// one run's slow turn end never queues the starts and ends of the others.
+/// Unlike the registry lock it is safe to hold across the final DB write:
+/// nothing else (input, cancel, permission answers, listings) waits on it.
+/// Lock order: this, then registry.
+pub async fn handover_gate(run_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    let gate = {
+        let mut map = HANDOVER_GATES.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_HANDOVER_GATES {
+            // Held or awaited gates have clones outside the map: keep those.
+            map.retain(|_, g| Arc::strong_count(g) > 1);
+        }
+        map.entry(run_id.to_string()).or_default().clone()
+    };
+    gate.lock_owned().await
 }
 
 /// Run ids a start/resume is currently launching (claimed, not yet
@@ -386,7 +408,10 @@ mod generation_tests {
     async fn only_one_launch_of_a_run_holds_the_claim() {
         let registry = new_registry();
         let claim = claim_run(&registry, "claim-r").await.expect("first launch");
-        assert!(claim_run(&registry, "claim-r").await.is_none(), "racing launch");
+        assert!(
+            claim_run(&registry, "claim-r").await.is_none(),
+            "racing launch"
+        );
         assert!(claim_run(&registry, "claim-other").await.is_some());
         // Registered, then the claim released: still refused while live.
         try_register(&mut *registry.lock().await, "claim-r", handles(1));

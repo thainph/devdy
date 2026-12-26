@@ -31,11 +31,21 @@ struct ModelPrice {
 }
 
 const fn claude(input: f64, output: f64, cache_read: f64) -> ModelPrice {
-    ModelPrice { input, output, cache_write: input * 1.25, cache_read }
+    ModelPrice {
+        input,
+        output,
+        cache_write: input * 1.25,
+        cache_read,
+    }
 }
 
 const fn openai(input: f64, output: f64, cache_read: f64) -> ModelPrice {
-    ModelPrice { input, output, cache_write: input, cache_read }
+    ModelPrice {
+        input,
+        output,
+        cache_write: input,
+        cache_read,
+    }
 }
 
 /// First matching substring wins, so more specific ids come first (e.g.
@@ -113,7 +123,10 @@ mod tests {
         assert_eq!(price_for("claude-opus-5-5[1m]"), claude(4.0, 20.0, 0.20));
         assert_eq!(price_for("claude-opus-5[1m]"), claude(5.0, 25.0, 0.50));
         assert_eq!(price_for("claude-opus-4-8"), claude(5.0, 25.0, 0.50));
-        assert_eq!(price_for("claude-opus-4-1-20250805"), claude(15.0, 75.0, 1.50));
+        assert_eq!(
+            price_for("claude-opus-4-1-20250805"),
+            claude(15.0, 75.0, 1.50)
+        );
         assert_eq!(price_for("claude-fable-5-1"), claude(10.0, 50.0, 0.25));
         assert_eq!(price_for("claude-fable-5"), claude(10.0, 50.0, 1.0));
         assert_eq!(price_for("claude-sonnet-5-5"), claude(2.0, 10.0, 0.20));
@@ -136,7 +149,13 @@ mod tests {
     #[test]
     fn estimate_sums_categories() {
         // 1M of each category on Opus 5.5: 4 + 20 + 5 + 0.2.
-        let c = estimate_cost("claude-opus-5-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000);
+        let c = estimate_cost(
+            "claude-opus-5-5",
+            1_000_000,
+            1_000_000,
+            1_000_000,
+            1_000_000,
+        );
         assert!((c - 29.2).abs() < 1e-9);
     }
 }

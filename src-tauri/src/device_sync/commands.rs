@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::db::Db;
+use crate::device_sync::apply::{self, HistoryEntry, SyncReport, UndoReport};
 use crate::device_sync::bundle::{open_sync_bundle, SyncCategories};
 use crate::device_sync::items::Category;
-use crate::device_sync::apply::{self, HistoryEntry, SyncReport, UndoReport};
 use crate::device_sync::plan::{self, prepare_plan, ApplyEnv, PlanSummary, Side};
 use crate::device_sync::transport::{self, OnlineDevice, Phase, Progress, Puller};
 use crate::remote;
@@ -118,7 +118,8 @@ async fn wait_guard() -> PullGuard {
 }
 
 fn undo_save(id: &str, json: &str) -> Result<(), String> {
-    crate::secrets::set_device_sync_undo(&[(id.to_string(), json.to_string())]).map_err(|e| format!("keychain: {e}"))
+    crate::secrets::set_device_sync_undo(&[(id.to_string(), json.to_string())])
+        .map_err(|e| format!("keychain: {e}"))
 }
 
 fn undo_forget(ids: &[String]) {
@@ -152,9 +153,11 @@ pub const ERR_PASSWORD_REQUIRED: &str = "password_required";
 /// (Keychain; never the values).
 #[tauri::command]
 pub async fn device_sync_saved_keys() -> Result<Vec<String>, String> {
-    Ok(tokio::task::spawn_blocking(crate::secrets::device_sync_key_ids)
-        .await
-        .unwrap_or_default())
+    Ok(
+        tokio::task::spawn_blocking(crate::secrets::device_sync_key_ids)
+            .await
+            .unwrap_or_default(),
+    )
 }
 
 /// Forget the remembered master password of `device_id`.
@@ -207,11 +210,19 @@ async fn pull_key(device_id: &str, password: String) -> Result<([u8; 32], KeySou
 }
 
 /// Remember / forget the key after a pull, as [`key_after_pull`] says.
-async fn settle_key(device_id: &str, psk: [u8; 32], source: KeySource, remember: bool, outcome: Result<(), &str>) {
+async fn settle_key(
+    device_id: &str,
+    psk: [u8; 32],
+    source: KeySource,
+    remember: bool,
+    outcome: Result<(), &str>,
+) {
     match key_after_pull(source, remember, outcome) {
         Some(true) => {
             let id = device_id.to_string();
-            let saved = tokio::task::spawn_blocking(move || crate::secrets::set_device_sync_key(&id, &psk)).await;
+            let saved =
+                tokio::task::spawn_blocking(move || crate::secrets::set_device_sync_key(&id, &psk))
+                    .await;
             if !matches!(saved, Ok(Ok(()))) {
                 // The pull itself succeeded; only remembering failed.
                 tracing::warn!(event = "device_sync_key_save_failed");
@@ -219,7 +230,9 @@ async fn settle_key(device_id: &str, psk: [u8; 32], source: KeySource, remember:
         }
         Some(false) => {
             let id = device_id.to_string();
-            let _ = tokio::task::spawn_blocking(move || crate::secrets::delete_device_sync_key(&id)).await;
+            let _ =
+                tokio::task::spawn_blocking(move || crate::secrets::delete_device_sync_key(&id))
+                    .await;
         }
         None => {}
     }
@@ -251,7 +264,15 @@ pub async fn device_sync_analyze(
 ) -> Result<PlanSummary, String> {
     let remember = remember.unwrap_or(true);
     let (psk, source) = pull_key(&device_id, password.unwrap_or_default()).await?;
-    let result = analyze_with_key(&app, db.inner(), &device_id, &categories, &psk, source_alias).await;
+    let result = analyze_with_key(
+        &app,
+        db.inner(),
+        &device_id,
+        &categories,
+        &psk,
+        source_alias,
+    )
+    .await;
     // Only the pull proves the key; an error after it (local read) says nothing against it.
     let outcome = match &result {
         Ok(_) => Ok(()),
@@ -261,7 +282,9 @@ pub async fn device_sync_analyze(
     settle_key(&device_id, psk, source, remember, outcome).await;
     match result {
         Ok(summary) => Ok(summary),
-        Err(AnalyzeError::Pull(e)) if source == KeySource::Saved && e == transport::ERR_WRONG_PASSWORD => {
+        Err(AnalyzeError::Pull(e))
+            if source == KeySource::Saved && e == transport::ERR_WRONG_PASSWORD =>
+        {
             Err(ERR_SAVED_KEY_REJECTED.to_string())
         }
         Err(AnalyzeError::Pull(e) | AnalyzeError::Local(e)) => Err(e),
@@ -307,13 +330,24 @@ async fn analyze_with_key(
         received: total,
         total,
     });
-    let payload = open_sync_bundle(pulled.bytes, &pulled.key).await.map_err(Pull)?;
+    let payload = open_sync_bundle(pulled.bytes, &pulled.key)
+        .await
+        .map_err(Pull)?;
     let hmac = hmac_key().await.map_err(Local)?;
     let env = ApplyEnv::for_app(app);
     let alias = source_alias.unwrap_or_default();
-    let plan = prepare_plan(&env, db, payload, categories, device_id, &alias, &hmac, &BTreeMap::new())
-        .await
-        .map_err(Local)?;
+    let plan = prepare_plan(
+        &env,
+        db,
+        payload,
+        categories,
+        device_id,
+        &alias,
+        &hmac,
+        &BTreeMap::new(),
+    )
+    .await
+    .map_err(Local)?;
     let summary = plan.summary();
     plan::store_plan(plan);
     emit(Progress {
@@ -321,7 +355,11 @@ async fn analyze_with_key(
         received: total,
         total,
     });
-    tracing::info!(event = "device_sync_analyzed", bytes = total, conflicts = summary.conflicts.len());
+    tracing::info!(
+        event = "device_sync_analyzed",
+        bytes = total,
+        conflicts = summary.conflicts.len()
+    );
     Ok(summary)
 }
 
@@ -340,19 +378,42 @@ pub async fn device_sync_apply(
     let db = db.inner();
     // Every Devdy write waits while the sync applies, in this process and in sidecar-mcp (see
     // `sync_freeze`); one already running finishes first.
-    crate::sync_freeze::frozen(Some(&app), db, FREEZE_WAIT, apply_frozen(&app, db, plan_id, choices)).await
+    crate::sync_freeze::frozen(
+        Some(&app),
+        db,
+        FREEZE_WAIT,
+        apply_frozen(&app, db, plan_id, choices),
+    )
+    .await
 }
 
-async fn apply_frozen(app: &AppHandle, db: &Db, plan_id: String, choices: HashMap<String, Side>) -> Result<SyncReport, String> {
+async fn apply_frozen(
+    app: &AppHandle,
+    db: &Db,
+    plan_id: String,
+    choices: HashMap<String, Side>,
+) -> Result<SyncReport, String> {
     let plan = plan::take_plan(&plan_id).ok_or_else(|| ERR_PLAN_EXPIRED.to_string())?;
     let my_id = remote::ensure_device_id(db).await?;
     let hmac = hmac_key().await?;
     let env = ApplyEnv::for_app(app);
-    let (source, alias, cats) = (plan.source_device_id.clone(), plan.source_alias.clone(), plan.cats.clone());
-    let _ = app.emit(PROGRESS_EVENT, Progress { phase: Phase::Applying, received: 0, total: 0 });
+    let (source, alias, cats) = (
+        plan.source_device_id.clone(),
+        plan.source_alias.clone(),
+        plan.cats.clone(),
+    );
+    let _ = app.emit(
+        PROGRESS_EVENT,
+        Progress {
+            phase: Phase::Applying,
+            received: 0,
+            total: 0,
+        },
+    );
     // Each previous secret goes to the Keychain store before its item is changed; a failure
     // leaves that item unapplied (reported), never applied without its undo.
-    let report = apply::apply_plan(&env, db, plan, &choices, &my_id, &hmac, &keychain_undo()).await?;
+    let report =
+        apply::apply_plan(&env, db, plan, &choices, &my_id, &hmac, &keychain_undo()).await?;
     prune(db).await;
     let last = LastSync::new(chrono::Utc::now(), &source, &alias, &cats, &report);
     if let Ok(json) = serde_json::to_string(&last) {
@@ -361,8 +422,18 @@ async fn apply_frozen(app: &AppHandle, db: &Db, plan_id: String, choices: HashMa
             tracing::warn!(event = "device_sync_last_write_failed", error = %e);
         }
     }
-    let _ = app.emit(PROGRESS_EVENT, Progress { phase: Phase::Done, received: 0, total: 0 });
-    tracing::info!(event = "device_sync_applied", changes = report.history_id.is_some());
+    let _ = app.emit(
+        PROGRESS_EVENT,
+        Progress {
+            phase: Phase::Done,
+            received: 0,
+            total: 0,
+        },
+    );
+    tracing::info!(
+        event = "device_sync_applied",
+        changes = report.history_id.is_some()
+    );
     Ok(report)
 }
 
@@ -386,8 +457,22 @@ pub async fn device_sync_match_project(
     let env = ApplyEnv::for_app(&app);
     let mut overrides = old.projects.overrides.clone();
     overrides.insert(source_key, local_project_id);
-    let (source, alias, ticked) = (old.source_device_id.clone(), old.source_alias.clone(), old.ticked.clone());
-    let mut plan = prepare_plan(&env, db, old.payload, &ticked, &source, &alias, &hmac, &overrides).await?;
+    let (source, alias, ticked) = (
+        old.source_device_id.clone(),
+        old.source_alias.clone(),
+        old.ticked.clone(),
+    );
+    let mut plan = prepare_plan(
+        &env,
+        db,
+        old.payload,
+        &ticked,
+        &source,
+        &alias,
+        &hmac,
+        &overrides,
+    )
+    .await?;
     plan.id = plan_id;
     let summary = plan.summary();
     plan::store_plan(plan);
@@ -415,7 +500,11 @@ pub async fn device_sync_history(db: State<'_, Db>) -> Result<Vec<HistoryEntry>,
 
 /// Undo one sync: put back what it changed here, unless edited since.
 #[tauri::command]
-pub async fn device_sync_undo(app: AppHandle, db: State<'_, Db>, history_id: String) -> Result<UndoReport, String> {
+pub async fn device_sync_undo(
+    app: AppHandle,
+    db: State<'_, Db>,
+    history_id: String,
+) -> Result<UndoReport, String> {
     let Some(_guard) = try_guard() else {
         return Err("busy".to_string());
     };
@@ -426,7 +515,12 @@ pub async fn device_sync_undo(app: AppHandle, db: State<'_, Db>, history_id: Str
         apply::undo_sync(&env, db, &history_id, &hmac, &keychain_undo()).await
     })
     .await?;
-    tracing::info!(event = "device_sync_undone", restored = report.restored, removed = report.removed, skipped = report.skipped);
+    tracing::info!(
+        event = "device_sync_undone",
+        restored = report.restored,
+        removed = report.removed,
+        skipped = report.skipped
+    );
     Ok(report)
 }
 
@@ -463,8 +557,12 @@ pub async fn prune(db: &Db) {
     let kept = tokio::task::spawn_blocking(crate::secrets::device_sync_undo_ids)
         .await
         .unwrap_or_default();
-    let forget = |ids: &[String]| crate::secrets::delete_device_sync_undo(ids).map_err(|e| format!("keychain: {e}"));
-    if let Err(e) = apply::prune_history(db, chrono::Utc::now().timestamp_millis(), &kept, &forget).await {
+    let forget = |ids: &[String]| {
+        crate::secrets::delete_device_sync_undo(ids).map_err(|e| format!("keychain: {e}"))
+    };
+    if let Err(e) =
+        apply::prune_history(db, chrono::Utc::now().timestamp_millis(), &kept, &forget).await
+    {
         tracing::warn!(event = "device_sync_history_prune_failed", error = %e);
     }
 }

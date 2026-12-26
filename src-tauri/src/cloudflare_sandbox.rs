@@ -172,7 +172,10 @@ mod tests {
             Some(Path::new("/tmp/devdy-cf/6f1c-ab_9"))
         );
         for bad in ["", "..", "../x", "a/b", "a b", "."] {
-            assert!(account_dir_in(root, bad).is_none(), "id {bad:?} must be rejected");
+            assert!(
+                account_dir_in(root, bad).is_none(),
+                "id {bad:?} must be rejected"
+            );
         }
     }
 
@@ -203,7 +206,11 @@ mod tests {
         assert!(!is_logged_in(&dir), "no config");
         let cfg = auth_config_path(&dir);
         std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
-        std::fs::write(&cfg, "oauth_token = \"a\"\nexpiration_time = \"2099-01-01T00:00:00.000Z\"\n").unwrap();
+        std::fs::write(
+            &cfg,
+            "oauth_token = \"a\"\nexpiration_time = \"2099-01-01T00:00:00.000Z\"\n",
+        )
+        .unwrap();
         assert!(!is_logged_in(&dir), "no refresh token");
         std::fs::write(&cfg, "oauth_token = \"a\"\nrefresh_token = \"r\"\n").unwrap();
         assert!(is_logged_in(&dir));

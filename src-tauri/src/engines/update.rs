@@ -109,7 +109,9 @@ async fn install_with_retry(app: &tauri::AppHandle, engine: Engine) {
 fn is_retryable(e: &EngineError) -> bool {
     matches!(
         e,
-        EngineError::Download { .. } | EngineError::Io { .. } | EngineError::IntegrityMismatch { .. }
+        EngineError::Download { .. }
+            | EngineError::Io { .. }
+            | EngineError::IntegrityMismatch { .. }
     )
 }
 
@@ -144,7 +146,10 @@ mod tests {
     fn claude_node_outdated_always_installs() {
         for engine in [Engine::Claude, Engine::Node] {
             let st = fake_status(engine, EngineState::Outdated, Some("0.0.1"));
-            assert!(should_auto_install(engine, &st), "{engine} should auto-install when outdated");
+            assert!(
+                should_auto_install(engine, &st),
+                "{engine} should auto-install when outdated"
+            );
         }
     }
 
@@ -176,7 +181,10 @@ mod tests {
     fn ok_state_never_auto_installs() {
         for engine in Engine::ALL {
             let st = fake_status(engine, EngineState::Ok, Some("1.0.0"));
-            assert!(!should_auto_install(engine, &st), "{engine} ok should not re-install");
+            assert!(
+                !should_auto_install(engine, &st),
+                "{engine} ok should not re-install"
+            );
         }
     }
 
@@ -192,12 +200,16 @@ mod tests {
             engine: Engine::Node,
             reason: "disk".into()
         }));
-        assert!(is_retryable(&EngineError::IntegrityMismatch { engine: Engine::Codex }));
+        assert!(is_retryable(&EngineError::IntegrityMismatch {
+            engine: Engine::Codex
+        }));
     }
 
     #[test]
     fn non_retryable_errors() {
-        assert!(!is_retryable(&EngineError::Cancelled { engine: Engine::Claude }));
+        assert!(!is_retryable(&EngineError::Cancelled {
+            engine: Engine::Claude
+        }));
         assert!(!is_retryable(&EngineError::Codesign {
             engine: Engine::Claude,
             reason: "sig".into()
@@ -220,8 +232,14 @@ mod tests {
         // The STARTED static is process-wide; we just verify the swap logic works
         // as a predicate (without actually spawning tasks in a test context).
         let guard = AtomicBool::new(false);
-        assert!(!guard.swap(true, Ordering::SeqCst), "first call not started yet");
-        assert!(guard.swap(true, Ordering::SeqCst), "second call sees it already started");
+        assert!(
+            !guard.swap(true, Ordering::SeqCst),
+            "first call not started yet"
+        );
+        assert!(
+            guard.swap(true, Ordering::SeqCst),
+            "second call sees it already started"
+        );
     }
 
     // --- retry with fake installer ---
@@ -234,10 +252,8 @@ mod tests {
         // We test via install_in against a temp root with a fake URL that always
         // returns a network error, verifying that install_in itself reports
         // engine_download_failed (which is_retryable classifies correctly).
-        let root = std::env::temp_dir().join(format!(
-            "devdy-update-retry-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("devdy-update-retry-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let engine = Engine::Claude;
         let spec = manifest::spec(engine);

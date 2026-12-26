@@ -348,7 +348,11 @@ fn install_fingerprint_in(root: &Path, path: &Path) -> Option<String> {
                     )
                     .ok()
                     .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                    .and_then(|m| m.get("version").and_then(|v| v.as_str()).map(str::to_string))
+                    .and_then(|m| {
+                        m.get("version")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                    })
                     .unwrap_or_default();
                     format!("{name}@{v}")
                 })
@@ -640,13 +644,20 @@ mod tests {
         let dir = root.join("@x+mcp@latest");
         let pkg = dir.join("node_modules").join("@x").join("mcp");
         std::fs::create_dir_all(&pkg).unwrap();
-        std::fs::write(dir.join("package.json"), r#"{"dependencies":{"@x/mcp":"^1.2.3"}}"#).unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"dependencies":{"@x/mcp":"^1.2.3"}}"#,
+        )
+        .unwrap();
         std::fs::write(pkg.join("package.json"), r#"{"version":"1.2.3"}"#).unwrap();
         std::fs::write(dir.join(MARKER), "x").unwrap();
         let bin = dir.join("node_modules").join(".bin").join("mcp");
         let a = install_fingerprint_in(&root, &bin).unwrap();
         assert!(a.starts_with("@x+mcp@latest|@x/mcp@1.2.3|"), "{a}");
-        assert_eq!(install_fingerprint_in(&root, Path::new("/usr/bin/node")), None);
+        assert_eq!(
+            install_fingerprint_in(&root, Path::new("/usr/bin/node")),
+            None
+        );
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(dir.join(MARKER), "x").unwrap();
         let b = install_fingerprint_in(&root, &bin).unwrap();

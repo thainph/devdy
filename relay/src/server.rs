@@ -14,8 +14,8 @@
 
 use std::hash::{Hash, Hasher};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -65,7 +65,9 @@ pub struct RelayHandle {
 
 /// Bind and start accepting connections. Runs until the returned future is
 /// dropped/aborted. Returns once the listener is bound so tests can connect.
-pub async fn serve(config: Config) -> std::io::Result<(RelayHandle, impl std::future::Future<Output = ()>)> {
+pub async fn serve(
+    config: Config,
+) -> std::io::Result<(RelayHandle, impl std::future::Future<Output = ()>)> {
     let listener = TcpListener::bind(&config.bind).await?;
     let local_addr = listener.local_addr()?;
     let shared = Arc::new(Shared::new(config));
@@ -140,7 +142,11 @@ impl tokio::io::AsyncRead for ActivityStream {
 }
 
 impl tokio::io::AsyncWrite for ActivityStream {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
         Pin::new(&mut self.inner).poll_write(cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -278,7 +284,9 @@ async fn handle_connection(
             Message::Close(_) => break,
             // Protocol is JSON text; pings/pongs only matter for liveness,
             // which the byte-level clock already recorded.
-            Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
+            Message::Binary(_) | Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {
+                continue
+            }
         };
 
         let env: Envelope = match serde_json::from_str(&text) {
@@ -315,7 +323,10 @@ async fn handle_connection(
     // never wait on a socket that stopped draining.
     drop(out_tx);
     let mut writer = writer;
-    if tokio::time::timeout(Duration::from_secs(2), &mut writer).await.is_err() {
+    if tokio::time::timeout(Duration::from_secs(2), &mut writer)
+        .await
+        .is_err()
+    {
         writer.abort();
     }
     tracing::info!(event = "conn_close", conn = conn_id);
@@ -326,7 +337,11 @@ async fn handle_connection(
 fn is_rate_limited(t: FrameType) -> bool {
     !matches!(
         t,
-        FrameType::Stream | FrameType::PermissionRequest | FrameType::Cmd | FrameType::Control | FrameType::Keepalive
+        FrameType::Stream
+            | FrameType::PermissionRequest
+            | FrameType::Cmd
+            | FrameType::Control
+            | FrameType::Keepalive
     )
 }
 
@@ -392,7 +407,11 @@ async fn dispatch(
                 let _ = out_tx.send(Envelope::error(ErrorCode::AuthFailed, "invalid auth token"));
                 return true;
             }
-            let exclude = env.device_id.as_deref().map(clean_field).filter(|d| !d.is_empty());
+            let exclude = env
+                .device_id
+                .as_deref()
+                .map(clean_field)
+                .filter(|d| !d.is_empty());
             let hosts = shared.presence.lock().await.list(exclude.as_deref());
             tracing::info!(event = "list_hosts", conn = conn_id, count = hosts.len());
             let _ = out_tx.send(Envelope::hosts(hosts));
@@ -403,13 +422,17 @@ async fn dispatch(
         // listens on another code.
         FrameType::CreatePair => {
             if *role != Role::Host {
-                let _ = out_tx.send(Envelope::error(ErrorCode::Forbidden, "not a registered host"));
+                let _ = out_tx.send(Envelope::error(
+                    ErrorCode::Forbidden,
+                    "not a registered host",
+                ));
                 return false;
             }
             let pair_code = match env.pair_code.as_deref() {
                 Some(p) if !p.is_empty() => p,
                 _ => {
-                    let _ = out_tx.send(Envelope::error(ErrorCode::BadRequest, "missing pair_code"));
+                    let _ =
+                        out_tx.send(Envelope::error(ErrorCode::BadRequest, "missing pair_code"));
                     return false;
                 }
             };
@@ -436,7 +459,8 @@ async fn dispatch(
             let pair_code = match env.pair_code.as_deref() {
                 Some(p) if !p.is_empty() => p,
                 _ => {
-                    let _ = out_tx.send(Envelope::error(ErrorCode::BadRequest, "missing pair_code"));
+                    let _ =
+                        out_tx.send(Envelope::error(ErrorCode::BadRequest, "missing pair_code"));
                     return false;
                 }
             };
@@ -468,7 +492,10 @@ async fn dispatch(
                     // No Host listening (offline / superseded link). The
                     // Controller retries with backoff.
                     tracing::info!(event = "join_invalid", conn = conn_id);
-                    let _ = out_tx.send(Envelope::error(ErrorCode::PairInvalid, "host is not listening"));
+                    let _ = out_tx.send(Envelope::error(
+                        ErrorCode::PairInvalid,
+                        "host is not listening",
+                    ));
                 }
             }
             false
@@ -488,7 +515,10 @@ async fn dispatch(
 
         FrameType::Revoke => {
             if *role != Role::Host {
-                let _ = out_tx.send(Envelope::error(ErrorCode::Forbidden, "only host can revoke"));
+                let _ = out_tx.send(Envelope::error(
+                    ErrorCode::Forbidden,
+                    "only host can revoke",
+                ));
                 return false;
             }
             {

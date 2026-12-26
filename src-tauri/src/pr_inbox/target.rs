@@ -68,11 +68,17 @@ mod tests {
     use serde_json::json;
 
     fn mine() -> InboxTarget {
-        InboxTarget { tab: InboxTab::Mine, key: Some("org/repo#1".into()) }
+        InboxTarget {
+            tab: InboxTab::Mine,
+            key: Some("org/repo#1".into()),
+        }
     }
 
     fn asked() -> InboxTarget {
-        InboxTarget { tab: InboxTab::Asked, key: None }
+        InboxTarget {
+            tab: InboxTab::Asked,
+            key: None,
+        }
     }
 
     #[test]

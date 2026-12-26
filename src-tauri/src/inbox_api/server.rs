@@ -388,7 +388,10 @@ async fn guard(State(state): State<HttpState>, req: Request, next: Next) -> Resp
             header::ACCESS_CONTROL_ALLOW_HEADERS,
             HeaderValue::from_static(ALLOWED_HEADERS),
         );
-        h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+        h.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("600"),
+        );
         // Chrome Private Network Access preflight for loopback targets.
         h.insert(
             "access-control-allow-private-network",
@@ -1033,7 +1036,10 @@ mod tests {
             .unwrap();
         let token = super::super::load_or_create_token(&db).await.unwrap();
         // A second load returns the persisted token instead of a new one.
-        assert_eq!(super::super::load_or_create_token(&db).await.unwrap(), token);
+        assert_eq!(
+            super::super::load_or_create_token(&db).await.unwrap(),
+            token
+        );
         let api = InboxApiState::default();
         api.set_token(token.clone());
         let app_data = std::env::temp_dir().join(format!(
@@ -1042,7 +1048,9 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&app_data).unwrap();
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
         let port = listener.local_addr().unwrap().port();
         let fakes = Fakes::new(&db, &app_data);
         let (shutdown, shutdown_rx) = watch::channel(false);
@@ -1102,7 +1110,12 @@ mod tests {
         let h = spawn().await;
 
         // /health needs no auth.
-        let r = h.client.get(format!("{}/health", h.base)).send().await.unwrap();
+        let r = h
+            .client
+            .get(format!("{}/health", h.base))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), 200);
         let v: serde_json::Value = r.json().await.unwrap();
         assert_eq!(v["app"], "devdy");
@@ -1118,7 +1131,12 @@ mod tests {
         );
 
         // Auth.
-        let r = h.client.get(format!("{}/v1/projects", h.base)).send().await.unwrap();
+        let r = h
+            .client
+            .get(format!("{}/v1/projects", h.base))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(r.status(), 401);
         let r = h
             .client
@@ -1220,7 +1238,9 @@ mod tests {
         // alone (before reading the body), so this is deterministic.
         {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", h.port)).await.unwrap();
+            let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", h.port))
+                .await
+                .unwrap();
             let req = format!(
                 "POST /v1/slack-threads HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\
                  Authorization: Bearer {}\r\nContent-Type: application/json\r\n\
@@ -1791,7 +1811,10 @@ mod tests {
         assert_eq!((code, v["status"].as_str()), (202, Some("created")));
         assert_eq!(v["errorCode"], "no_token");
         for (url, code) in [
-            ("https://discord.com/channels/@me/1258295394304000000", "dm_unsupported"),
+            (
+                "https://discord.com/channels/@me/1258295394304000000",
+                "dm_unsupported",
+            ),
             ("https://discord.com/channels/abc", "invalid_link"),
         ] {
             let (status, v) = slack_json(slack(&h, &json!({ "url": url }).to_string())).await;

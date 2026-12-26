@@ -55,7 +55,6 @@
     },
     "dialog:default",
     "fs:default",
-    "shell:default",
     "notification:default"
   ]
 }

@@ -26,7 +26,9 @@ use std::time::{Duration, SystemTime};
 use base64::Engine;
 
 use crate::remote::command::RejectReason;
-use crate::remote::handler::{accept, command_ack, command_ack_item, message_claim_as, reject, ClaimResult, HandlerCtx};
+use crate::remote::handler::{
+    accept, command_ack, command_ack_item, message_claim_as, reject, ClaimResult, HandlerCtx,
+};
 use crate::remote::protocol::CmdPayload;
 
 /// Biggest file a Controller may upload (the web composer's own limit for
@@ -96,12 +98,21 @@ pub struct UploadError {
 
 impl From<RejectReason> for UploadError {
     fn from(reason: RejectReason) -> Self {
-        UploadError { reason, code: reason.as_str() }
+        UploadError {
+            reason,
+            code: reason.as_str(),
+        }
     }
 }
 
-const FAILED: UploadError = UploadError { reason: RejectReason::ActionFailed, code: "action_failed" };
-const QUOTA: UploadError = UploadError { reason: RejectReason::ActionFailed, code: "upload_quota" };
+const FAILED: UploadError = UploadError {
+    reason: RejectReason::ActionFailed,
+    code: "action_failed",
+};
+const QUOTA: UploadError = UploadError {
+    reason: RejectReason::ActionFailed,
+    code: "upload_quota",
+};
 
 /// `path` exists and is a symlink.
 fn is_link(path: &Path) -> bool {
@@ -114,7 +125,10 @@ fn uploads_dir(root: &Path) -> std::io::Result<PathBuf> {
     let devdy = root.join(".devdy");
     let dir = devdy.join("uploads");
     if is_link(&devdy) || is_link(&dir) {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "linked uploads dir"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "linked uploads dir",
+        ));
     }
     Ok(dir)
 }
@@ -132,16 +146,26 @@ pub fn prune_uploads(root: &Path, max_age: Duration, now: SystemTime) -> std::io
     let mut kept = 0u64;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
         if !meta.is_dir() || name.len() != 32 || !name.chars().all(|c| c.is_ascii_hexdigit()) {
             continue;
         }
-        let age = meta.modified().ok().and_then(|m| now.duration_since(m).ok()).unwrap_or_default();
+        let age = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .unwrap_or_default();
         if age > max_age {
             let _ = std::fs::remove_dir_all(entry.path());
             continue;
         }
-        for file in std::fs::read_dir(entry.path()).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(entry.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             if let Ok(m) = std::fs::symlink_metadata(file.path()) {
                 kept = kept.saturating_add(m.len());
             }
@@ -155,7 +179,10 @@ pub fn prune_uploads(root: &Path, max_age: Duration, now: SystemTime) -> std::io
 /// One project at a time on the blocking pool; failures are logged only.
 /// Returns how many projects were swept.
 pub async fn sweep_all(db: &crate::db::Db) -> usize {
-    let paths: Vec<String> = match sqlx::query_scalar("SELECT path FROM projects").fetch_all(db).await {
+    let paths: Vec<String> = match sqlx::query_scalar("SELECT path FROM projects")
+        .fetch_all(db)
+        .await
+    {
         Ok(p) => p,
         Err(e) => {
             tracing::warn!(event = "upload_sweep_failed", error = %e);
@@ -165,7 +192,10 @@ pub async fn sweep_all(db: &crate::db::Db) -> usize {
     let mut swept = 0;
     for path in paths.into_iter().filter(|p| !p.trim().is_empty()) {
         let root = PathBuf::from(path);
-        let done = tokio::task::spawn_blocking(move || prune_uploads(&root, UPLOAD_MAX_AGE, SystemTime::now())).await;
+        let done = tokio::task::spawn_blocking(move || {
+            prune_uploads(&root, UPLOAD_MAX_AGE, SystemTime::now())
+        })
+        .await;
         match done {
             Ok(Ok(_)) => swept += 1,
             Ok(Err(e)) => tracing::debug!(event = "upload_sweep_project_failed", error = %e),
@@ -177,7 +207,12 @@ pub async fn sweep_all(db: &crate::db::Db) -> usize {
 
 /// Prune, check the project quota, then write: what `run_upload_file` does
 /// on the blocking pool.
-pub fn store_upload(root: &Path, name: &str, bytes: &[u8], now: SystemTime) -> Result<PathBuf, UploadError> {
+pub fn store_upload(
+    root: &Path,
+    name: &str,
+    bytes: &[u8],
+    now: SystemTime,
+) -> Result<PathBuf, UploadError> {
     let held = prune_uploads(root, UPLOAD_MAX_AGE, now).map_err(|e| {
         tracing::debug!(event = "remote_upload_prune_failed", error = %e);
         FAILED
@@ -198,26 +233,36 @@ pub fn write_upload(root: &Path, name: &str, bytes: &[u8]) -> std::io::Result<Pa
     std::fs::create_dir_all(&dir)?;
     // Created by a race between the check and here: still refused.
     if is_link(&root.join(".devdy")) || is_link(&root.join(".devdy").join("uploads")) {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "linked uploads dir"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "linked uploads dir",
+        ));
     }
     let path = dir.join(name);
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
     f.write_all(bytes)?;
     Ok(path)
 }
 
 /// The project root a file for `run_id` / `project_id` goes under.
 async fn upload_root(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<PathBuf, RejectReason> {
-    let path: Option<String> = if let Some(run_id) = cmd.run_id.as_deref().filter(|r| !r.trim().is_empty()) {
+    let path: Option<String> = if let Some(run_id) =
+        cmd.run_id.as_deref().filter(|r| !r.trim().is_empty())
+    {
         if !ctx.may_touch(run_id).await {
             return Err(RejectReason::NotFound);
         }
-        sqlx::query_scalar("SELECT p.path FROM runs r JOIN projects p ON p.id = r.project_id WHERE r.id = ?")
-            .bind(run_id)
-            .fetch_optional(&ctx.db)
-            .await
-            .ok()
-            .flatten()
+        sqlx::query_scalar(
+            "SELECT p.path FROM runs r JOIN projects p ON p.id = r.project_id WHERE r.id = ?",
+        )
+        .bind(run_id)
+        .fetch_optional(&ctx.db)
+        .await
+        .ok()
+        .flatten()
     } else if let Some(project_id) = cmd.project_id.as_deref().filter(|p| !p.trim().is_empty()) {
         sqlx::query_scalar("SELECT path FROM projects WHERE id = ?")
             .bind(project_id)
@@ -237,14 +282,16 @@ async fn upload(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<String, UploadErro
     if !ctx.multi_run {
         return Err(RejectReason::NotAllowed.into());
     }
-    let name = safe_file_name(cmd.file_name.as_deref().unwrap_or("")).ok_or(RejectReason::Malformed)?;
+    let name =
+        safe_file_name(cmd.file_name.as_deref().unwrap_or("")).ok_or(RejectReason::Malformed)?;
     let bytes = decode_upload(cmd.data_base64.as_deref().unwrap_or(""))?;
     let root = upload_root(ctx, cmd).await?;
     // Uploads must not show up in the project's `git status`.
     crate::worktrees::ensure_devdy_excluded(&root).await;
-    let path = tokio::task::spawn_blocking(move || store_upload(&root, &name, &bytes, SystemTime::now()))
-        .await
-        .map_err(|_| FAILED)??;
+    let path =
+        tokio::task::spawn_blocking(move || store_upload(&root, &name, &bytes, SystemTime::now()))
+            .await
+            .map_err(|_| FAILED)??;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -292,14 +339,23 @@ mod tests {
     #[test]
     fn names_are_reduced_to_a_plain_file_name() {
         assert_eq!(safe_file_name("report.pdf").as_deref(), Some("report.pdf"));
-        assert_eq!(safe_file_name("../../etc/passwd").as_deref(), Some("passwd"));
-        assert_eq!(safe_file_name("C:\\Users\\me\\notes.txt").as_deref(), Some("notes.txt"));
+        assert_eq!(
+            safe_file_name("../../etc/passwd").as_deref(),
+            Some("passwd")
+        );
+        assert_eq!(
+            safe_file_name("C:\\Users\\me\\notes.txt").as_deref(),
+            Some("notes.txt")
+        );
         assert_eq!(safe_file_name(".env").as_deref(), Some("env"));
         assert_eq!(safe_file_name("a\u{0}b\nc.txt").as_deref(), Some("abc.txt"));
         for bad in ["", "..", "/", "...", "  ", "dir/"] {
             assert_eq!(safe_file_name(bad), None, "{bad:?}");
         }
-        assert_eq!(safe_file_name(&"x".repeat(500)).unwrap().chars().count(), MAX_NAME_CHARS);
+        assert_eq!(
+            safe_file_name(&"x".repeat(500)).unwrap().chars().count(),
+            MAX_NAME_CHARS
+        );
     }
 
     #[test]
@@ -314,7 +370,10 @@ mod tests {
     fn the_biggest_upload_fits_one_websocket_message_with_margin() {
         let wire = wire_bytes(MAX_UPLOAD_BYTES);
         // The Host and relay limit, with at least a quarter to spare…
-        assert!(wire * 4 <= crate::remote::MAX_WS_MESSAGE_BYTES * 3, "{wire}");
+        assert!(
+            wire * 4 <= crate::remote::MAX_WS_MESSAGE_BYTES * 3,
+            "{wire}"
+        );
         // …and inside tungstenite's 16 MiB default frame (an older Host).
         assert!(wire < 16 * 1024 * 1024, "{wire}");
         // The old 10 MiB limit did not fit that default frame.
@@ -324,11 +383,17 @@ mod tests {
         assert!(relay.contains("\"RELAY_MAX_MESSAGE_BYTES\", 32 * 1024 * 1024"));
         assert_eq!(crate::remote::MAX_WS_MESSAGE_BYTES, 32 * 1024 * 1024);
         let c = crate::remote::ws_config();
-        assert_eq!((c.max_message_size, c.max_frame_size), (Some(32 << 20), Some(32 << 20)));
+        assert_eq!(
+            (c.max_message_size, c.max_frame_size),
+            (Some(32 << 20), Some(32 << 20))
+        );
     }
 
     fn scratch() -> PathBuf {
-        let root = std::env::temp_dir().join(format!("devdy-upload-test-{}", uuid::Uuid::new_v4().simple()));
+        let root = std::env::temp_dir().join(format!(
+            "devdy-upload-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir_all(&root).unwrap();
         root
     }
@@ -358,11 +423,19 @@ mod tests {
     #[test]
     fn a_full_project_refuses_with_the_quota_code() {
         let root = scratch();
-        let dir = root.join(".devdy/uploads").join(uuid::Uuid::new_v4().simple().to_string());
+        let dir = root
+            .join(".devdy/uploads")
+            .join(uuid::Uuid::new_v4().simple().to_string());
         std::fs::create_dir_all(&dir).unwrap();
         // A sparse file standing in for 200 MiB of uploads.
-        std::fs::File::create(dir.join("huge.bin")).unwrap().set_len(PROJECT_QUOTA_BYTES).unwrap();
-        assert_eq!(store_upload(&root, "one-more.txt", b"x", SystemTime::now()), Err(QUOTA));
+        std::fs::File::create(dir.join("huge.bin"))
+            .unwrap()
+            .set_len(PROJECT_QUOTA_BYTES)
+            .unwrap();
+        assert_eq!(
+            store_upload(&root, "one-more.txt", b"x", SystemTime::now()),
+            Err(QUOTA)
+        );
         assert_eq!(QUOTA.code, "upload_quota");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -370,7 +443,10 @@ mod tests {
     /// Back-date an upload folder by `days`.
     fn age(dir: &Path, days: u64) {
         let when = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
-        std::fs::File::open(dir).unwrap().set_modified(when).unwrap();
+        std::fs::File::open(dir)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
     }
 
     #[tokio::test]
@@ -410,7 +486,10 @@ mod tests {
         let outside = scratch();
         std::os::unix::fs::symlink(&outside, root.join(".devdy")).unwrap();
         assert!(write_upload(&root, "x.txt", b"x").is_err());
-        assert_eq!(store_upload(&root, "x.txt", b"x", SystemTime::now()), Err(FAILED));
+        assert_eq!(
+            store_upload(&root, "x.txt", b"x", SystemTime::now()),
+            Err(FAILED)
+        );
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&outside);
@@ -418,7 +497,10 @@ mod tests {
 
     #[test]
     fn a_file_lands_in_its_own_uploads_dir_and_never_overwrites() {
-        let root = std::env::temp_dir().join(format!("devdy-upload-test-{}", uuid::Uuid::new_v4().simple()));
+        let root = std::env::temp_dir().join(format!(
+            "devdy-upload-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         let a = write_upload(&root, "notes.txt", b"one").unwrap();
         let b = write_upload(&root, "notes.txt", b"two").unwrap();
         assert_ne!(a, b);

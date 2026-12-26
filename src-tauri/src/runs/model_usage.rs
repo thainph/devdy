@@ -107,7 +107,12 @@ pub fn diff(cur: &ModelUsage, prev: &ModelUsage) -> ModelUsage {
 /// This turn's usage given the current totals and the previous result's, when
 /// `cumulative` says the two belong to the same running total.
 pub fn turn_usage(cur: &ModelUsage, prev: Option<&ModelUsage>, cumulative: bool) -> ModelUsage {
-    let fresh = || cur.iter().filter(|(_, u)| !u.is_zero()).map(|(m, u)| (m.clone(), *u)).collect();
+    let fresh = || {
+        cur.iter()
+            .filter(|(_, u)| !u.is_zero())
+            .map(|(m, u)| (m.clone(), *u))
+            .collect()
+    };
     match prev {
         Some(p) if cumulative => diff(cur, p),
         _ => fresh(),
@@ -117,7 +122,9 @@ pub fn turn_usage(cur: &ModelUsage, prev: Option<&ModelUsage>, cumulative: bool)
 /// Whether a CLI version's running totals continue across resumes.
 pub fn carries_over(version: Option<&str>) -> bool {
     let Some(v) = version else { return false };
-    let mut parts = v.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty());
+    let mut parts = v
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty());
     let mut next = || parts.next().and_then(|p| p.parse::<u64>().ok());
     match (next(), next(), next()) {
         (Some(a), Some(b), Some(c)) => (a, b, c) >= CARRY_OVER_SINCE,
@@ -150,7 +157,11 @@ pub struct Baseline {
 
 fn main_loop_tokens(v: &Value) -> i64 {
     let u = v.get("usage");
-    let tok = |k: &str| u.and_then(|u| u.get(k)).and_then(|x| x.as_i64()).unwrap_or(0);
+    let tok = |k: &str| {
+        u.and_then(|u| u.get(k))
+            .and_then(|x| x.as_i64())
+            .unwrap_or(0)
+    };
     tok("input_tokens")
         + tok("output_tokens")
         + tok("cache_creation_input_tokens")
@@ -171,10 +182,15 @@ pub fn turns_from_log(content: &str) -> (Vec<LogTurn>, Option<Baseline>) {
         if !line.starts_with('{') {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
         match v.get("type").and_then(|x| x.as_str()) {
             Some("system") if v.get("subtype").and_then(|x| x.as_str()) == Some("init") => {
-                version = v.get("claude_code_version").and_then(|x| x.as_str()).map(str::to_string);
+                version = v
+                    .get("claude_code_version")
+                    .and_then(|x| x.as_str())
+                    .map(str::to_string);
                 in_process = 0;
             }
             Some("result") => {
@@ -186,7 +202,10 @@ pub fn turns_from_log(content: &str) -> (Vec<LogTurn>, Option<Baseline>) {
                         let cumulative = in_process > 0
                             || (ver_carries && prev.as_ref().is_some_and(|p| p.carries_over));
                         let t = turn_usage(&cur, prev.as_ref().map(|p| &p.usage), cumulative);
-                        prev = Some(Baseline { usage: cur, carries_over: ver_carries });
+                        prev = Some(Baseline {
+                            usage: cur,
+                            carries_over: ver_carries,
+                        });
                         t
                     }
                     None => ModelUsage::new(),
@@ -209,13 +228,17 @@ pub fn turns_from_log(content: &str) -> (Vec<LogTurn>, Option<Baseline>) {
 // ── DB ────────────────────────────────────────────────────────────────────
 
 pub async fn load_baseline(db: &SqlitePool, run_id: &str) -> Option<Baseline> {
-    let row = sqlx::query("SELECT model_usage, carries_over FROM run_usage_baseline WHERE run_id = ?")
-        .bind(run_id)
-        .fetch_optional(db)
-        .await
-        .ok()??;
+    let row =
+        sqlx::query("SELECT model_usage, carries_over FROM run_usage_baseline WHERE run_id = ?")
+            .bind(run_id)
+            .fetch_optional(db)
+            .await
+            .ok()??;
     let usage: ModelUsage = serde_json::from_str(&row.get::<String, _>("model_usage")).ok()?;
-    Some(Baseline { usage, carries_over: row.get::<i64, _>("carries_over") != 0 })
+    Some(Baseline {
+        usage,
+        carries_over: row.get::<i64, _>("carries_over") != 0,
+    })
 }
 
 pub async fn save_baseline(
@@ -261,7 +284,11 @@ pub async fn insert_turn_rows(
 ) -> sqlx::Result<usize> {
     let main = per_model
         .iter()
-        .max_by(|a, b| a.1.cost.total_cmp(&b.1.cost).then(a.1.total_tokens().cmp(&b.1.total_tokens())))
+        .max_by(|a, b| {
+            a.1.cost
+                .total_cmp(&b.1.cost)
+                .then(a.1.total_tokens().cmp(&b.1.total_tokens()))
+        })
         .map(|(m, _)| m.clone());
     for (model, u) in per_model {
         let is_main = main.as_deref() == Some(model.as_str());
@@ -312,12 +339,13 @@ pub async fn live_turn_usage(
         let cumulative = results_in_process > 0 || (carries_over(cli_version) && b.carries_over);
         return Some(turn_usage(cur, Some(&b.usage), cumulative));
     }
-    let has_rows: Option<i64> = sqlx::query_scalar("SELECT 1 FROM run_usage WHERE run_id = ? LIMIT 1")
-        .bind(run_id)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten();
+    let has_rows: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM run_usage WHERE run_id = ? LIMIT 1")
+            .bind(run_id)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
     has_rows.is_none().then(|| turn_usage(cur, None, false))
 }
 
@@ -388,7 +416,9 @@ pub async fn rebuild_from_logs(db: &SqlitePool) -> anyhow::Result<()> {
         let run_id: String = run.get("id");
         let path: String = run.get("output_path");
         // Lossy: a power cut can leave the log ending mid-character.
-        let Ok(bytes) = tokio::fs::read(&path).await else { continue };
+        let Ok(bytes) = tokio::fs::read(&path).await else {
+            continue;
+        };
         let content = String::from_utf8_lossy(&bytes);
         let (turns, baseline) = turns_from_log(&content);
         if let Err(e) = rebuild_run(db, &run_id, &turns, baseline.as_ref()).await {
@@ -452,8 +482,15 @@ async fn rebuild_run(
             created_at: &created_at,
             deleted_run: row.get::<i64, _>("deleted_run") != 0,
         };
-        insert_turn_rows(&mut tx, &meta, &turn.per_model, turn.total_cost, turn.num_turns, turn.duration_ms)
-            .await?;
+        insert_turn_rows(
+            &mut tx,
+            &meta,
+            &turn.per_model,
+            turn.total_cost,
+            turn.num_turns,
+            turn.duration_ms,
+        )
+        .await?;
     }
     if let Some(b) = baseline {
         save_baseline(&mut tx, run_id, b).await?;
@@ -470,7 +507,16 @@ mod tests {
         entries
             .iter()
             .map(|(m, tok, cost)| {
-                (m.to_string(), Usage { input: 0, output: 0, cache_read: *tok, cache_creation: 0, cost: *cost })
+                (
+                    m.to_string(),
+                    Usage {
+                        input: 0,
+                        output: 0,
+                        cache_read: *tok,
+                        cache_creation: 0,
+                        cost: *cost,
+                    },
+                )
             })
             .collect()
     }
@@ -490,7 +536,10 @@ mod tests {
     fn diff_per_model_and_new_models() {
         let prev = mu(&[("opus", 100, 1.0)]);
         let cur = mu(&[("opus", 150, 1.5), ("haiku", 40, 0.1)]);
-        assert_eq!(diff(&cur, &prev), mu(&[("haiku", 40, 0.1), ("opus", 50, 0.5)]));
+        assert_eq!(
+            diff(&cur, &prev),
+            mu(&[("haiku", 40, 0.1), ("opus", 50, 0.5)])
+        );
     }
 
     #[test]
@@ -502,14 +551,36 @@ mod tests {
         assert_eq!(d["opus"], mu(&[("opus", 10, 0.1)])["opus"]);
         assert_eq!(d["haiku"].cache_read, 3);
         // A model missing from the current totals is ignored.
-        assert_eq!(diff(&mu(&[("opus", 200, 2.0)]), &mu(&[("opus", 100, 1.0), ("haiku", 5, 0.01)])), mu(&[("opus", 100, 1.0)]));
+        assert_eq!(
+            diff(
+                &mu(&[("opus", 200, 2.0)]),
+                &mu(&[("opus", 100, 1.0), ("haiku", 5, 0.01)])
+            ),
+            mu(&[("opus", 100, 1.0)])
+        );
     }
 
     #[test]
     fn diff_tolerates_token_counters_dipping() {
         // Observed on resume: outputTokens restored slightly lower, cost still up.
-        let prev = [("opus".to_string(), Usage { output: 766_179, cost: 300.0, ..Default::default() })].into();
-        let cur = [("opus".to_string(), Usage { output: 764_193, cost: 300.4, ..Default::default() })].into();
+        let prev = [(
+            "opus".to_string(),
+            Usage {
+                output: 766_179,
+                cost: 300.0,
+                ..Default::default()
+            },
+        )]
+        .into();
+        let cur = [(
+            "opus".to_string(),
+            Usage {
+                output: 764_193,
+                cost: 300.4,
+                ..Default::default()
+            },
+        )]
+        .into();
         let d = diff(&cur, &prev);
         assert_eq!(d["opus"].output, 0);
         assert!((d["opus"].cost - 0.4).abs() < 1e-9);
@@ -520,7 +591,10 @@ mod tests {
         let prev = mu(&[("opus", 100, 1.0)]);
         let cur = mu(&[("opus", 30, 0.3)]);
         assert_eq!(turn_usage(&cur, Some(&prev), true), cur);
-        assert_eq!(turn_usage(&mu(&[("opus", 130, 1.3)]), Some(&prev), false), mu(&[("opus", 130, 1.3)]));
+        assert_eq!(
+            turn_usage(&mu(&[("opus", 130, 1.3)]), Some(&prev), false),
+            mu(&[("opus", 130, 1.3)])
+        );
     }
 
     #[test]
@@ -531,7 +605,10 @@ mod tests {
             "opus": {"inputTokens": 1, "outputTokens": 2, "cacheReadInputTokens": 3, "cacheCreationInputTokens": 4, "costUSD": 0.5}
         }});
         let u = parse_model_usage(&v).unwrap()["opus"];
-        assert_eq!((u.input, u.output, u.cache_read, u.cache_creation, u.cost), (1, 2, 3, 4, 0.5));
+        assert_eq!(
+            (u.input, u.output, u.cache_read, u.cache_creation, u.cost),
+            (1, 2, 3, 4, 0.5)
+        );
     }
 
     fn init(ver: &str) -> String {
@@ -573,7 +650,13 @@ mod tests {
             assert_eq!(g.cache_read, w.cache_read);
             assert!((g.cost - w.cost).abs() < 1e-9);
         }
-        assert_eq!(base, Some(Baseline { usage: mu(&[("opus", 20, 0.2)]), carries_over: true }));
+        assert_eq!(
+            base,
+            Some(Baseline {
+                usage: mu(&[("opus", 20, 0.2)]),
+                carries_over: true
+            })
+        );
     }
 
     #[test]
@@ -592,7 +675,10 @@ mod tests {
         ]
         .join("\n");
         let (turns, _) = turns_from_log(&log);
-        assert_eq!(turns.iter().map(|t| t.legacy_row).collect::<Vec<_>>(), vec![false, true]);
+        assert_eq!(
+            turns.iter().map(|t| t.legacy_row).collect::<Vec<_>>(),
+            vec![false, true]
+        );
     }
 
     async fn db() -> SqlitePool {
@@ -642,22 +728,34 @@ mod tests {
         let db = db().await;
         legacy_row(&db, "R", "2026-10-10T00:00:00+00:00", 9.9).await;
         legacy_row(&db, "R", "2026-10-11T00:00:00+00:00", 9.9).await;
-        let log = [init("2.1.288"), result2((100, 1.0), (50, 0.1), 5), init("2.1.288"), result2((180, 1.8), (50, 0.1), 5)]
-            .join("\n");
+        let log = [
+            init("2.1.288"),
+            result2((100, 1.0), (50, 0.1), 5),
+            init("2.1.288"),
+            result2((180, 1.8), (50, 0.1), 5),
+        ]
+        .join("\n");
         let (turns, base) = turns_from_log(&log);
         assert!(rebuild_run(&db, "R", &turns, base.as_ref()).await.unwrap());
         let got = rows(&db, "R").await;
         assert_eq!(got.len(), 3);
         // Turn 1: both models; turn 2: only opus grew (haiku unchanged → no row).
-        assert_eq!((got[0].0.as_str(), got[0].1.as_str(), got[0].2), ("2026-10-10T00:00:00+00:00", "haiku", 50));
+        assert_eq!(
+            (got[0].0.as_str(), got[0].1.as_str(), got[0].2),
+            ("2026-10-10T00:00:00+00:00", "haiku", 50)
+        );
         assert_eq!((got[1].1.as_str(), got[1].2), ("opus", 100));
-        assert_eq!((got[2].0.as_str(), got[2].1.as_str(), got[2].2), ("2026-10-11T00:00:00+00:00", "opus", 80));
+        assert_eq!(
+            (got[2].0.as_str(), got[2].1.as_str(), got[2].2),
+            ("2026-10-11T00:00:00+00:00", "opus", 80)
+        );
         assert!((got[2].3 - 0.8).abs() < 1e-9);
         // num_turns lands once per turn, on the costliest model's row.
-        let nt: Vec<Option<i64>> = sqlx::query_scalar("SELECT num_turns FROM run_usage WHERE run_id = 'R' ORDER BY rowid")
-            .fetch_all(&db)
-            .await
-            .unwrap();
+        let nt: Vec<Option<i64>> =
+            sqlx::query_scalar("SELECT num_turns FROM run_usage WHERE run_id = 'R' ORDER BY rowid")
+                .fetch_all(&db)
+                .await
+                .unwrap();
         assert_eq!(nt, vec![None, Some(3), Some(3)]);
         // Rebuilt runs have a baseline and are skipped next time.
         assert!(load_baseline(&db, "R").await.is_some());
@@ -668,7 +766,13 @@ mod tests {
     async fn rebuild_skips_misaligned_runs() {
         let db = db().await;
         legacy_row(&db, "R", "2026-10-10T00:00:00+00:00", 1.0).await;
-        let log = [init("2.1.288"), result(10, 0.1, 5), init("2.1.288"), result(20, 0.2, 5)].join("\n");
+        let log = [
+            init("2.1.288"),
+            result(10, 0.1, 5),
+            init("2.1.288"),
+            result(20, 0.2, 5),
+        ]
+        .join("\n");
         let (turns, base) = turns_from_log(&log);
         assert!(!rebuild_run(&db, "R", &turns, base.as_ref()).await.unwrap());
         assert_eq!(rows(&db, "R").await.len(), 1);
@@ -690,11 +794,18 @@ mod tests {
         let cur1 = mu(&[("opus", 100, 1.0)]);
         let pm = live_turn_usage(&db, "L", &cur1, Some("2.1.288"), 0).await;
         assert_eq!(pm, Some(cur1.clone()));
-        let b1 = Baseline { usage: cur1, carries_over: true };
-        commit_live_turn(&db, &meta, pm.as_ref(), &v, &b1).await.unwrap();
+        let b1 = Baseline {
+            usage: cur1,
+            carries_over: true,
+        };
+        commit_live_turn(&db, &meta, pm.as_ref(), &v, &b1)
+            .await
+            .unwrap();
         // Resumed turn: difference, subagent model included.
         let cur2 = mu(&[("opus", 130, 1.3), ("haiku", 20, 0.05)]);
-        let pm = live_turn_usage(&db, "L", &cur2, Some("2.1.288"), 0).await.unwrap();
+        let pm = live_turn_usage(&db, "L", &cur2, Some("2.1.288"), 0)
+            .await
+            .unwrap();
         assert_eq!(pm["opus"].cache_read, 30);
         assert_eq!(pm["haiku"].cache_read, 20);
     }
@@ -703,6 +814,9 @@ mod tests {
     async fn live_turn_without_baseline_defers_to_legacy() {
         let db = db().await;
         legacy_row(&db, "X", "2026-10-01T00:00:00+00:00", 1.0).await;
-        assert_eq!(live_turn_usage(&db, "X", &mu(&[("opus", 500, 5.0)]), Some("2.1.288"), 0).await, None);
+        assert_eq!(
+            live_turn_usage(&db, "X", &mu(&[("opus", 500, 5.0)]), Some("2.1.288"), 0).await,
+            None
+        );
     }
 }

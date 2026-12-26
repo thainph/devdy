@@ -55,7 +55,8 @@ fn is_repo(s: &str) -> bool {
 fn is_run_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
-        && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
 fn github_ref(owner: &str, repo: &str, n: u64) -> String {

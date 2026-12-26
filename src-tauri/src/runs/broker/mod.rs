@@ -430,8 +430,9 @@ pub async fn start_broker(db: Db, cfg: BrokerConfig) -> Result<BrokerHandle, Str
                 fallback_dir = %fallback.display(),
                 error = %primary_err,
             );
-            try_bind_socket(&fallback, &cfg.socket_label)
-                .map_err(|e2| format!("broker bind failed — primary: {primary_err}; fallback: {e2}"))?
+            try_bind_socket(&fallback, &cfg.socket_label).map_err(|e2| {
+                format!("broker bind failed — primary: {primary_err}; fallback: {e2}")
+            })?
         }
     };
 
@@ -573,7 +574,12 @@ async fn process_line(
     let decision = match req.tool.as_str() {
         "az" => az_subscription_guard(db, &req, decision).await,
         "terraform" => policy::escalate_terraform_aws_local_config(
-            policy::escalate_terraform_external_code(decision, &req.argv, req.tf_external_code, &req.tf_external_hits),
+            policy::escalate_terraform_external_code(
+                decision,
+                &req.argv,
+                req.tf_external_code,
+                &req.tf_external_hits,
+            ),
             &req.argv,
             req.tf_aws_local_config,
             &req.tf_aws_local_config_hits,
@@ -602,15 +608,27 @@ async fn process_line(
         url_username: req.username.as_deref(),
     };
     let decision = if is_git_tool(&req.tool) && !matches!(decision, PolicyDecision::Deny { .. }) {
-        match token::pick_git_account(db, &req.project_id, &req.tool, req.host.as_deref(), sel).await {
+        match token::pick_git_account(db, &req.project_id, &req.tool, req.host.as_deref(), sel)
+            .await
+        {
             Err(e) if e.starts_with(token::UNKNOWN_GIT_ACCOUNT) => {
                 // Lists enabled account labels/usernames only — no secret.
-                audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(token::UNKNOWN_GIT_ACCOUNT));
+                audit::audit_request(
+                    run_id,
+                    &req.tool,
+                    &req.argv,
+                    "deny",
+                    Some(token::UNKNOWN_GIT_ACCOUNT),
+                );
                 return BrokerResponse::deny(e);
             }
             Ok(Some(acct)) => match decision {
                 PolicyDecision::Ask { reason } => PolicyDecision::Ask {
-                    reason: format!("{reason} (as {} account {})", provider_name(acct.provider), acct.display()),
+                    reason: format!(
+                        "{reason} (as {} account {})",
+                        provider_name(acct.provider),
+                        acct.display()
+                    ),
                 },
                 d => d,
             },
@@ -625,7 +643,13 @@ async fn process_line(
     let sels = match cloud_selectors(db, &req, cred_need).await {
         Ok(v) => v,
         Err(e) => {
-            audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(token::UNKNOWN_CLOUD_ACCOUNT));
+            audit::audit_request(
+                run_id,
+                &req.tool,
+                &req.argv,
+                "deny",
+                Some(token::UNKNOWN_CLOUD_ACCOUNT),
+            );
             return BrokerResponse::deny(e);
         }
     };
@@ -651,7 +675,10 @@ async fn process_line(
     if multi_plan.is_some() {
         let live = req.run_id.as_deref().and_then(|r| resolver.run_project(r));
         if live.as_deref() != Some(req.project_id.as_str()) {
-            let reason = format!("{}: no live run of this project for this terraform command", aws_multi::AWS_MULTI_SESSION);
+            let reason = format!(
+                "{}: no live run of this project for this terraform command",
+                aws_multi::AWS_MULTI_SESSION
+            );
             audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(&reason));
             return BrokerResponse::deny(reason);
         }
@@ -660,7 +687,13 @@ async fn process_line(
         match cloud_ask_suffix(db, &req, &sels, multi_plan).await {
             Err(e) if e.starts_with(token::UNKNOWN_CLOUD_ACCOUNT) => {
                 // Lists enabled account labels/ids only — no secret.
-                audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(token::UNKNOWN_CLOUD_ACCOUNT));
+                audit::audit_request(
+                    run_id,
+                    &req.tool,
+                    &req.argv,
+                    "deny",
+                    Some(token::UNKNOWN_CLOUD_ACCOUNT),
+                );
                 return BrokerResponse::deny(e);
             }
             Ok(Some(suffix)) => match decision {
@@ -731,7 +764,13 @@ async fn process_line(
     }
 
     if req.tool == "aws" {
-        return match token::resolve_aws_credentials_for_project(db, &req.project_id, sels.aws.as_deref()).await {
+        return match token::resolve_aws_credentials_for_project(
+            db,
+            &req.project_id,
+            sels.aws.as_deref(),
+        )
+        .await
+        {
             Ok(Some(resolved)) => {
                 audit::audit_request(run_id, &req.tool, &req.argv, "allow", None);
                 BrokerResponse::allow_aws(resolved)
@@ -746,13 +785,16 @@ async fn process_line(
     }
 
     if req.tool == "az" {
-        return match token::resolve_azure_for_project(db, &req.project_id, sels.azure.as_deref()).await {
+        return match token::resolve_azure_for_project(db, &req.project_id, sels.azure.as_deref())
+            .await
+        {
             Ok(Some(resolved)) => {
                 audit::audit_request(run_id, &req.tool, &req.argv, "allow", None);
                 BrokerResponse::allow_azure(resolved)
             }
             Ok(None) => {
-                let reason = "no Azure account linked for this project — link one in Devdy project settings";
+                let reason =
+                    "no Azure account linked for this project — link one in Devdy project settings";
                 audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(reason));
                 BrokerResponse::deny(reason)
             }
@@ -768,19 +810,34 @@ async fn process_line(
             return terraform_multi_allow(db, resolver, app, &req, run_id, &sels, plan, conn).await;
         }
         let unmatched = match aws_multi {
-            Some(aws_multi::MultiOutcome::Single { unmatched }) if !unmatched.is_empty() => Some(unmatched),
+            Some(aws_multi::MultiOutcome::Single { unmatched }) if !unmatched.is_empty() => {
+                Some(unmatched)
+            }
             _ => None,
         };
-        let aws = match token::resolve_aws_credentials_for_project(db, &req.project_id, sels.aws.as_deref()).await {
+        let aws = match token::resolve_aws_credentials_for_project(
+            db,
+            &req.project_id,
+            sels.aws.as_deref(),
+        )
+        .await
+        {
             Ok(v) => v,
             Err(e) => return aws_resolve_error_deny(app, &req, run_id, &e),
         };
-        let azure = match token::resolve_azure_for_project(db, &req.project_id, sels.azure.as_deref()).await {
+        let azure = match token::resolve_azure_for_project(
+            db,
+            &req.project_id,
+            sels.azure.as_deref(),
+        )
+        .await
+        {
             Ok(v) => v,
             Err(e) => return azure_resolve_error_deny(app, &req, run_id, &e),
         };
         if aws.is_none() && azure.is_none() {
-            let reason = "no AWS or Azure account linked for this project or credential unavailable";
+            let reason =
+                "no AWS or Azure account linked for this project or credential unavailable";
             audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(reason));
             return BrokerResponse::deny(reason);
         }
@@ -827,7 +884,13 @@ async fn process_line(
         }
         Err(e) if e.starts_with(token::UNKNOWN_GIT_ACCOUNT) => {
             // Lists enabled account labels/usernames only — no secret.
-            audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(token::UNKNOWN_GIT_ACCOUNT));
+            audit::audit_request(
+                run_id,
+                &req.tool,
+                &req.argv,
+                "deny",
+                Some(token::UNKNOWN_GIT_ACCOUNT),
+            );
             BrokerResponse::deny(e)
         }
         Err(_) => {
@@ -888,7 +951,15 @@ fn aws_resolve_error_deny(
     run_id: &str,
     err: &str,
 ) -> BrokerResponse {
-    aws_resolve_error_deny_for(app, &req.project_id, run_id, &req.tool, &req.argv, err, None)
+    aws_resolve_error_deny_for(
+        app,
+        &req.project_id,
+        run_id,
+        &req.tool,
+        &req.argv,
+        err,
+        None,
+    )
 }
 
 /// [`aws_resolve_error_deny`] for an explicit audit tool/argv; `label` names
@@ -904,10 +975,18 @@ fn aws_resolve_error_deny_for(
 ) -> BrokerResponse {
     if err.starts_with(token::UNKNOWN_CLOUD_ACCOUNT) {
         // Lists enabled account labels/ids only — no secret.
-        audit::audit_request(run_id, tool, argv, "deny", Some(token::UNKNOWN_CLOUD_ACCOUNT));
+        audit::audit_request(
+            run_id,
+            tool,
+            argv,
+            "deny",
+            Some(token::UNKNOWN_CLOUD_ACCOUNT),
+        );
         return BrokerResponse::deny(err);
     }
-    let which = label.map(|l| format!(" of AWS account \"{l}\"")).unwrap_or_default();
+    let which = label
+        .map(|l| format!(" of AWS account \"{l}\""))
+        .unwrap_or_default();
     if err == token::AWS_SSO_LOGIN_REQUIRED {
         // Actionable, machine-detectable reason: the linked SSO session
         // expired. The `aws_sso_login_required` prefix lets the UI offer
@@ -916,7 +995,13 @@ fn aws_resolve_error_deny_for(
             "{}: AWS SSO session{which} expired — run `aws sso login` for the linked profile (Devdy can do this from AWS settings)",
             token::AWS_SSO_LOGIN_REQUIRED
         );
-        audit::audit_request(run_id, tool, argv, "deny", Some(token::AWS_SSO_LOGIN_REQUIRED));
+        audit::audit_request(
+            run_id,
+            tool,
+            argv,
+            "deny",
+            Some(token::AWS_SSO_LOGIN_REQUIRED),
+        );
         // Alert the user mid-run so they can re-login from AWS settings
         // without hunting through the run output for the cause.
         notify_sso_login_required(app, project_id);
@@ -956,23 +1041,37 @@ async fn terraform_multi_allow(
                 return BrokerResponse::deny(reason);
             }
             Err(e) => {
-                return aws_resolve_error_deny_for(app, &req.project_id, run_id, &req.tool, &req.argv, &e, Some(&a.account_label));
+                return aws_resolve_error_deny_for(
+                    app,
+                    &req.project_id,
+                    run_id,
+                    &req.tool,
+                    &req.argv,
+                    &e,
+                    Some(&a.account_label),
+                );
             }
         }
     }
-    let azure = match token::resolve_azure_for_project(db, &req.project_id, sels.azure.as_deref()).await {
-        Ok(v) => v,
-        Err(e) => return azure_resolve_error_deny(app, req, run_id, &e),
-    };
+    let azure =
+        match token::resolve_azure_for_project(db, &req.project_id, sels.azure.as_deref()).await {
+            Ok(v) => v,
+            Err(e) => return azure_resolve_error_deny(app, req, run_id, &e),
+        };
     let sandbox_region = match token::resolve_aws_runtime_metadata(db, &req.project_id).await {
         Ok(Some(m)) if crate::aws_sandbox::valid_aws_region(&m.region) => Some(m.region),
         _ => None,
     };
-    let audit_argv: Vec<String> = std::iter::once("grant".to_string()).chain(aws_multi::audit_accounts(&plan)).collect();
+    let audit_argv: Vec<String> = std::iter::once("grant".to_string())
+        .chain(aws_multi::audit_accounts(&plan))
+        .collect();
     let ids = plan.accounts.iter().map(|a| a.id.clone()).collect();
     // No `.await` from here on.
     if resolver.run_project(run_id).as_deref() != Some(req.project_id.as_str()) {
-        let reason = format!("{}: the run ended before the terraform command was approved", aws_multi::AWS_MULTI_SESSION);
+        let reason = format!(
+            "{}: the run ended before the terraform command was approved",
+            aws_multi::AWS_MULTI_SESSION
+        );
         audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(&reason));
         return BrokerResponse::deny(reason);
     }
@@ -994,7 +1093,13 @@ fn azure_resolve_error_deny(
 ) -> BrokerResponse {
     if err.starts_with(token::UNKNOWN_CLOUD_ACCOUNT) {
         // Lists enabled account labels/ids only — no secret.
-        audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(token::UNKNOWN_CLOUD_ACCOUNT));
+        audit::audit_request(
+            run_id,
+            &req.tool,
+            &req.argv,
+            "deny",
+            Some(token::UNKNOWN_CLOUD_ACCOUNT),
+        );
         return BrokerResponse::deny(err);
     }
     if err == token::AZURE_LOGIN_REQUIRED {
@@ -1030,13 +1135,18 @@ pub struct WranglerPaths {
 
 #[cfg(test)]
 fn unsupported_wrangler_projects() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    static S: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    static S: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
     S.get_or_init(Default::default)
 }
 
 fn wrangler_paths(_project_id: &str) -> Result<WranglerPaths, String> {
     #[cfg(test)]
-    if unsupported_wrangler_projects().lock().unwrap().contains(_project_id) {
+    if unsupported_wrangler_projects()
+        .lock()
+        .unwrap()
+        .contains(_project_id)
+    {
         return Err("version 4.1.0 is not supported".into());
     }
     let wrangler = crate::cloudflare::wrangler::resolve_wrangler().map_err(|e| e.detail())?;
@@ -1044,7 +1154,10 @@ fn wrangler_paths(_project_id: &str) -> Result<WranglerPaths, String> {
         .ok_or_else(|| "Cloudflare sandbox not initialized".to_string())?
         .to_path_buf();
     let _ = std::fs::create_dir_all(&empty_dir);
-    Ok(WranglerPaths { wrangler, empty_dir })
+    Ok(WranglerPaths {
+        wrangler,
+        empty_dir,
+    })
 }
 
 /// wrangler checks BEFORE any approval prompt (and before any token is
@@ -1059,7 +1172,14 @@ async fn wrangler_preflight(
     run_id: &str,
     decision: PolicyDecision,
     need: policy::CredentialNeed,
-) -> Result<(PolicyDecision, Option<WranglerPaths>, Option<token::CloudflareRuntimeMetadata>), BrokerResponse> {
+) -> Result<
+    (
+        PolicyDecision,
+        Option<WranglerPaths>,
+        Option<token::CloudflareRuntimeMetadata>,
+    ),
+    BrokerResponse,
+> {
     if matches!(decision, PolicyDecision::Deny { .. }) {
         return Ok((decision, None, None));
     }
@@ -1095,7 +1215,11 @@ async fn wrangler_preflight(
     let meta = match token::cloudflare_precheck(db, &req.project_id, selector).await {
         Ok(m) => m,
         Err(e) => {
-            let code = e.split(':').next().unwrap_or("cloudflare_error").to_string();
+            let code = e
+                .split(':')
+                .next()
+                .unwrap_or("cloudflare_error")
+                .to_string();
             if code == token::CLOUDFLARE_LOGIN_REQUIRED {
                 notify_login_required(
                     app,
@@ -1132,7 +1256,11 @@ fn cloudflare_account_guard(
     }
     // The id comes from a project file: echo it only in the shape of a real
     // Cloudflare account id (32 hex chars), never arbitrary text.
-    let shown = if target.len() == 32 && target.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F')) {
+    let shown = if target.len() == 32
+        && target
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'))
+    {
         target.to_string()
     } else {
         "(invalid account_id)".to_string()
@@ -1178,7 +1306,10 @@ fn cloudflare_resolve_error_deny(
         _ => "Cloudflare token resolve error".to_string(),
     };
     audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(code));
-    if matches!(code, "cloudflare_login_required" | "cloudflare_token_refresh_failed") {
+    if matches!(
+        code,
+        "cloudflare_login_required" | "cloudflare_token_refresh_failed"
+    ) {
         notify_login_required(
             app,
             &format!("cloudflare:{}", req.project_id),
@@ -1260,7 +1391,12 @@ async fn cloud_selectors(
     req: &BrokerRequest,
     cred_need: Option<policy::CredentialNeed>,
 ) -> Result<CloudSelectors, String> {
-    let trimmed = |v: &Option<String>| v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let trimmed = |v: &Option<String>| {
+        v.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     let mut aws = match req.tool.as_str() {
         "aws" | "terraform" => trimmed(&req.aws_account),
         _ => None,
@@ -1325,11 +1461,20 @@ async fn cloud_ask_suffix(
         }
     }
     if req.tool == "wrangler" && sels.cloudflare_required {
-        if let Some(a) = token::pick_cloudflare_account(db, &req.project_id, sels.cloudflare.as_deref()).await? {
-            parts.push(format!("as Cloudflare account {}", token::cloudflare_display(&a)));
+        if let Some(a) =
+            token::pick_cloudflare_account(db, &req.project_id, sels.cloudflare.as_deref()).await?
+        {
+            parts.push(format!(
+                "as Cloudflare account {}",
+                token::cloudflare_display(&a)
+            ));
         }
     }
-    Ok(if parts.is_empty() { None } else { Some(parts.join(", ")) })
+    Ok(if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(", "))
+    })
 }
 
 /// Tools whose credentials are GitHub / GitLab accounts.
@@ -1399,11 +1544,19 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        for t in ["project_github_accounts", "project_gitlab_accounts", "project_aws_accounts", "project_azure_accounts", "project_cloudflare_accounts"] {
-            sqlx::query(&format!("CREATE TABLE {t} (project_id TEXT, account_id TEXT, created_at TEXT)"))
-                .execute(&pool)
-                .await
-                .unwrap();
+        for t in [
+            "project_github_accounts",
+            "project_gitlab_accounts",
+            "project_aws_accounts",
+            "project_azure_accounts",
+            "project_cloudflare_accounts",
+        ] {
+            sqlx::query(&format!(
+                "CREATE TABLE {t} (project_id TEXT, account_id TEXT, created_at TEXT)"
+            ))
+            .execute(&pool)
+            .await
+            .unwrap();
         }
         sqlx::query(
             "CREATE TABLE aws_accounts (id TEXT PRIMARY KEY, label TEXT, auth_method TEXT, account_id TEXT, arn TEXT, region TEXT, access_key_id TEXT, profile_name TEXT)",
@@ -1456,7 +1609,11 @@ mod tests {
     }
 
     /// The broker's response line as the shim receives it (raw JSON).
-    async fn round_trip_raw(db: Db, approver: Arc<dyn Approver>, req_json: &str) -> serde_json::Value {
+    async fn round_trip_raw(
+        db: Db,
+        approver: Arc<dyn Approver>,
+        req_json: &str,
+    ) -> serde_json::Value {
         let socket_label = uuid::Uuid::new_v4().to_string();
         let resolver: Arc<dyn ApproverResolver> = Arc::new(StaticResolver(approver));
         let handle = start_broker(
@@ -1566,7 +1723,10 @@ mod tests {
         )
         .await;
         assert_eq!(resp.decision, "allow");
-        assert_eq!(resp.azure_config_dir.as_deref(), Some(dir.to_str().unwrap()));
+        assert_eq!(
+            resp.azure_config_dir.as_deref(),
+            Some(dir.to_str().unwrap())
+        );
         assert_eq!(resp.azure_tenant_id.as_deref(), Some("ten-1"));
         assert_eq!(resp.azure_subscription_id.as_deref(), Some("sub-1"));
         assert!(resp.aws_access_key_id.is_none() && resp.token.is_none());
@@ -1603,7 +1763,10 @@ mod tests {
         assert!(resp.reason.unwrap().contains("other-sub"));
         // Same subscription by id (case-insensitive) or by name → plain Allow,
         // even with an approver that rejects everything.
-        for argv in [r#"["vm","list","--subscription","SUB-1"]"#, r#"["vm","list","--subscription=dev"]"#] {
+        for argv in [
+            r#"["vm","list","--subscription","SUB-1"]"#,
+            r#"["vm","list","--subscription=dev"]"#,
+        ] {
             let resp = round_trip(
                 db.clone(),
                 Arc::new(FixedApprover(false)),
@@ -1634,7 +1797,10 @@ mod tests {
         )
         .await;
         assert_eq!(resp.decision, "allow");
-        assert_eq!(resp.azure_config_dir.as_deref(), Some(dir.to_str().unwrap()));
+        assert_eq!(
+            resp.azure_config_dir.as_deref(),
+            Some(dir.to_str().unwrap())
+        );
         assert_eq!(resp.azure_subscription_id.as_deref(), Some("sub-1"));
         assert!(resp.aws_access_key_id.is_none());
         assert!(resp.aws_region.is_none());
@@ -2028,7 +2194,10 @@ mod tests {
         let reason = resp.reason.unwrap();
         assert!(reason.starts_with(token::UNKNOWN_GIT_ACCOUNT), "{reason}");
         assert!(reason.contains("\"work\" (@worker)"), "{reason}");
-        assert!(approver.0.lock().unwrap().is_empty(), "the user must not be asked");
+        assert!(
+            approver.0.lock().unwrap().is_empty(),
+            "the user must not be asked"
+        );
     }
 
     #[tokio::test]
@@ -2044,7 +2213,10 @@ mod tests {
         .await;
         let reasons = approver.0.lock().unwrap().clone();
         assert_eq!(reasons.len(), 1);
-        assert!(reasons[0].ends_with("(as GitHub account \"work\" (@worker))"), "{reasons:?}");
+        assert!(
+            reasons[0].ends_with("(as GitHub account \"work\" (@worker))"),
+            "{reasons:?}"
+        );
     }
 
     // ---- several enabled cloud accounts ----
@@ -2055,7 +2227,11 @@ mod tests {
         let account_id = uuid::Uuid::new_v4().to_string();
         let dir = test_azure_root().join(&account_id);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("azureProfile.json"), b"{\"subscriptions\": [{\"id\": \"sub-2\"}]}").unwrap();
+        std::fs::write(
+            dir.join("azureProfile.json"),
+            b"{\"subscriptions\": [{\"id\": \"sub-2\"}]}",
+        )
+        .unwrap();
         sqlx::query("INSERT INTO azure_accounts (id, label, tenant_id, subscription_id, subscription_name) VALUES (?, 'Prod', 'ten-2', 'sub-2', 'Production')")
             .bind(&account_id)
             .execute(db)
@@ -2082,7 +2258,10 @@ mod tests {
         )
         .await;
         assert_eq!(resp.decision, "allow");
-        assert_eq!(resp.azure_config_dir.as_deref(), Some(prod_dir.to_str().unwrap()));
+        assert_eq!(
+            resp.azure_config_dir.as_deref(),
+            Some(prod_dir.to_str().unwrap())
+        );
         assert_eq!(resp.azure_subscription_id.as_deref(), Some("sub-2"));
         // The picked account's own subscription needs no confirmation.
         let resp = round_trip(
@@ -2099,7 +2278,10 @@ mod tests {
             r#"{"project_id":"p1","tool":"az","argv":["group","list"]}"#,
         )
         .await;
-        assert_eq!(resp.azure_config_dir.as_deref(), Some(default_dir.to_str().unwrap()));
+        assert_eq!(
+            resp.azure_config_dir.as_deref(),
+            Some(default_dir.to_str().unwrap())
+        );
         let _ = std::fs::remove_dir_all(default_dir);
         let _ = std::fs::remove_dir_all(prod_dir);
     }
@@ -2120,12 +2302,21 @@ mod tests {
         assert!(reason.starts_with(token::UNKNOWN_CLOUD_ACCOUNT), "{reason}");
         assert!(reason.contains("\"Az\" (Dev)"), "{reason}");
         assert!(resp.azure_config_dir.is_none());
-        assert!(approver.0.lock().unwrap().is_empty(), "the user must not be asked");
+        assert!(
+            approver.0.lock().unwrap().is_empty(),
+            "the user must not be asked"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
     async fn seed_aws_accounts(db: &Db, n: usize) {
-        for (id, label, acct) in [("aws1", "main", "111111111111"), ("aws2", "prod", "222222222222")].into_iter().take(n) {
+        for (id, label, acct) in [
+            ("aws1", "main", "111111111111"),
+            ("aws2", "prod", "222222222222"),
+        ]
+        .into_iter()
+        .take(n)
+        {
             sqlx::query("INSERT INTO aws_accounts (id, label, auth_method, account_id, region, profile_name) VALUES (?, ?, 'keys', ?, 'ap-1', ?)")
                 .bind(id)
                 .bind(label)
@@ -2134,11 +2325,13 @@ mod tests {
                 .execute(db)
                 .await
                 .unwrap();
-            sqlx::query("INSERT INTO project_aws_accounts (project_id, account_id) VALUES ('p1', ?)")
-                .bind(id)
-                .execute(db)
-                .await
-                .unwrap();
+            sqlx::query(
+                "INSERT INTO project_aws_accounts (project_id, account_id) VALUES ('p1', ?)",
+            )
+            .bind(id)
+            .execute(db)
+            .await
+            .unwrap();
         }
         sqlx::query("INSERT INTO projects (id, aws_account_id) VALUES ('p1', 'aws1')")
             .execute(db)
@@ -2161,7 +2354,10 @@ mod tests {
             let reason = resp.reason.unwrap();
             assert!(reason.starts_with(token::UNKNOWN_CLOUD_ACCOUNT), "{reason}");
             assert!(reason.contains("\"prod\" (222222222222)"), "{reason}");
-            assert!(approver.0.lock().unwrap().is_empty(), "the user must not be asked");
+            assert!(
+                approver.0.lock().unwrap().is_empty(),
+                "the user must not be asked"
+            );
         }
     }
 
@@ -2170,15 +2366,27 @@ mod tests {
         let db = mem_db().await;
         seed_aws_accounts(&db, 2).await;
         for (req, want) in [
-            (r#"{"project_id":"p1","tool":"aws","argv":["s3","rm","s3://b/k"],"aws_account":"222222222222"}"#, "prod"),
-            (r#"{"project_id":"p1","tool":"aws","argv":["s3","rm","s3://b/k"],"aws_profile":"prod-profile"}"#, "prod"),
-            (r#"{"project_id":"p1","tool":"aws","argv":["s3","rm","s3://b/k"]}"#, "main"),
+            (
+                r#"{"project_id":"p1","tool":"aws","argv":["s3","rm","s3://b/k"],"aws_account":"222222222222"}"#,
+                "prod",
+            ),
+            (
+                r#"{"project_id":"p1","tool":"aws","argv":["s3","rm","s3://b/k"],"aws_profile":"prod-profile"}"#,
+                "prod",
+            ),
+            (
+                r#"{"project_id":"p1","tool":"aws","argv":["s3","rm","s3://b/k"]}"#,
+                "main",
+            ),
         ] {
             let approver = Arc::new(RecordingApprover::default());
             let _ = round_trip(db.clone(), approver.clone(), req).await;
             let reasons = approver.0.lock().unwrap().clone();
             assert_eq!(reasons.len(), 1, "{req}");
-            assert!(reasons[0].contains(&format!("(as AWS account \"{want}\"")), "{reasons:?}");
+            assert!(
+                reasons[0].contains(&format!("(as AWS account \"{want}\"")),
+                "{reasons:?}"
+            );
         }
     }
 
@@ -2195,7 +2403,10 @@ mod tests {
         .await;
         let reasons = approver.0.lock().unwrap().clone();
         assert_eq!(reasons.len(), 1);
-        assert!(reasons[0].contains("(as AWS account \"main\""), "{reasons:?}");
+        assert!(
+            reasons[0].contains("(as AWS account \"main\""),
+            "{reasons:?}"
+        );
     }
 
     // ---- wrangler (Cloudflare) ----
@@ -2204,9 +2415,13 @@ mod tests {
 
     /// Register the test Cloudflare roots + fake managed install (once).
     fn test_cloudflare_root() -> std::path::PathBuf {
-        crate::cloudflare_sandbox::init_accounts_root(&std::env::temp_dir().join("devdy-broker-test-app"));
+        crate::cloudflare_sandbox::init_accounts_root(
+            &std::env::temp_dir().join("devdy-broker-test-app"),
+        );
         crate::cloudflare::wrangler::test_support::registered_fake_install();
-        crate::cloudflare_sandbox::registered_accounts_root().unwrap().to_path_buf()
+        crate::cloudflare_sandbox::registered_accounts_root()
+            .unwrap()
+            .to_path_buf()
     }
 
     /// Link a Cloudflare account ("CF", Cloudflare account cf-1 "Main") as the
@@ -2221,11 +2436,20 @@ mod tests {
         let dir = test_cloudflare_root().join(&account_id);
         crate::cloudflare_sandbox::create_account_dir(&dir).unwrap();
         if logged_in {
-            write_state(&dir, "CF-ACCESS-TOKEN", chrono::Utc::now() + chrono::Duration::hours(1), Some("CF-REFRESH"));
+            write_state(
+                &dir,
+                "CF-ACCESS-TOKEN",
+                chrono::Utc::now() + chrono::Duration::hours(1),
+                Some("CF-REFRESH"),
+            );
         }
         let fake = FakeWrangler::new(Refresh::Fail);
         crate::cloudflare::token::set_test_runner(&dir, fake.clone());
-        let (cf_id, cf_name) = if validated { (Some("cf-1"), Some("Main")) } else { (None, None) };
+        let (cf_id, cf_name) = if validated {
+            (Some("cf-1"), Some("Main"))
+        } else {
+            (None, None)
+        };
         sqlx::query("INSERT INTO cloudflare_accounts (id, label, cf_account_id, cf_account_name, user_email) VALUES (?, 'CF', ?, ?, 'me@example.com')")
             .bind(&account_id)
             .bind(cf_id)
@@ -2239,12 +2463,14 @@ mod tests {
             .execute(db)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO project_cloudflare_accounts (project_id, account_id) VALUES (?, ?)")
-            .bind(project_id)
-            .bind(&account_id)
-            .execute(db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO project_cloudflare_accounts (project_id, account_id) VALUES (?, ?)",
+        )
+        .bind(project_id)
+        .bind(&account_id)
+        .execute(db)
+        .await
+        .unwrap();
         (dir, fake)
     }
 
@@ -2263,7 +2489,11 @@ mod tests {
             let v = v.as_deref().unwrap_or_else(|| panic!("{name} missing"));
             assert!(std::path::Path::new(v).is_absolute(), "{name}={v}");
         }
-        assert!(resp.wrangler_entry.as_deref().unwrap().ends_with("node_modules/wrangler/bin/wrangler.js"));
+        assert!(resp
+            .wrangler_entry
+            .as_deref()
+            .unwrap()
+            .ends_with("node_modules/wrangler/bin/wrangler.js"));
     }
 
     /// Approves and records, at approval time, how many token resolves the
@@ -2277,13 +2507,20 @@ mod tests {
     #[async_trait]
     impl Approver for CountingApprover {
         async fn approve(&self, _req: &BrokerRequest, reason: &str) -> bool {
-            self.seen.lock().unwrap().push((reason.to_string(), self.fake.auth_calls()));
+            self.seen
+                .lock()
+                .unwrap()
+                .push((reason.to_string(), self.fake.auth_calls()));
             self.approve
         }
     }
 
     fn counting(fake: &Arc<FakeWrangler>, approve: bool) -> Arc<CountingApprover> {
-        Arc::new(CountingApprover { fake: fake.clone(), approve, seen: Default::default() })
+        Arc::new(CountingApprover {
+            fake: fake.clone(),
+            approve,
+            seen: Default::default(),
+        })
     }
 
     /// Invariants 6 + 13: 4 combinations Allow/Ask(approved) × None/Required,
@@ -2295,7 +2532,12 @@ mod tests {
         let (dir, fake) = link_cloudflare(&db, "p1", true, true).await;
 
         // Allow + None (`types`): no token, sentinel kept, no resolve.
-        let resp = round_trip(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["types"]"#, "")).await;
+        let resp = round_trip(
+            db.clone(),
+            Arc::new(DenyAllApprover),
+            &wrangler_req("p1", r#"["types"]"#, ""),
+        )
+        .await;
         assert_eq!(resp.decision, "allow");
         assert_paths(&resp);
         assert!(resp.cloudflare_api_token.is_none() && resp.cloudflare_account_id.is_none());
@@ -2303,42 +2545,82 @@ mod tests {
 
         // Ask + None approved (`tunnel quick-start`): no token, no resolve.
         let ap = counting(&fake, true);
-        let resp = round_trip(db.clone(), ap.clone(), &wrangler_req("p1", r#"["tunnel","quick-start"]"#, "")).await;
+        let resp = round_trip(
+            db.clone(),
+            ap.clone(),
+            &wrangler_req("p1", r#"["tunnel","quick-start"]"#, ""),
+        )
+        .await;
         assert_eq!(resp.decision, "allow");
         assert!(resp.cloudflare_api_token.is_none());
         assert_eq!(ap.seen.lock().unwrap().len(), 1);
-        assert!(!ap.seen.lock().unwrap()[0].0.contains("Cloudflare account"), "None: no account in the prompt");
+        assert!(
+            !ap.seen.lock().unwrap()[0].0.contains("Cloudflare account"),
+            "None: no account in the prompt"
+        );
         assert_eq!(fake.auth_calls(), 0);
 
         // Allow + Required (`whoami`): one resolve, token + account id.
-        let resp = round_trip(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["whoami"]"#, "")).await;
+        let resp = round_trip(
+            db.clone(),
+            Arc::new(DenyAllApprover),
+            &wrangler_req("p1", r#"["whoami"]"#, ""),
+        )
+        .await;
         assert_eq!(resp.decision, "allow");
         assert_paths(&resp);
-        assert_eq!(resp.cloudflare_api_token.as_deref(), Some("CF-ACCESS-TOKEN"));
+        assert_eq!(
+            resp.cloudflare_api_token.as_deref(),
+            Some("CF-ACCESS-TOKEN")
+        );
         assert_eq!(resp.cloudflare_account_id.as_deref(), Some("cf-1"));
         assert_eq!(fake.auth_calls(), 1);
         crate::cloudflare::token::invalidate(dir.file_name().unwrap().to_str().unwrap());
 
         // Ask + Required (`deploy`) rejected: denied, no resolve.
         let ap = counting(&fake, false);
-        let resp = round_trip(db.clone(), ap.clone(), &wrangler_req("p1", r#"["deploy"]"#, "")).await;
+        let resp = round_trip(
+            db.clone(),
+            ap.clone(),
+            &wrangler_req("p1", r#"["deploy"]"#, ""),
+        )
+        .await;
         assert_eq!(resp.decision, "deny");
         assert!(resp.cloudflare_api_token.is_none() && resp.wrangler_node.is_none());
         assert_eq!(fake.auth_calls(), 1);
 
         // Ask + Required approved: 0 resolves at approval time, 1 after.
         let ap = counting(&fake, true);
-        let resp = round_trip(db.clone(), ap.clone(), &wrangler_req("p1", r#"["deploy"]"#, "")).await;
+        let resp = round_trip(
+            db.clone(),
+            ap.clone(),
+            &wrangler_req("p1", r#"["deploy"]"#, ""),
+        )
+        .await;
         assert_eq!(resp.decision, "allow");
-        assert_eq!(resp.cloudflare_api_token.as_deref(), Some("CF-ACCESS-TOKEN"));
+        assert_eq!(
+            resp.cloudflare_api_token.as_deref(),
+            Some("CF-ACCESS-TOKEN")
+        );
         let seen = ap.seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].1, 1, "no resolve before the approval (count unchanged)");
-        assert!(seen[0].0.ends_with("(as Cloudflare account \"CF\" (Main))"), "{seen:?}");
+        assert_eq!(
+            seen[0].1, 1,
+            "no resolve before the approval (count unchanged)"
+        );
+        assert!(
+            seen[0].0.ends_with("(as Cloudflare account \"CF\" (Main))"),
+            "{seen:?}"
+        );
         assert_eq!(fake.auth_calls(), 2);
 
         // Deny (`login`): nothing resolved, no paths.
-        let resp = round_trip(db, Arc::new(FixedApprover(true)), &wrangler_req("p1", r#"["login"]"#, "")).await;
+        let resp = round_trip(
+            db,
+            Arc::new(FixedApprover(true)),
+            &wrangler_req("p1", r#"["login"]"#, ""),
+        )
+        .await;
         assert_eq!(resp.decision, "deny");
         assert!(resp.wrangler_node.is_none() && resp.cloudflare_api_token.is_none());
         assert_eq!(fake.auth_calls(), 2);
@@ -2360,38 +2642,76 @@ mod tests {
             .find(|l| l.contains("WRANGLER_REQUIRED_FIELDS = ["))
             .expect("WRANGLER_REQUIRED_FIELDS in wrangler-shim.mjs");
         let list = &decl[decl.find('[').unwrap() + 1..decl.rfind(']').unwrap()];
-        let required: Vec<&str> = list.split(',').map(|f| f.trim().trim_matches('\'')).filter(|f| !f.is_empty()).collect();
+        let required: Vec<&str> = list
+            .split(',')
+            .map(|f| f.trim().trim_matches('\''))
+            .filter(|f| !f.is_empty())
+            .collect();
         assert_eq!(required.len(), 5, "{required:?}");
         // Optional fields the child env reads (`resp.<name>`).
         let mut read: Vec<String> = Vec::new();
         for part in WRANGLER_SHIM.split("resp.").skip(1) {
-            let name: String = part.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            let name: String = part
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
             if name.starts_with("cloudflare_") && !read.contains(&name) {
                 read.push(name);
             }
         }
-        assert!(read.contains(&"cloudflare_api_token".to_string()) && read.contains(&"cloudflare_account_id".to_string()), "{read:?}");
+        assert!(
+            read.contains(&"cloudflare_api_token".to_string())
+                && read.contains(&"cloudflare_account_id".to_string()),
+            "{read:?}"
+        );
 
         let db = mem_db().await;
         let (dir, _fake) = link_cloudflare(&db, "p1", true, true).await;
-        let v = round_trip_raw(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["whoami"]"#, "")).await;
+        let v = round_trip_raw(
+            db.clone(),
+            Arc::new(DenyAllApprover),
+            &wrangler_req("p1", r#"["whoami"]"#, ""),
+        )
+        .await;
         assert_eq!(v["decision"], "allow", "{v}");
-        for f in required.iter().copied().chain(read.iter().map(String::as_str)) {
-            assert!(v.get(f).and_then(|x| x.as_str()).is_some_and(|s| !s.is_empty()), "broker response lacks `{f}`: {v}");
+        for f in required
+            .iter()
+            .copied()
+            .chain(read.iter().map(String::as_str))
+        {
+            assert!(
+                v.get(f)
+                    .and_then(|x| x.as_str())
+                    .is_some_and(|s| !s.is_empty()),
+                "broker response lacks `{f}`: {v}"
+            );
         }
 
         // Request side: the names `shim.mjs` assigns (`req.<name> =`) in its wrangler block.
-        let block = &SHIM[SHIM.find("DEVDY_CLOUDFLARE_ACCOUNT").expect("wrangler block in shim.mjs")..];
+        let block = &SHIM[SHIM
+            .find("DEVDY_CLOUDFLARE_ACCOUNT")
+            .expect("wrangler block in shim.mjs")..];
         let block = &block[..block.find("if (tool === ").unwrap_or(block.len())];
         let mut sent: Vec<String> = Vec::new();
         for part in block.split("req.").skip(1) {
-            let name: String = part.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            let name: String = part
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
             if !sent.contains(&name) {
                 sent.push(name);
             }
         }
         sent.sort();
-        assert_eq!(sent, ["cf_config_account_id", "cf_env_file_error", "cloudflare_account"], "shim request fields");
+        assert_eq!(
+            sent,
+            [
+                "cf_config_account_id",
+                "cf_env_file_error",
+                "cloudflare_account"
+            ],
+            "shim request fields"
+        );
         let req: BrokerRequest = serde_json::from_str(
             r#"{"project_id":"p1","tool":"wrangler","argv":[],"cloudflare_account":"CF","cf_config_account_id":"cf-9","cf_env_file_error":true}"#,
         )
@@ -2400,9 +2720,20 @@ mod tests {
         assert_eq!(req.cf_config_account_id.as_deref(), Some("cf-9"));
         assert_eq!(req.cf_env_file_error, Some(true));
         // …and the broker acts on them.
-        let v = round_trip_raw(db, Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["whoami"]"#, r#","cf_env_file_error":true"#)).await;
+        let v = round_trip_raw(
+            db,
+            Arc::new(DenyAllApprover),
+            &wrangler_req("p1", r#"["whoami"]"#, r#","cf_env_file_error":true"#),
+        )
+        .await;
         assert_eq!(v["decision"], "deny");
-        assert!(v["reason"].as_str().unwrap_or("").contains("cloudflare_env_file_unreadable"), "{v}");
+        assert!(
+            v["reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("cloudflare_env_file_unreadable"),
+            "{v}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2419,7 +2750,8 @@ mod tests {
             async fn approve(&self, req: &BrokerRequest, reason: &str) -> bool {
                 let prompt = approver::command_prompt(req, reason);
                 let evt = approver::permission_event("run-1", "req-1", req, prompt, None);
-                let remote = crate::remote::forwarder::to_payload(approver::remote_prompt_event(&evt));
+                let remote =
+                    crate::remote::forwarder::to_payload(approver::remote_prompt_event(&evt));
                 let mut seen = self.0.lock().unwrap();
                 seen.push(format!("reason={reason}"));
                 seen.push(serde_json::to_string(&evt).unwrap());
@@ -2437,22 +2769,46 @@ mod tests {
             serde_json::json!(["deploy", "--var", format!("K:{SECRET}")]),
             serde_json::json!(["deploy", format!("--var=K:{SECRET}")]),
             serde_json::json!(["kv", "key", "put", "k", SECRET, "--remote"]),
-            serde_json::json!(["d1", "execute", "DB", "--remote", "--command", format!("INSERT INTO t VALUES ('{SECRET}')")]),
+            serde_json::json!([
+                "d1",
+                "execute",
+                "DB",
+                "--remote",
+                "--command",
+                format!("INSERT INTO t VALUES ('{SECRET}')")
+            ]),
         ] {
             let ap = Arc::new(RenderingApprover(Default::default()));
             let req = wrangler_req("p1", &argv.to_string(), &extra);
             let v = round_trip_raw(db.clone(), ap.clone(), &req).await;
             assert_eq!(v["decision"], "allow", "{argv}: {v}");
             let seen = ap.0.lock().unwrap().join("\n");
-            assert!(!seen.is_empty(), "{argv}: must be an Ask that reaches the approver");
-            assert!(seen.contains("***"), "{argv}: redaction marker expected: {seen}");
-            assert!(!seen.contains(SECRET), "{argv}: secret in prompt / Remote payload: {seen}");
-            assert!(!v["reason"].as_str().unwrap_or("").contains(SECRET), "{argv}: secret in reason: {v}");
+            assert!(
+                !seen.is_empty(),
+                "{argv}: must be an Ask that reaches the approver"
+            );
+            assert!(
+                seen.contains("***"),
+                "{argv}: redaction marker expected: {seen}"
+            );
+            assert!(
+                !seen.contains(SECRET),
+                "{argv}: secret in prompt / Remote payload: {seen}"
+            );
+            assert!(
+                !v["reason"].as_str().unwrap_or("").contains(SECRET),
+                "{argv}: secret in reason: {v}"
+            );
         }
         let lines = audit::test_sink::lines_of(&run_id);
         let audit = lines.join("\n");
         assert_eq!(lines.len(), 4, "one audit line per request: {audit}");
-        assert!(lines.iter().all(|l| l.contains("tool=wrangler") && l.contains("***")), "{audit}");
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.contains("tool=wrangler") && l.contains("***")),
+            "{audit}"
+        );
         assert!(!audit.contains(SECRET), "secret in the audit log: {audit}");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2466,16 +2822,37 @@ mod tests {
         let root = test_cloudflare_root();
         let (dir, fake) = link_cloudflare(&db, "p1", true, true).await;
         let id = dir.file_name().unwrap().to_str().unwrap().to_string();
-        let resp = round_trip(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["whoami"]"#, "")).await;
+        let resp = round_trip(
+            db.clone(),
+            Arc::new(DenyAllApprover),
+            &wrangler_req("p1", r#"["whoami"]"#, ""),
+        )
+        .await;
         assert_eq!(resp.decision, "allow", "pinned cf-1 before");
-        *fake.whoami.lock().unwrap() = r#"{"loggedIn":true,"email":"b@example.com","accounts":[{"id":"cf-y","name":"Y"}]}"#.into();
-        let acc = crate::commands::cloudflare_accounts::cloudflare_login_inner(&db, &root, &id, "read", fake.as_ref())
-            .await
-            .unwrap();
+        *fake.whoami.lock().unwrap() =
+            r#"{"loggedIn":true,"email":"b@example.com","accounts":[{"id":"cf-y","name":"Y"}]}"#
+                .into();
+        let acc = crate::commands::cloudflare_accounts::cloudflare_login_inner(
+            &db,
+            &root,
+            &id,
+            "read",
+            fake.as_ref(),
+        )
+        .await
+        .unwrap();
         assert_eq!(acc.cf_account_id, None);
-        let resp = round_trip(db, Arc::new(FixedApprover(true)), &wrangler_req("p1", r#"["whoami"]"#, "")).await;
+        let resp = round_trip(
+            db,
+            Arc::new(FixedApprover(true)),
+            &wrangler_req("p1", r#"["whoami"]"#, ""),
+        )
+        .await;
         assert_eq!(resp.decision, "deny");
-        assert!(resp.reason.unwrap_or_default().starts_with(token::CLOUDFLARE_ACCOUNT_UNVALIDATED));
+        assert!(resp
+            .reason
+            .unwrap_or_default()
+            .starts_with(token::CLOUDFLARE_ACCOUNT_UNVALIDATED));
         assert!(resp.cloudflare_api_token.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2486,22 +2863,42 @@ mod tests {
     async fn wrangler_project_without_account() {
         let db = mem_db().await;
         test_cloudflare_root();
-        sqlx::query("INSERT INTO projects (id) VALUES ('p1')").execute(&db).await.unwrap();
-        let resp = round_trip(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["dev","--local"]"#, "")).await;
+        sqlx::query("INSERT INTO projects (id) VALUES ('p1')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let resp = round_trip(
+            db.clone(),
+            Arc::new(DenyAllApprover),
+            &wrangler_req("p1", r#"["dev","--local"]"#, ""),
+        )
+        .await;
         assert_eq!(resp.decision, "allow");
         assert_paths(&resp);
         assert!(resp.cloudflare_api_token.is_none());
         // Ask + None keeps its Ask.
         let approver = Arc::new(RecordingApprover::default());
-        let resp = round_trip(db.clone(), approver.clone(), &wrangler_req("p1", r#"["tunnel","quick-start"]"#, "")).await;
+        let resp = round_trip(
+            db.clone(),
+            approver.clone(),
+            &wrangler_req("p1", r#"["tunnel","quick-start"]"#, ""),
+        )
+        .await;
         assert_eq!(resp.decision, "allow");
         assert_eq!(approver.0.lock().unwrap().len(), 1, "still asked");
         for argv in [r#"["whoami"]"#, r#"["deploy"]"#] {
             let approver = Arc::new(RecordingApprover::default());
-            let resp = round_trip(db.clone(), approver.clone(), &wrangler_req("p1", argv, "")).await;
+            let resp =
+                round_trip(db.clone(), approver.clone(), &wrangler_req("p1", argv, "")).await;
             assert_eq!(resp.decision, "deny", "{argv}");
-            assert!(resp.reason.unwrap().starts_with(token::NO_CLOUDFLARE_ACCOUNT));
-            assert!(approver.0.lock().unwrap().is_empty(), "denied before asking");
+            assert!(resp
+                .reason
+                .unwrap()
+                .starts_with(token::NO_CLOUDFLARE_ACCOUNT));
+            assert!(
+                approver.0.lock().unwrap().is_empty(),
+                "denied before asking"
+            );
         }
     }
 
@@ -2510,18 +2907,38 @@ mod tests {
         let db = mem_db().await;
         let (dir, fake) = link_cloudflare(&db, "p1", true, false).await;
         let approver = Arc::new(RecordingApprover::default());
-        let resp = round_trip(db.clone(), approver.clone(), &wrangler_req("p1", r#"["deploy"]"#, "")).await;
+        let resp = round_trip(
+            db.clone(),
+            approver.clone(),
+            &wrangler_req("p1", r#"["deploy"]"#, ""),
+        )
+        .await;
         assert_eq!(resp.decision, "deny");
-        assert!(resp.reason.unwrap().starts_with(token::CLOUDFLARE_ACCOUNT_UNVALIDATED));
+        assert!(resp
+            .reason
+            .unwrap()
+            .starts_with(token::CLOUDFLARE_ACCOUNT_UNVALIDATED));
         assert!(approver.0.lock().unwrap().is_empty());
 
         let db = mem_db().await;
         let (dir2, fake2) = link_cloudflare(&db, "p2", false, true).await;
-        let resp = round_trip(db, approver.clone(), &wrangler_req("p2", r#"["deploy"]"#, "")).await;
+        let resp = round_trip(
+            db,
+            approver.clone(),
+            &wrangler_req("p2", r#"["deploy"]"#, ""),
+        )
+        .await;
         assert_eq!(resp.decision, "deny");
-        assert!(resp.reason.unwrap().starts_with(token::CLOUDFLARE_LOGIN_REQUIRED));
+        assert!(resp
+            .reason
+            .unwrap()
+            .starts_with(token::CLOUDFLARE_LOGIN_REQUIRED));
         assert!(approver.0.lock().unwrap().is_empty());
-        assert_eq!(fake.auth_calls() + fake2.auth_calls(), 0, "local check only");
+        assert_eq!(
+            fake.auth_calls() + fake2.auth_calls(),
+            0,
+            "local check only"
+        );
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(dir2);
     }
@@ -2531,11 +2948,22 @@ mod tests {
     async fn wrangler_unsupported_version_denies_everything() {
         let db = mem_db().await;
         let (dir, fake) = link_cloudflare(&db, "p-unsupported", true, true).await;
-        unsupported_wrangler_projects().lock().unwrap().insert("p-unsupported".into());
+        unsupported_wrangler_projects()
+            .lock()
+            .unwrap()
+            .insert("p-unsupported".into());
         for argv in [r#"["types"]"#, r#"["whoami"]"#, r#"["--version"]"#] {
-            let resp = round_trip(db.clone(), Arc::new(FixedApprover(true)), &wrangler_req("p-unsupported", argv, "")).await;
+            let resp = round_trip(
+                db.clone(),
+                Arc::new(FixedApprover(true)),
+                &wrangler_req("p-unsupported", argv, ""),
+            )
+            .await;
             assert_eq!(resp.decision, "deny", "{argv}");
-            assert!(resp.reason.unwrap().starts_with(token::CLOUDFLARE_WRANGLER_UNSUPPORTED));
+            assert!(resp
+                .reason
+                .unwrap()
+                .starts_with(token::CLOUDFLARE_WRANGLER_UNSUPPORTED));
             assert!(resp.wrangler_node.is_none());
         }
         assert_eq!(fake.auth_calls(), 0);
@@ -2546,9 +2974,17 @@ mod tests {
     async fn wrangler_env_file_error_is_denied() {
         let db = mem_db().await;
         let (dir, fake) = link_cloudflare(&db, "p1", true, true).await;
-        let resp = round_trip(db, Arc::new(FixedApprover(true)), &wrangler_req("p1", r#"["types"]"#, r#","cf_env_file_error":true"#)).await;
+        let resp = round_trip(
+            db,
+            Arc::new(FixedApprover(true)),
+            &wrangler_req("p1", r#"["types"]"#, r#","cf_env_file_error":true"#),
+        )
+        .await;
         assert_eq!(resp.decision, "deny");
-        assert!(resp.reason.unwrap().starts_with(token::CLOUDFLARE_ENV_FILE_UNREADABLE));
+        assert!(resp
+            .reason
+            .unwrap()
+            .starts_with(token::CLOUDFLARE_ENV_FILE_UNREADABLE));
         assert_eq!(fake.auth_calls(), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2560,17 +2996,43 @@ mod tests {
         let db = mem_db().await;
         let (dir, _fake) = link_cloudflare(&db, "p1", true, true).await;
         let approver = Arc::new(RecordingApprover::default());
-        let resp = round_trip(db.clone(), approver.clone(), &wrangler_req("p1", r#"["whoami"]"#, r#","cf_config_account_id":"cf-other""#)).await;
+        let resp = round_trip(
+            db.clone(),
+            approver.clone(),
+            &wrangler_req(
+                "p1",
+                r#"["whoami"]"#,
+                r#","cf_config_account_id":"cf-other""#,
+            ),
+        )
+        .await;
         assert_eq!(resp.decision, "allow");
         let reasons = approver.0.lock().unwrap().clone();
         assert_eq!(reasons.len(), 1);
         // Not an account id shape: never echoed.
-        assert!(reasons[0].contains("(invalid account_id)") && reasons[0].contains("warning"), "{reasons:?}");
+        assert!(
+            reasons[0].contains("(invalid account_id)") && reasons[0].contains("warning"),
+            "{reasons:?}"
+        );
         assert!(!reasons[0].contains("cf-other"), "{reasons:?}");
-        let resp = round_trip(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["whoami"]"#, r#","cf_config_account_id":"CF-1""#)).await;
+        let resp = round_trip(
+            db.clone(),
+            Arc::new(DenyAllApprover),
+            &wrangler_req("p1", r#"["whoami"]"#, r#","cf_config_account_id":"CF-1""#),
+        )
+        .await;
         assert_eq!(resp.decision, "allow");
         // A rejected guard Ask hands out nothing.
-        let resp = round_trip(db, Arc::new(FixedApprover(false)), &wrangler_req("p1", r#"["whoami"]"#, r#","cf_config_account_id":"cf-other""#)).await;
+        let resp = round_trip(
+            db,
+            Arc::new(FixedApprover(false)),
+            &wrangler_req(
+                "p1",
+                r#"["whoami"]"#,
+                r#","cf_config_account_id":"cf-other""#,
+            ),
+        )
+        .await;
         assert_eq!(resp.decision, "deny");
         assert!(resp.cloudflare_api_token.is_none());
         let _ = std::fs::remove_dir_all(dir);
@@ -2591,17 +3053,44 @@ mod tests {
             d => panic!("{d:?}"),
         };
         let real = "fedcba9876543210fedcba9876543210";
-        let r = reason(cloudflare_account_guard(PolicyDecision::Allow, Some(real), &meta(Some("Main"))));
+        let r = reason(cloudflare_account_guard(
+            PolicyDecision::Allow,
+            Some(real),
+            &meta(Some("Main")),
+        ));
         assert!(r.contains(real) && r.contains("\"CF\" (Main)"), "{r}");
-        for bad in ["cf-other", "x; rm -rf /", "FEDCBA9876543210FEDCBA987654321", "<script>alert(1)</script>"] {
-            let r = reason(cloudflare_account_guard(PolicyDecision::Allow, Some(bad), &meta(Some("Main"))));
-            assert!(r.contains("(invalid account_id)") && !r.contains(bad), "{r}");
+        for bad in [
+            "cf-other",
+            "x; rm -rf /",
+            "FEDCBA9876543210FEDCBA987654321",
+            "<script>alert(1)</script>",
+        ] {
+            let r = reason(cloudflare_account_guard(
+                PolicyDecision::Allow,
+                Some(bad),
+                &meta(Some("Main")),
+            ));
+            assert!(
+                r.contains("(invalid account_id)") && !r.contains(bad),
+                "{r}"
+            );
         }
         // An empty stored name falls back to the id, never `""`.
-        let r = reason(cloudflare_account_guard(PolicyDecision::Allow, Some(real), &meta(Some(""))));
-        assert!(r.contains("\"CF\" (0123456789abcdef0123456789abcdef)"), "{r}");
+        let r = reason(cloudflare_account_guard(
+            PolicyDecision::Allow,
+            Some(real),
+            &meta(Some("")),
+        ));
+        assert!(
+            r.contains("\"CF\" (0123456789abcdef0123456789abcdef)"),
+            "{r}"
+        );
         // Same account (any case): no warning.
-        let same = cloudflare_account_guard(PolicyDecision::Allow, Some("0123456789ABCDEF0123456789ABCDEF"), &meta(None));
+        let same = cloudflare_account_guard(
+            PolicyDecision::Allow,
+            Some("0123456789ABCDEF0123456789ABCDEF"),
+            &meta(None),
+        );
         assert_eq!(same, PolicyDecision::Allow);
     }
 
@@ -2612,28 +3101,55 @@ mod tests {
         let db = mem_db().await;
         let (dir, fake) = link_cloudflare(&db, "p1", true, true).await;
         // Expired + refresh rejected.
-        write_state(&dir, "CF-OLD-TOKEN", chrono::Utc::now() - chrono::Duration::minutes(1), Some("CF-REFRESH"));
-        let resp = round_trip(db.clone(), Arc::new(DenyAllApprover), &wrangler_req("p1", r#"["whoami"]"#, "")).await;
+        write_state(
+            &dir,
+            "CF-OLD-TOKEN",
+            chrono::Utc::now() - chrono::Duration::minutes(1),
+            Some("CF-REFRESH"),
+        );
+        let resp = round_trip(
+            db.clone(),
+            Arc::new(DenyAllApprover),
+            &wrangler_req("p1", r#"["whoami"]"#, ""),
+        )
+        .await;
         assert_eq!(resp.decision, "deny");
         let reason = resp.reason.unwrap();
-        assert!(reason.starts_with("cloudflare_token_refresh_failed"), "{reason}");
-        assert!(!reason.contains("CF-OLD-TOKEN") && !reason.contains("CF-REFRESH") && !reason.contains("Not logged in"));
+        assert!(
+            reason.starts_with("cloudflare_token_refresh_failed"),
+            "{reason}"
+        );
+        assert!(
+            !reason.contains("CF-OLD-TOKEN")
+                && !reason.contains("CF-REFRESH")
+                && !reason.contains("Not logged in")
+        );
         assert!(resp.cloudflare_api_token.is_none());
         assert_eq!(fake.auth_calls(), 1);
         // Unknown selector.
         let approver = Arc::new(RecordingApprover::default());
-        let resp = round_trip(db, approver.clone(), &wrangler_req("p1", r#"["deploy"]"#, r#","cloudflare_account":"nobody""#)).await;
+        let resp = round_trip(
+            db,
+            approver.clone(),
+            &wrangler_req("p1", r#"["deploy"]"#, r#","cloudflare_account":"nobody""#),
+        )
+        .await;
         assert_eq!(resp.decision, "deny");
         let reason = resp.reason.unwrap();
         assert!(reason.starts_with(token::UNKNOWN_CLOUD_ACCOUNT), "{reason}");
-        assert!(reason.contains("\"CF\" (Main)") && !reason.contains("me@example.com"), "{reason}");
+        assert!(
+            reason.contains("\"CF\" (Main)") && !reason.contains("me@example.com"),
+            "{reason}"
+        );
         assert!(approver.0.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
     // ---- terraform with several AWS accounts (aws_multi) ----
 
-    use super::aws_multi::test_clock::{advance_test_now, set_test_now, ClockReset, CLOCK_TEST_LOCK};
+    use super::aws_multi::test_clock::{
+        advance_test_now, set_test_now, ClockReset, CLOCK_TEST_LOCK,
+    };
     use crate::runs::{new_broker_runs, BrokerRunCtx, BrokerRunGuard, BrokerRuns};
     use serde_json::{json, Value};
 
@@ -2676,7 +3192,10 @@ mod tests {
     impl Conn {
         async fn open(path: &std::path::Path) -> Self {
             let (r, w) = UnixStream::connect(path).await.unwrap().into_split();
-            Conn { lines: BufReader::new(r).lines(), w }
+            Conn {
+                lines: BufReader::new(r).lines(),
+                w,
+            }
         }
         async fn send(&mut self, v: Value) -> Value {
             let mut line = v.to_string();
@@ -2709,7 +3228,10 @@ mod tests {
         let profiles = [format!("devdy-test-{tag}-m"), format!("devdy-test-{tag}-l")];
         let secrets = [format!("SECRET-A-{tag}"), format!("SECRET-B-{tag}")];
         let exp = chrono::Utc::now().timestamp() + 3600;
-        for (i, (label, acct)) in [("mgmt", "111111111111"), ("log", "222222222222")].into_iter().enumerate() {
+        for (i, (label, acct)) in [("mgmt", "111111111111"), ("log", "222222222222")]
+            .into_iter()
+            .enumerate()
+        {
             sqlx::query("INSERT INTO aws_accounts (id, label, auth_method, account_id, region, profile_name) VALUES (?, ?, 'profile', ?, 'ap-northeast-1', ?)")
                 .bind(&ids[i])
                 .bind(label)
@@ -2718,12 +3240,20 @@ mod tests {
                 .execute(&db)
                 .await
                 .unwrap();
-            sqlx::query("INSERT INTO project_aws_accounts (project_id, account_id) VALUES ('p1', ?)")
-                .bind(&ids[i])
-                .execute(&db)
-                .await
-                .unwrap();
-            token::test_aws::seed_aws_cache(&profiles[i], &format!("AKIA{i}{tag}"), &secrets[i], &format!("TOKEN-{i}-{tag}"), exp);
+            sqlx::query(
+                "INSERT INTO project_aws_accounts (project_id, account_id) VALUES ('p1', ?)",
+            )
+            .bind(&ids[i])
+            .execute(&db)
+            .await
+            .unwrap();
+            token::test_aws::seed_aws_cache(
+                &profiles[i],
+                &format!("AKIA{i}{tag}"),
+                &secrets[i],
+                &format!("TOKEN-{i}-{tag}"),
+                exp,
+            );
         }
         sqlx::query("INSERT INTO projects (id, aws_account_id) VALUES ('p1', ?)")
             .bind(&ids[0])
@@ -2732,10 +3262,31 @@ mod tests {
             .unwrap();
         let runs = new_broker_runs();
         let run_id = format!("run-{tag}");
-        let guard = BrokerRunGuard::register(runs.clone(), run_id.clone(), BrokerRunCtx { cwd: None, project_id: Some("p1".into()) });
-        let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver { approver: approver.clone(), runs: runs.clone() });
+        let guard = BrokerRunGuard::register(
+            runs.clone(),
+            run_id.clone(),
+            BrokerRunCtx {
+                cwd: None,
+                project_id: Some("p1".into()),
+            },
+        );
+        let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver {
+            approver: approver.clone(),
+            runs: runs.clone(),
+        });
         let handle = start_test_broker(db.clone(), resolver).await;
-        MultiEnv { db, runs, guard: Some(guard), run_id, approver, handle, tag, ids, profiles, secrets }
+        MultiEnv {
+            db,
+            runs,
+            guard: Some(guard),
+            run_id,
+            approver,
+            handle,
+            tag,
+            ids,
+            profiles,
+            secrets,
+        }
     }
 
     async fn multi_env() -> MultiEnv {
@@ -2769,12 +3320,20 @@ mod tests {
                 .await
         }
         fn grants_of_run(&self) -> usize {
-            aws_multi::aws_grants().lock().unwrap_or_else(|e| e.into_inner()).values().filter(|g| g.run_id == self.run_id).count()
+            aws_multi::aws_grants()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .filter(|g| g.run_id == self.run_id)
+                .count()
         }
     }
 
     fn is_session_deny(v: &Value, what: &str) -> bool {
-        v["decision"] == "deny" && v["reason"].as_str().is_some_and(|r| r.starts_with(aws_multi::AWS_MULTI_SESSION) && r.contains(what))
+        v["decision"] == "deny"
+            && v["reason"]
+                .as_str()
+                .is_some_and(|r| r.starts_with(aws_multi::AWS_MULTI_SESSION) && r.contains(what))
     }
 
     #[tokio::test]
@@ -2789,13 +3348,26 @@ mod tests {
         assert_eq!(m["sandbox_region"], "ap-northeast-1");
         assert_eq!(m["accounts"][0]["label"], "mgmt");
         assert_eq!(m["accounts"][1]["account_id"], "222222222222");
-        let names: Vec<(String, u64)> = m["profiles"].as_array().unwrap().iter().map(|p| (p["name"].as_str().unwrap().to_string(), p["index"].as_u64().unwrap())).collect();
+        let names: Vec<(String, u64)> = m["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["name"].as_str().unwrap().to_string(),
+                    p["index"].as_u64().unwrap(),
+                )
+            })
+            .collect();
         assert_eq!(names[0], ("mgmt".to_string(), 0));
         assert!(names.contains(&("chemico-log-admin".to_string(), 1)));
         assert!(names.contains(&(env.profiles[1].clone(), 1)));
         let raw = r.to_string();
         for s in &env.secrets {
-            assert!(!raw.contains(s.as_str()), "no secret in the terraform response");
+            assert!(
+                !raw.contains(s.as_str()),
+                "no secret in the terraform response"
+            );
         }
         assert!(r.get("aws_access_key_id").is_none() && r.get("aws_secret_access_key").is_none());
         // `plan` stays Allow: nobody was asked.
@@ -2807,16 +3379,31 @@ mod tests {
         let env = multi_env().await;
         let mut c = Conn::open(&env.handle.path).await;
         for (extra, code) in [
-            (json!({"aws_accounts": ["mgmt", "nobody"]}), token::UNKNOWN_CLOUD_ACCOUNT),
-            (json!({"aws_account": "log"}), aws_multi::AWS_ACCOUNT_CONFLICT),
-            (json!({"aws_profile_aliases": [{"profile": "default", "account": "log"}]}), aws_multi::AWS_INVALID_PROFILE_NAME),
-            (json!({"aws_profile_aliases": [{"profile": "x", "account": "log"}, {"profile": "x", "account": "mgmt"}]}), aws_multi::AWS_PROFILE_CONFLICT),
+            (
+                json!({"aws_accounts": ["mgmt", "nobody"]}),
+                token::UNKNOWN_CLOUD_ACCOUNT,
+            ),
+            (
+                json!({"aws_account": "log"}),
+                aws_multi::AWS_ACCOUNT_CONFLICT,
+            ),
+            (
+                json!({"aws_profile_aliases": [{"profile": "default", "account": "log"}]}),
+                aws_multi::AWS_INVALID_PROFILE_NAME,
+            ),
+            (
+                json!({"aws_profile_aliases": [{"profile": "x", "account": "log"}, {"profile": "x", "account": "mgmt"}]}),
+                aws_multi::AWS_PROFILE_CONFLICT,
+            ),
         ] {
             let r = c.send(env.tf(&["apply"], extra)).await;
             assert_eq!(r["decision"], "deny", "{r}");
             assert!(r["reason"].as_str().unwrap().starts_with(code), "{r}");
         }
-        assert!(env.approver.0.lock().unwrap().is_empty(), "the user must not be asked");
+        assert!(
+            env.approver.0.lock().unwrap().is_empty(),
+            "the user must not be asked"
+        );
     }
 
     #[tokio::test]
@@ -2828,9 +3415,15 @@ mod tests {
             .execute(&env.db)
             .await
             .unwrap();
-        let r = Conn::open(&env.handle.path).await.send(env.tf(&["plan"], json!({}))).await;
+        let r = Conn::open(&env.handle.path)
+            .await
+            .send(env.tf(&["plan"], json!({})))
+            .await;
         let reason = r["reason"].as_str().unwrap();
-        assert!(reason.starts_with(aws_multi::AWS_INVALID_REGION) && reason.contains("\"log\""), "{reason}");
+        assert!(
+            reason.starts_with(aws_multi::AWS_INVALID_REGION) && reason.contains("\"log\""),
+            "{reason}"
+        );
     }
 
     #[tokio::test]
@@ -2872,7 +3465,12 @@ mod tests {
         assert_eq!(r["decision"], "allow", "{r}");
         let reasons = env.approver.0.lock().unwrap().clone();
         assert_eq!(reasons.len(), 1);
-        assert!(reasons[0].contains("as AWS accounts \"mgmt\" (111111111111) [default], \"log\" (222222222222)"), "{reasons:?}");
+        assert!(
+            reasons[0].contains(
+                "as AWS accounts \"mgmt\" (111111111111) [default], \"log\" (222222222222)"
+            ),
+            "{reasons:?}"
+        );
         // Minting creds afterwards never asks again.
         let g = r["aws_multi"]["grant"].as_str().unwrap();
         assert_eq!(env.cred(g, 1).await["decision"], "allow");
@@ -2883,18 +3481,44 @@ mod tests {
     async fn multi_requires_live_run() {
         let mut env = multi_env().await;
         // Another project's run, or no run at all → deny.
-        let r = Conn::open(&env.handle.path).await.send(env.tf(&["plan"], json!({"run_id": "nope"}))).await;
+        let r = Conn::open(&env.handle.path)
+            .await
+            .send(env.tf(&["plan"], json!({"run_id": "nope"})))
+            .await;
         assert!(is_session_deny(&r, "no live run"), "{r}");
         drop(env.guard.take());
-        let r = Conn::open(&env.handle.path).await.send(env.tf(&["plan"], json!({}))).await;
+        let r = Conn::open(&env.handle.path)
+            .await
+            .send(env.tf(&["plan"], json!({})))
+            .await;
         assert!(is_session_deny(&r, "no live run"), "{r}");
         // A backend command registers its call id like a run (project matches).
-        let _g = BrokerRunGuard::register(env.runs.clone(), "call-1".into(), BrokerRunCtx { cwd: None, project_id: Some("p1".into()) });
+        let _g = BrokerRunGuard::register(
+            env.runs.clone(),
+            "call-1".into(),
+            BrokerRunCtx {
+                cwd: None,
+                project_id: Some("p1".into()),
+            },
+        );
         let _l = CLOCK_TEST_LOCK.lock().await;
-        let r = Conn::open(&env.handle.path).await.send(env.tf(&["plan"], json!({"run_id": "call-1"}))).await;
+        let r = Conn::open(&env.handle.path)
+            .await
+            .send(env.tf(&["plan"], json!({"run_id": "call-1"})))
+            .await;
         assert_eq!(r["decision"], "allow", "{r}");
-        let _g2 = BrokerRunGuard::register(env.runs.clone(), "other".into(), BrokerRunCtx { cwd: None, project_id: Some("p2".into()) });
-        let r = Conn::open(&env.handle.path).await.send(env.tf(&["plan"], json!({"run_id": "other"}))).await;
+        let _g2 = BrokerRunGuard::register(
+            env.runs.clone(),
+            "other".into(),
+            BrokerRunCtx {
+                cwd: None,
+                project_id: Some("p2".into()),
+            },
+        );
+        let r = Conn::open(&env.handle.path)
+            .await
+            .send(env.tf(&["plan"], json!({"run_id": "other"})))
+            .await;
         assert!(is_session_deny(&r, "no live run"), "{r}");
     }
 
@@ -2902,9 +3526,15 @@ mod tests {
     async fn multi_one_account_sso_expired_denies_all() {
         let env = multi_env().await;
         token::test_aws::force_error(&env.profiles[1], token::AWS_SSO_LOGIN_REQUIRED);
-        let r = Conn::open(&env.handle.path).await.send(env.tf(&["plan"], json!({}))).await;
+        let r = Conn::open(&env.handle.path)
+            .await
+            .send(env.tf(&["plan"], json!({})))
+            .await;
         let reason = r["reason"].as_str().unwrap();
-        assert!(reason.starts_with(token::AWS_SSO_LOGIN_REQUIRED) && reason.contains("\"log\""), "{reason}");
+        assert!(
+            reason.starts_with(token::AWS_SSO_LOGIN_REQUIRED) && reason.contains("\"log\""),
+            "{reason}"
+        );
         assert!(r.get("aws_multi").is_none());
         assert_eq!(env.grants_of_run(), 0);
     }
@@ -2941,7 +3571,10 @@ mod tests {
         }
         assert_eq!(env.grants_of_run(), 0);
         assert!(is_session_deny(&env.cred(&g, 0).await, "session ended"));
-        assert!(is_session_deny(&env.cred("deadbeef", 0).await, "session ended"));
+        assert!(is_session_deny(
+            &env.cred("deadbeef", 0).await,
+            "session ended"
+        ));
     }
 
     #[tokio::test]
@@ -2964,7 +3597,11 @@ mod tests {
         let _l = CLOCK_TEST_LOCK.lock().await;
         let env = multi_env().await;
         let (_c, g) = env.grant().await;
-        sqlx::query("DELETE FROM project_aws_accounts WHERE account_id = ?").bind(&env.ids[1]).execute(&env.db).await.unwrap();
+        sqlx::query("DELETE FROM project_aws_accounts WHERE account_id = ?")
+            .bind(&env.ids[1])
+            .execute(&env.db)
+            .await
+            .unwrap();
         assert!(is_session_deny(&env.cred(&g, 1).await, "no longer enabled"));
         assert_eq!(env.cred(&g, 0).await["decision"], "allow");
     }
@@ -2979,7 +3616,12 @@ mod tests {
         let (_c, g) = env.grant().await;
         drop(env.guard.take());
         // Marked at the drop, not lazily at the next aws_cred.
-        let gone = aws_multi::aws_grants().lock().unwrap().get(&g).unwrap().run_gone_at;
+        let gone = aws_multi::aws_grants()
+            .lock()
+            .unwrap()
+            .get(&g)
+            .unwrap()
+            .run_gone_at;
         assert_eq!(gone, Some(t0));
         set_test_now(t0 + 9 * 60);
         assert_eq!(env.cred(&g, 1).await["decision"], "allow");
@@ -3028,7 +3670,14 @@ mod tests {
         let (_c1, old) = env.grant().await;
         drop(env.guard.take());
         // resume_run registers the same run id again.
-        env.guard = Some(BrokerRunGuard::register(env.runs.clone(), env.run_id.clone(), BrokerRunCtx { cwd: None, project_id: Some("p1".into()) }));
+        env.guard = Some(BrokerRunGuard::register(
+            env.runs.clone(),
+            env.run_id.clone(),
+            BrokerRunCtx {
+                cwd: None,
+                project_id: Some("p1".into()),
+            },
+        ));
         set_test_now(t0 + 60);
         let (_c2, new) = env.grant().await;
         set_test_now(t0 + 11 * 60);
@@ -3047,12 +3696,23 @@ mod tests {
         // Run alive, 12 h + 1 s later → too old.
         advance_test_now(aws_multi::GRANT_MAX_AGE + 1);
         let r = env.cred(&g, 0).await;
-        assert!(is_session_deny(&r, "too old") && r["reason"].as_str().unwrap().contains("run the terraform command again"), "{r}");
+        assert!(
+            is_session_deny(&r, "too old")
+                && r["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("run the terraform command again"),
+            "{r}"
+        );
         // A clock that went back before created_at (beyond the skew) → expired.
         set_test_now(t0);
         let (_c2, g2) = env.grant().await;
         set_test_now(t0 - 30);
-        assert_eq!(env.cred(&g2, 0).await["decision"], "allow", "small NTP step is fine");
+        assert_eq!(
+            env.cred(&g2, 0).await["decision"],
+            "allow",
+            "small NTP step is fine"
+        );
         set_test_now(t0 - 61);
         assert!(is_session_deny(&env.cred(&g2, 0).await, "too old"));
     }
@@ -3073,7 +3733,9 @@ mod tests {
                 .await
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let other = tokio::time::timeout(std::time::Duration::from_secs(1), env.cred(&g2, 1)).await.expect("not blocked by the stuck request");
+        let other = tokio::time::timeout(std::time::Duration::from_secs(1), env.cred(&g2, 1))
+            .await
+            .expect("not blocked by the stuck request");
         assert_eq!(other["decision"], "allow");
         gate.notify_one();
         assert_eq!(stuck.await.unwrap()["decision"], "allow");
@@ -3088,7 +3750,14 @@ mod tests {
         let run_id = env.run_id.clone();
         let churn = tokio::task::spawn_blocking(move || {
             for _ in 0..1000 {
-                let guard = BrokerRunGuard::register(runs.clone(), run_id.clone(), BrokerRunCtx { cwd: None, project_id: Some("p1".into()) });
+                let guard = BrokerRunGuard::register(
+                    runs.clone(),
+                    run_id.clone(),
+                    BrokerRunCtx {
+                        cwd: None,
+                        project_id: Some("p1".into()),
+                    },
+                );
                 drop(guard);
             }
         });
@@ -3134,16 +3803,29 @@ mod tests {
         }
         /// A broker whose approver waits for `go`; the request is sent and the
         /// prompt is open when this returns.
-        async fn open_prompt(env: &MultiEnv) -> (BrokerHandle, UnixStream, Arc<tokio::sync::Notify>) {
-            let (go, reached) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
-            let approver = Arc::new(GatedApprover { go: go.clone(), reached: reached.clone() });
-            let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver { approver, runs: env.runs.clone() });
+        async fn open_prompt(
+            env: &MultiEnv,
+        ) -> (BrokerHandle, UnixStream, Arc<tokio::sync::Notify>) {
+            let (go, reached) = (
+                Arc::new(tokio::sync::Notify::new()),
+                Arc::new(tokio::sync::Notify::new()),
+            );
+            let approver = Arc::new(GatedApprover {
+                go: go.clone(),
+                reached: reached.clone(),
+            });
+            let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver {
+                approver,
+                runs: env.runs.clone(),
+            });
             let handle = start_test_broker(env.db.clone(), resolver).await;
             let mut stream = UnixStream::connect(&handle.path).await.unwrap();
             let mut line = env.tf(&["apply"], json!({})).to_string();
             line.push('\n');
             stream.write_all(line.as_bytes()).await.unwrap();
-            tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified()).await.expect("prompt reached");
+            tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+                .await
+                .expect("prompt reached");
             (handle, stream, go)
         }
         let _l = CLOCK_TEST_LOCK.lock().await;
@@ -3164,7 +3846,10 @@ mod tests {
         go.notify_one();
         assert!(wait_grants(&env, 1).await, "the grant was created");
         drop(stream);
-        assert!(wait_grants(&env, 0).await, "grant revoked after the peer closed");
+        assert!(
+            wait_grants(&env, 0).await,
+            "grant revoked after the peer closed"
+        );
     }
 
     #[tokio::test]
@@ -3183,8 +3868,14 @@ mod tests {
         }
         let _l = CLOCK_TEST_LOCK.lock().await;
         let env = multi_env().await;
-        let approver = Arc::new(EndRunApprover { runs: env.runs.clone(), run_id: env.run_id.clone() });
-        let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver { approver, runs: env.runs.clone() });
+        let approver = Arc::new(EndRunApprover {
+            runs: env.runs.clone(),
+            run_id: env.run_id.clone(),
+        });
+        let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver {
+            approver,
+            runs: env.runs.clone(),
+        });
         let handle = start_test_broker(env.db.clone(), resolver).await;
         let mut c = Conn::open(&handle.path).await;
         let r = c.send(env.tf(&["apply"], json!({}))).await;
@@ -3201,7 +3892,12 @@ mod tests {
         assert_eq!(env.cred(&g, 1).await["decision"], "allow");
         let lines = audit::test_sink::lines_of(&env.run_id);
         assert!(lines.iter().any(|l| l.contains("tool=terraform-aws argv=[grant mgmt(111111111111) log(222222222222)] decision=allow")), "{lines:?}");
-        assert!(lines.iter().any(|l| l.contains("tool=terraform-aws argv=[cred log] decision=allow")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("tool=terraform-aws argv=[cred log] decision=allow")),
+            "{lines:?}"
+        );
         for l in &lines {
             assert!(!l.contains(&g), "grant id in audit: {l}");
             for s in &env.secrets {
@@ -3217,14 +3913,40 @@ mod tests {
         const SHIM: &str = include_str!("../../../../sidecar-proxy/shim.mjs");
         const HELPER: &str = include_str!("../../../../sidecar-proxy/devdy-aws-cred.mjs");
         const AWS_MULTI: &str = include_str!("../../../../sidecar-proxy/aws-multi.mjs");
-        for f in ["aws_multi", "aws_accounts", "aws_profile_aliases", "aws_tf_profiles", "tf_aws_local_config", "tf_aws_local_config_hits", "aws_unmatched_profiles"] {
+        for f in [
+            "aws_multi",
+            "aws_accounts",
+            "aws_profile_aliases",
+            "aws_tf_profiles",
+            "tf_aws_local_config",
+            "tf_aws_local_config_hits",
+            "aws_unmatched_profiles",
+        ] {
             assert!(SHIM.contains(f), "shim.mjs does not use {f}");
         }
-        for f in ["aws_grant", "aws_account_index", "aws_access_key_id", "aws_secret_access_key", "aws_session_token", "aws_expiration"] {
+        for f in [
+            "aws_grant",
+            "aws_account_index",
+            "aws_access_key_id",
+            "aws_secret_access_key",
+            "aws_session_token",
+            "aws_expiration",
+        ] {
             assert!(HELPER.contains(f), "devdy-aws-cred.mjs does not use {f}");
         }
-        for f in ["grant", "default_index", "accounts", "profiles", "sandbox_region", "unmatched_profiles", "warnings"] {
-            assert!(SHIM.contains(f) || AWS_MULTI.contains(f), "the shim does not read aws_multi.{f}");
+        for f in [
+            "grant",
+            "default_index",
+            "accounts",
+            "profiles",
+            "sandbox_region",
+            "unmatched_profiles",
+            "warnings",
+        ] {
+            assert!(
+                SHIM.contains(f) || AWS_MULTI.contains(f),
+                "the shim does not read aws_multi.{f}"
+            );
         }
         // And the broker parses what the shim sends / emits what it reads.
         let req: BrokerRequest = serde_json::from_value(json!({
@@ -3252,7 +3974,15 @@ mod tests {
         for k in ["aws_multi", "aws_unmatched_profiles", "aws_expiration"] {
             assert!(v.get(k).is_some(), "{k}");
         }
-        for k in ["grant", "default_index", "accounts", "profiles", "sandbox_region", "unmatched_profiles", "warnings"] {
+        for k in [
+            "grant",
+            "default_index",
+            "accounts",
+            "profiles",
+            "sandbox_region",
+            "unmatched_profiles",
+            "warnings",
+        ] {
             assert!(v["aws_multi"].get(k).is_some(), "{k}");
         }
     }
@@ -3270,7 +4000,9 @@ mod tests {
         })
         .join();
         aws_multi::mark_run_gone(&run);
-        let map = aws_multi::aws_grants().lock().unwrap_or_else(|e| e.into_inner());
+        let map = aws_multi::aws_grants()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         assert!(map.get(&g).unwrap().run_gone_at.is_some());
         drop(map);
         aws_multi::aws_grants().clear_poison();

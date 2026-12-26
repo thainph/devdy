@@ -93,23 +93,27 @@ pub async fn list(db: &Db) -> Result<Vec<Subscription>, String> {
 }
 
 pub async fn by_endpoint(db: &Db, endpoint: &str) -> Option<Subscription> {
-    sqlx::query(&format!("SELECT {COLUMNS} FROM remote_push_subscriptions WHERE endpoint = ?"))
-        .bind(endpoint)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-        .map(|r| from_row(&r))
+    sqlx::query(&format!(
+        "SELECT {COLUMNS} FROM remote_push_subscriptions WHERE endpoint = ?"
+    ))
+    .bind(endpoint)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .map(|r| from_row(&r))
 }
 
 pub async fn by_id(db: &Db, id: &str) -> Option<Subscription> {
-    sqlx::query(&format!("SELECT {COLUMNS} FROM remote_push_subscriptions WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-        .map(|r| from_row(&r))
+    sqlx::query(&format!(
+        "SELECT {COLUMNS} FROM remote_push_subscriptions WHERE id = ?"
+    ))
+    .bind(id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .map(|r| from_row(&r))
 }
 
 /// Why a subscribe was refused.
@@ -157,10 +161,12 @@ pub async fn upsert(db: &Db, row: NewRow<'_>, now: &str) -> Result<String, Upser
         .map_err(|e| UpsertError::Db(e.to_string()))?;
         return Ok(existing.id);
     }
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM remote_push_subscriptions WHERE removed_at IS NULL")
-        .fetch_one(db)
-        .await
-        .map_err(|e| UpsertError::Db(e.to_string()))?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM remote_push_subscriptions WHERE removed_at IS NULL",
+    )
+    .fetch_one(db)
+    .await
+    .map_err(|e| UpsertError::Db(e.to_string()))?;
     if count >= MAX_SUBSCRIPTIONS {
         return Err(UpsertError::TooMany);
     }
@@ -197,13 +203,15 @@ pub async fn remove_endpoint(db: &Db, endpoint: &str) -> bool {
 
 /// Removed on the desktop: stop sending, keep a tombstone (see the migration).
 pub async fn mark_removed(db: &Db, id: &str, now: &str) -> bool {
-    sqlx::query("UPDATE remote_push_subscriptions SET removed_at = ? WHERE id = ? AND removed_at IS NULL")
-        .bind(now)
-        .bind(id)
-        .execute(db)
-        .await
-        .map(|r| r.rows_affected() > 0)
-        .unwrap_or(false)
+    sqlx::query(
+        "UPDATE remote_push_subscriptions SET removed_at = ? WHERE id = ? AND removed_at IS NULL",
+    )
+    .bind(now)
+    .bind(id)
+    .execute(db)
+    .await
+    .map(|r| r.rows_affected() > 0)
+    .unwrap_or(false)
 }
 
 /// Drop every device a remote session subscribed (it was ended or kicked).
@@ -253,23 +261,31 @@ pub async fn remove_id(db: &Db, id: &str) -> bool {
 }
 
 pub async fn mark_ok(db: &Db, id: &str, now: &str) {
-    let _ = sqlx::query("UPDATE remote_push_subscriptions SET last_ok_at = ?, auth_failures = 0 WHERE id = ?")
-        .bind(now)
-        .bind(id)
-        .execute(db)
-        .await;
+    let _ = sqlx::query(
+        "UPDATE remote_push_subscriptions SET last_ok_at = ?, auth_failures = 0 WHERE id = ?",
+    )
+    .bind(now)
+    .bind(id)
+    .execute(db)
+    .await;
 }
 
 /// Save one device's own per-kind switches (the phone's Setting → Notifications).
 /// `false` when no live subscription has that endpoint.
-pub async fn set_device_events(db: &Db, endpoint: &str, events: PushEvents) -> Result<bool, String> {
-    sqlx::query("UPDATE remote_push_subscriptions SET events = ? WHERE endpoint = ? AND removed_at IS NULL")
-        .bind(events.to_list())
-        .bind(endpoint)
-        .execute(db)
-        .await
-        .map(|r| r.rows_affected() > 0)
-        .map_err(|e| e.to_string())
+pub async fn set_device_events(
+    db: &Db,
+    endpoint: &str,
+    events: PushEvents,
+) -> Result<bool, String> {
+    sqlx::query(
+        "UPDATE remote_push_subscriptions SET events = ? WHERE endpoint = ? AND removed_at IS NULL",
+    )
+    .bind(events.to_list())
+    .bind(endpoint)
+    .execute(db)
+    .await
+    .map(|r| r.rows_affected() > 0)
+    .map_err(|e| e.to_string())
 }
 
 /// The desktop's per-kind switches (all on until changed).
@@ -287,7 +303,10 @@ pub async fn set_events(db: &Db, events: PushEvents) -> Result<(), String> {
 
 /// Whether pushes wait for the user to leave the desktop (on until changed).
 pub async fn away_only(db: &Db) -> bool {
-    crate::remote::get_setting(db, KEY_PUSH_AWAY_ONLY).await.as_deref() != Some("0")
+    crate::remote::get_setting(db, KEY_PUSH_AWAY_ONLY)
+        .await
+        .as_deref()
+        != Some("0")
 }
 
 pub async fn set_away_only(db: &Db, on: bool) -> Result<(), String> {
@@ -324,12 +343,35 @@ pub(crate) mod tests {
     async fn resubscribing_refreshes_instead_of_duplicating() {
         let db = mem_db().await;
         let e = "https://fcm.googleapis.com/x";
-        let a = upsert(&db, NewRow { p256dh: "k1", label: "Phone", ..row(e) }, "t0").await.unwrap();
-        let b = upsert(&db, NewRow { p256dh: "k2", label: "Phone 2", ..row(e) }, "t1").await.unwrap();
+        let a = upsert(
+            &db,
+            NewRow {
+                p256dh: "k1",
+                label: "Phone",
+                ..row(e)
+            },
+            "t0",
+        )
+        .await
+        .unwrap();
+        let b = upsert(
+            &db,
+            NewRow {
+                p256dh: "k2",
+                label: "Phone 2",
+                ..row(e)
+            },
+            "t1",
+        )
+        .await
+        .unwrap();
         assert_eq!(a, b);
         let all = list(&db).await.unwrap();
         assert_eq!(all.len(), 1);
-        assert_eq!((all[0].p256dh.as_str(), all[0].label.as_str()), ("k2", "Phone 2"));
+        assert_eq!(
+            (all[0].p256dh.as_str(), all[0].label.as_str()),
+            ("k2", "Phone 2")
+        );
         assert_eq!(all[0].created_at, "t0");
         assert_eq!(all[0].events, PushEvents::default());
     }
@@ -339,14 +381,30 @@ pub(crate) mod tests {
         let db = mem_db().await;
         let e = "https://fcm.googleapis.com/x";
         upsert(&db, row(e), "t0").await.unwrap();
-        let mine = PushEvents { done: false, focus: false, ..Default::default() };
+        let mine = PushEvents {
+            done: false,
+            focus: false,
+            ..Default::default()
+        };
         assert_eq!(set_device_events(&db, e, mine).await, Ok(true));
-        upsert(&db, NewRow { automatic: true, ..row(e) }, "t1").await.unwrap();
+        upsert(
+            &db,
+            NewRow {
+                automatic: true,
+                ..row(e)
+            },
+            "t1",
+        )
+        .await
+        .unwrap();
         assert_eq!(by_endpoint(&db, e).await.unwrap().events, mine);
         // The desktop's own switches are a separate setting.
         assert_eq!(events(&db).await, PushEvents::default());
         // Unknown or desktop-removed devices are not written.
-        assert_eq!(set_device_events(&db, "https://fcm.googleapis.com/none", mine).await, Ok(false));
+        assert_eq!(
+            set_device_events(&db, "https://fcm.googleapis.com/none", mine).await,
+            Ok(false)
+        );
         remove_endpoint(&db, e).await;
         assert_eq!(set_device_events(&db, e, mine).await, Ok(false));
     }
@@ -355,11 +413,18 @@ pub(crate) mod tests {
     async fn the_device_count_is_capped() {
         let db = mem_db().await;
         for i in 0..MAX_SUBSCRIPTIONS {
-            upsert(&db, row(&format!("https://fcm.googleapis.com/{i}")), "t").await.unwrap();
+            upsert(&db, row(&format!("https://fcm.googleapis.com/{i}")), "t")
+                .await
+                .unwrap();
         }
-        assert_eq!(upsert(&db, row("https://fcm.googleapis.com/new"), "t").await, Err(UpsertError::TooMany));
+        assert_eq!(
+            upsert(&db, row("https://fcm.googleapis.com/new"), "t").await,
+            Err(UpsertError::TooMany)
+        );
         // A known endpoint can still refresh.
-        assert!(upsert(&db, row("https://fcm.googleapis.com/0"), "t").await.is_ok());
+        assert!(upsert(&db, row("https://fcm.googleapis.com/0"), "t")
+            .await
+            .is_ok());
     }
 
     #[tokio::test]
@@ -369,7 +434,18 @@ pub(crate) mod tests {
         let id = upsert(&db, row(e), "t").await.unwrap();
         assert!(mark_removed(&db, &id, "t1").await);
         assert!(list(&db).await.unwrap().is_empty(), "no longer sent to");
-        assert_eq!(upsert(&db, NewRow { automatic: true, ..row(e) }, "t2").await, Err(UpsertError::Removed));
+        assert_eq!(
+            upsert(
+                &db,
+                NewRow {
+                    automatic: true,
+                    ..row(e)
+                },
+                "t2"
+            )
+            .await,
+            Err(UpsertError::Removed)
+        );
         // The user turning it on again on the phone wins.
         assert_eq!(upsert(&db, row(e), "t3").await.unwrap(), id);
         assert_eq!(list(&db).await.unwrap().len(), 1);
@@ -378,10 +454,25 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn ending_a_session_drops_its_devices() {
         let db = mem_db().await;
-        upsert(&db, row("https://fcm.googleapis.com/a"), "t").await.unwrap();
-        upsert(&db, NewRow { session_tag: "S2", ..row("https://fcm.googleapis.com/b") }, "t").await.unwrap();
+        upsert(&db, row("https://fcm.googleapis.com/a"), "t")
+            .await
+            .unwrap();
+        upsert(
+            &db,
+            NewRow {
+                session_tag: "S2",
+                ..row("https://fcm.googleapis.com/b")
+            },
+            "t",
+        )
+        .await
+        .unwrap();
         assert_eq!(remove_session(&db, "S1").await, 1);
-        assert_eq!(remove_session(&db, "").await, 0, "an empty tag never matches");
+        assert_eq!(
+            remove_session(&db, "").await,
+            0,
+            "an empty tag never matches"
+        );
         let left = list(&db).await.unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].session_tag, "S2");
@@ -390,8 +481,19 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn rows_for_another_host_key_are_dropped() {
         let db = mem_db().await;
-        upsert(&db, row("https://fcm.googleapis.com/a"), "t").await.unwrap();
-        upsert(&db, NewRow { vapid_key: "OLD", ..row("https://fcm.googleapis.com/b") }, "t").await.unwrap();
+        upsert(&db, row("https://fcm.googleapis.com/a"), "t")
+            .await
+            .unwrap();
+        upsert(
+            &db,
+            NewRow {
+                vapid_key: "OLD",
+                ..row("https://fcm.googleapis.com/b")
+            },
+            "t",
+        )
+        .await
+        .unwrap();
         assert_eq!(remove_other_keys(&db, "V1").await, 1);
         assert_eq!(list(&db).await.unwrap()[0].vapid_key, "V1");
     }
@@ -400,14 +502,33 @@ pub(crate) mod tests {
     async fn event_switches_default_on_and_persist() {
         let db = mem_db().await;
         assert_eq!(events(&db).await, PushEvents::default());
-        let off = PushEvents { pending: true, done: false, failed: true, focus: false, quota: true };
+        let off = PushEvents {
+            pending: true,
+            done: false,
+            failed: true,
+            focus: false,
+            quota: true,
+        };
         set_events(&db, off).await.unwrap();
         assert_eq!(events(&db).await, off);
         // Saved before Focus reminders existed: they come on.
-        crate::remote::set_setting(&db, KEY_PUSH_EVENTS, r#"{"pending":false,"done":true,"failed":true}"#)
-            .await
-            .unwrap();
-        assert_eq!(events(&db).await, PushEvents { pending: false, done: true, failed: true, focus: true, quota: true });
+        crate::remote::set_setting(
+            &db,
+            KEY_PUSH_EVENTS,
+            r#"{"pending":false,"done":true,"failed":true}"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            events(&db).await,
+            PushEvents {
+                pending: false,
+                done: true,
+                failed: true,
+                focus: true,
+                quota: true
+            }
+        );
     }
 
     #[tokio::test]

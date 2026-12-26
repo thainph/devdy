@@ -2,7 +2,7 @@
 //! Rust reference impl reproduces the exact `cipher`, session key and
 //! fingerprint the TS impl must also produce (spec §6, AC-19).
 
-use remote_e2e::{derive_effective_psk, host_fingerprint, hex_decode, Keypair, Session};
+use remote_e2e::{derive_effective_psk, hex_decode, host_fingerprint, Keypair, Session};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -61,7 +61,10 @@ fn seal_is_deterministic_with_fixed_nonce() {
     let cipher = sa
         .seal_with_nonce(v.plaintext_utf8.as_bytes(), &nonce)
         .expect("seal");
-    assert_eq!(cipher, v.cipher_b64, "Rust seal must reproduce vector cipher");
+    assert_eq!(
+        cipher, v.cipher_b64,
+        "Rust seal must reproduce vector cipher"
+    );
 }
 
 #[test]
@@ -121,7 +124,10 @@ fn wrong_psk_fails_to_open() {
     let a = kp(&v.pk_a_hex, &v.sk_a_hex);
     let b = kp(&v.pk_b_hex, &v.sk_b_hex);
     let sb = Session::new(b"the-wrong-psk-entirely-nope", &b, &a.public).expect("session");
-    assert!(sb.open(&v.cipher_b64).is_err(), "wrong psk must not decrypt");
+    assert!(
+        sb.open(&v.cipher_b64).is_err(),
+        "wrong psk must not decrypt"
+    );
 }
 
 // ---- two-layer (link_secret + OTP) effective-psk KDF ----
@@ -139,7 +145,11 @@ fn effective_psk_is_deterministic_and_fixed_length() {
 #[test]
 fn effective_psk_differs_per_otp_and_per_link_secret() {
     let base = derive_effective_psk(LINK_SECRET, "482913");
-    assert_ne!(base, derive_effective_psk(LINK_SECRET, "482914"), "otp matters");
+    assert_ne!(
+        base,
+        derive_effective_psk(LINK_SECRET, "482914"),
+        "otp matters"
+    );
     assert_ne!(
         base,
         derive_effective_psk("00112233445566778899aabbccddeeff", "482913"),
@@ -174,5 +184,8 @@ fn wrong_otp_yields_unopenable_key() {
     let s_ctrl = Session::new(&bad, &ctrl, &host.public).expect("ctrl session");
 
     let cipher = s_ctrl.seal(b"hello");
-    assert!(s_host.open(&cipher).is_err(), "wrong OTP must not authenticate");
+    assert!(
+        s_host.open(&cipher).is_err(),
+        "wrong OTP must not authenticate"
+    );
 }

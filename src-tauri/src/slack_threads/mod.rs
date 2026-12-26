@@ -38,6 +38,7 @@ pub mod translate;
 
 use crate::commands::translate::{TranslateState, TurnEvent};
 use crate::db::Db;
+use accounts::{AccountState, KeychainVault, TokenVault};
 use api::HttpConfig;
 use async_trait::async_trait;
 use provider::{ParsedLink, Provider};
@@ -48,7 +49,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use store::{AddSlackThreadResult, SlackThreadSummary};
 use tauri::{AppHandle, Emitter};
-use accounts::{AccountState, KeychainVault, TokenVault};
 use token::AuthCache;
 use tokio::sync::{Notify, Semaphore};
 use translate::{EngineError, TranslateEngine};

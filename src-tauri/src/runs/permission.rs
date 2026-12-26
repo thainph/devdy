@@ -120,10 +120,12 @@ fn pending_store() -> &'static Mutex<HashMap<String, Vec<PendingPermission>>> {
 /// Record a request the drain just emitted.
 pub fn track_pending(event: PermissionRequestEvent) {
     let mut map = pending_store().lock().unwrap_or_else(|e| e.into_inner());
-    map.entry(event.run_id.clone()).or_default().push(PendingPermission {
-        event,
-        requested_at: chrono::Utc::now(),
-    });
+    map.entry(event.run_id.clone())
+        .or_default()
+        .push(PendingPermission {
+            event,
+            requested_at: chrono::Utc::now(),
+        });
 }
 
 /// Forget a request once its answer has been delivered to the sidecar.
@@ -160,7 +162,10 @@ pub fn take_pending(run_id: &str, request_id: &str) -> Option<PendingPermission>
 pub fn restore_pending(p: PendingPermission) {
     let mut map = pending_store().lock().unwrap_or_else(|e| e.into_inner());
     let list = map.entry(p.event.run_id.clone()).or_default();
-    if !list.iter().any(|x| x.event.request_id == p.event.request_id) {
+    if !list
+        .iter()
+        .any(|x| x.event.request_id == p.event.request_id)
+    {
         list.push(p);
         list.sort_by_key(|x| x.requested_at);
     }
@@ -239,11 +244,17 @@ mod tests {
         let run = "test-run-pending-store";
         track_pending(evt(run, "a"));
         track_pending(evt(run, "b"));
-        let ids: Vec<String> = pending_for(run).into_iter().map(|p| p.event.request_id).collect();
+        let ids: Vec<String> = pending_for(run)
+            .into_iter()
+            .map(|p| p.event.request_id)
+            .collect();
         assert_eq!(ids, vec!["a", "b"]);
 
         resolve_pending(run, "a");
-        let ids: Vec<String> = pending_for(run).into_iter().map(|p| p.event.request_id).collect();
+        let ids: Vec<String> = pending_for(run)
+            .into_iter()
+            .map(|p| p.event.request_id)
+            .collect();
         assert_eq!(ids, vec!["b"]);
 
         clear_pending(run);
@@ -255,7 +266,10 @@ mod tests {
         let run = "test-run-claim";
         track_pending(evt(run, "a"));
         let first = take_pending(run, "a").expect("first claim wins");
-        assert!(take_pending(run, "a").is_none(), "a second answer must lose");
+        assert!(
+            take_pending(run, "a").is_none(),
+            "a second answer must lose"
+        );
         assert!(peek_pending(run, "a").is_none());
         restore_pending(first);
         assert!(peek_pending(run, "a").is_some(), "restored for a retry");

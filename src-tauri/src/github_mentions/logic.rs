@@ -28,7 +28,8 @@ pub fn mentions_login(body: &str, login: &str) -> bool {
     body.match_indices(&needle).any(|(i, _)| {
         let before = body[..i].chars().next_back();
         let after = body[i + needle.len()..].chars().next();
-        !before.is_some_and(|c| c.is_ascii_alphanumeric()) && !after.is_some_and(|c| handle_char(c) || c == '/')
+        !before.is_some_and(|c| c.is_ascii_alphanumeric())
+            && !after.is_some_and(|c| handle_char(c) || c == '/')
     })
 }
 
@@ -39,13 +40,18 @@ pub fn mentions_login(body: &str, login: &str) -> bool {
 pub fn pick_trigger(comments: &[Comment], login: &str) -> Option<Trigger> {
     let mine = |c: &Comment| c.author.eq_ignore_ascii_case(login);
     let other = |c: &Comment| !mine(c) && !c.bot && !c.body.trim().is_empty();
-    let index = comments.iter().rposition(|c| other(c) && mentions_login(&c.body, login))?;
+    let index = comments
+        .iter()
+        .rposition(|c| other(c) && mentions_login(&c.body, login))?;
     let at = &comments[index].created_at;
     let after = || comments[index + 1..].iter().filter(|c| &c.created_at >= at);
     Some(Trigger {
         index,
         newer_comments: after().filter(|c| other(c)).count() as u32,
-        answered_at: after().filter(|c| mine(c)).map(|c| c.created_at.clone()).next_back(),
+        answered_at: after()
+            .filter(|c| mine(c))
+            .map(|c| c.created_at.clone())
+            .next_back(),
     })
 }
 
@@ -54,7 +60,12 @@ mod tests {
     use super::*;
 
     fn c(author: &str, body: &str, at: &str) -> Comment {
-        Comment { author: author.into(), bot: false, body: body.into(), created_at: at.into() }
+        Comment {
+            author: author.into(),
+            bot: false,
+            body: body.into(),
+            created_at: at.into(),
+        }
     }
 
     #[test]
@@ -105,12 +116,19 @@ mod tests {
         assert_eq!(t.index, 0);
         // An empty-bodied review by the user still answers.
         assert_eq!(t.answered_at.as_deref(), Some("2026-11-10T02:00:00Z"));
-        assert!(pick_trigger(&[c("thainph", "@thainph mine", "2026-11-10T01:00:00Z")], "thainph").is_none());
+        assert!(pick_trigger(
+            &[c("thainph", "@thainph mine", "2026-11-10T01:00:00Z")],
+            "thainph"
+        )
+        .is_none());
     }
 
     #[test]
     fn team_mention_and_plain_reply_are_not_mentions() {
-        let cs = vec![c("lam", "ping @sora-tech/backend", "2026-11-10T01:00:00Z"), c("an", "lgtm", "2026-11-10T02:00:00Z")];
+        let cs = vec![
+            c("lam", "ping @sora-tech/backend", "2026-11-10T01:00:00Z"),
+            c("an", "lgtm", "2026-11-10T02:00:00Z"),
+        ];
         assert!(pick_trigger(&cs, "thainph").is_none());
     }
 

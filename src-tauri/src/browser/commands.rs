@@ -2,8 +2,10 @@
 
 use super::manager::{detect_executables, BrowserExecutable, BrowserStatus};
 use super::rewrite::{evaluate, Evaluation, SkipReason, TESTED_PW_MCP};
+use super::{
+    browser_enabled, manager::get_setting, service, BrowserService, KEY_CONSENT_DISMISSED,
+};
 use crate::commands::mcp_packages::{ensure_package, PackageState};
-use super::{browser_enabled, manager::get_setting, service, BrowserService, KEY_CONSENT_DISMISSED};
 use crate::db::Db;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -40,7 +42,9 @@ pub fn server_status(
     let (status, reason) = match evaluate(command, args, env_names) {
         Evaluation::NotPlaywright => ("not-playwright", None),
         Evaluation::Skipped(r) => ("skipped", Some(r.message())),
-        Evaluation::Rewritable { .. } if !enabled => ("skipped", Some("Devdy Browser is off".to_string())),
+        Evaluation::Rewritable { .. } if !enabled => {
+            ("skipped", Some("Devdy Browser is off".to_string()))
+        }
         Evaluation::Rewritable { .. } => match tested {
             PackageState::Installed => ("rewritten", None),
             PackageState::Failed => ("skipped", Some(SkipReason::InstallFailed.message())),
@@ -59,7 +63,11 @@ pub fn server_status(
 
 /// Whether the consent banner applies: an enabled playwright server, Devdy
 /// Browser off and not dismissed on this machine.
-pub fn consent_needed_from(has_playwright: bool, enabled: Option<&str>, dismissed: Option<&str>) -> bool {
+pub fn consent_needed_from(
+    has_playwright: bool,
+    enabled: Option<&str>,
+    dismissed: Option<&str>,
+) -> bool {
     has_playwright && enabled != Some("true") && dismissed != Some("true")
 }
 
@@ -94,9 +102,11 @@ pub async fn browser_reset_profile() -> Result<(), String> {
 #[tauri::command]
 pub async fn browser_detect_executables() -> Result<Vec<BrowserExecutable>, String> {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    Ok(tokio::task::spawn_blocking(move || detect_executables(Path::new("/"), &home))
-        .await
-        .unwrap_or_default())
+    Ok(
+        tokio::task::spawn_blocking(move || detect_executables(Path::new("/"), &home))
+            .await
+            .unwrap_or_default(),
+    )
 }
 
 #[tauri::command]
@@ -113,7 +123,13 @@ pub async fn browser_close_restored_tabs() -> Result<(), String> {
 #[tauri::command]
 pub async fn browser_run_tabs(run_id: String) -> Result<usize, String> {
     let s = svc()?;
-    let n = s.manager.shared.ownership.lock().map(|o| o.tabs_of(&run_id).len()).unwrap_or(0);
+    let n = s
+        .manager
+        .shared
+        .ownership
+        .lock()
+        .map(|o| o.tabs_of(&run_id).len())
+        .unwrap_or(0);
     Ok(n)
 }
 
@@ -140,7 +156,8 @@ pub async fn browser_mcp_status(
     project_id: Option<String>,
 ) -> Result<Vec<BrowserMcpServerStatus>, String> {
     let enabled = browser_enabled(db.inner()).await;
-    let servers = crate::commands::mcp::enabled_stdio_servers(db.inner(), project_id.as_deref()).await;
+    let servers =
+        crate::commands::mcp::enabled_stdio_servers(db.inner(), project_id.as_deref()).await;
     // Asking for the status also starts the tested version's install, so the
     // badge and the next turn converge without waiting for a run to need it.
     let mut tested = None;
@@ -149,13 +166,23 @@ pub async fn browser_mcp_status(
         .map(|s| {
             let command = s.command.as_deref().unwrap_or_default();
             let state = if enabled
-                && matches!(evaluate(command, &s.args, &s.env_keys), Evaluation::Rewritable { .. })
-            {
+                && matches!(
+                    evaluate(command, &s.args, &s.env_keys),
+                    Evaluation::Rewritable { .. }
+                ) {
                 *tested.get_or_insert_with(|| ensure_package(TESTED_PW_MCP, false))
             } else {
                 PackageState::Unavailable
             };
-            server_status(&s.id, &s.name, command, &s.args, &s.env_keys, enabled, state)
+            server_status(
+                &s.id,
+                &s.name,
+                command,
+                &s.args,
+                &s.env_keys,
+                enabled,
+                state,
+            )
         })
         .collect())
 }
@@ -168,7 +195,11 @@ pub async fn browser_consent_needed(db: State<'_, Db>, project_id: String) -> Re
         .any(|s| super::rewrite::is_playwright(s.command.as_deref().unwrap_or_default(), &s.args));
     let enabled = get_setting(db.inner(), super::KEY_ENABLED).await;
     let dismissed = get_setting(db.inner(), KEY_CONSENT_DISMISSED).await;
-    Ok(consent_needed_from(has_pw, enabled.as_deref(), dismissed.as_deref()))
+    Ok(consent_needed_from(
+        has_pw,
+        enabled.as_deref(),
+        dismissed.as_deref(),
+    ))
 }
 
 #[cfg(test)]
@@ -182,12 +213,36 @@ mod tests {
     #[test]
     fn server_status_for_display() {
         let ok = PackageState::Installed;
-        let r = server_status("1", "pw", "npx", &s(&["@playwright/mcp@latest"]), &[], true, ok);
+        let r = server_status(
+            "1",
+            "pw",
+            "npx",
+            &s(&["@playwright/mcp@latest"]),
+            &[],
+            true,
+            ok,
+        );
         assert_eq!((r.status.as_str(), r.reason.is_none()), ("rewritten", true));
-        let r = server_status("1", "pw", "npx", &s(&["@playwright/mcp@latest"]), &[], false, ok);
+        let r = server_status(
+            "1",
+            "pw",
+            "npx",
+            &s(&["@playwright/mcp@latest"]),
+            &[],
+            false,
+            ok,
+        );
         assert_eq!(r.status, "skipped");
         assert_eq!(r.reason.as_deref(), Some("Devdy Browser is off"));
-        let r = server_status("1", "pw", "npx", &s(&["@playwright/mcp", "--config", "c.json"]), &[], true, ok);
+        let r = server_status(
+            "1",
+            "pw",
+            "npx",
+            &s(&["@playwright/mcp", "--config", "c.json"]),
+            &[],
+            true,
+            ok,
+        );
         assert_eq!(r.reason.as_deref(), Some("unsupported argument --config"));
         let r = server_status("2", "x", "npx", &s(&["slack-mcp"]), &[], true, ok);
         assert_eq!(r.status, "not-playwright");
@@ -200,12 +255,24 @@ mod tests {
     fn rewritten_only_once_the_tested_version_is_installed() {
         let args = s(&["@playwright/mcp@latest"]);
         for (state, reason) in [
-            (PackageState::Installing, "tested @playwright/mcp is being installed"),
-            (PackageState::Unavailable, "tested @playwright/mcp is being installed"),
-            (PackageState::Failed, "tested @playwright/mcp could not be installed"),
+            (
+                PackageState::Installing,
+                "tested @playwright/mcp is being installed",
+            ),
+            (
+                PackageState::Unavailable,
+                "tested @playwright/mcp is being installed",
+            ),
+            (
+                PackageState::Failed,
+                "tested @playwright/mcp could not be installed",
+            ),
         ] {
             let r = server_status("1", "pw", "npx", &args, &[], true, state);
-            assert_eq!((r.status.as_str(), r.reason.as_deref()), ("skipped", Some(reason)));
+            assert_eq!(
+                (r.status.as_str(), r.reason.as_deref()),
+                ("skipped", Some(reason))
+            );
         }
     }
 

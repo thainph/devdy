@@ -37,7 +37,8 @@ pub fn upsert(agents_path: &Path, kind: &str, name: &str, body: &str) -> Result<
     if let Some(parent) = agents_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    crate::durable::write_atomic(agents_path, ensure_trailing_newline(&new_content)).map_err(|e| e.to_string())
+    crate::durable::write_atomic(agents_path, ensure_trailing_newline(&new_content))
+        .map_err(|e| e.to_string())
 }
 
 /// Extract the current body of the managed block for `kind`/`name`, if present.
@@ -48,16 +49,26 @@ pub fn extract(agents_path: &Path, kind: &str, name: &str) -> Option<String> {
     let s = content.find(&start)?;
     let body_start = s + start.len();
     let e_rel = content[body_start..].find(&end)?;
-    Some(content[body_start..body_start + e_rel].trim_matches('\n').to_string())
+    Some(
+        content[body_start..body_start + e_rel]
+            .trim_matches('\n')
+            .to_string(),
+    )
 }
 
 /// Remove the managed block for `kind`/`name`, collapsing surrounding blank lines.
 pub fn remove(agents_path: &Path, kind: &str, name: &str) {
-    let Ok(content) = fs::read_to_string(agents_path) else { return };
+    let Ok(content) = fs::read_to_string(agents_path) else {
+        return;
+    };
     let start = block_start(kind, name);
     let end = block_end(kind, name);
-    let Some(s) = content.find(&start) else { return };
-    let Some(e_rel) = content[s..].find(&end) else { return };
+    let Some(s) = content.find(&start) else {
+        return;
+    };
+    let Some(e_rel) = content[s..].find(&end) else {
+        return;
+    };
     let e = s + e_rel + end.len();
 
     let before = content[..s].trim_end();

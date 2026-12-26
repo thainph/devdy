@@ -19,7 +19,9 @@ use crate::commands::codex_sessions::{
     codex_account_for_rollout, rollout_meta_cached, tail_rate_limits, thread_id_from_rollout_name,
     upsert_codex_session_file, RateLimitTail,
 };
-use crate::commands::sessions::{blocking, encode_project_dir, upsert_claude_session_file, SyncOutcome};
+use crate::commands::sessions::{
+    blocking, encode_project_dir, upsert_claude_session_file, SyncOutcome,
+};
 use sqlx::{Pool, Sqlite};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -68,29 +70,32 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
         return;
     };
     let home = PathBuf::from(home);
-    let mut roots = vec![
-        home.join(".claude").join("projects"),
-        home.join(".codex").join("sessions"),
-    ];
-    // Also watch every managed Claude account's transcript store, so external
-    // CLI/VS Code sessions run under a multi-account profile mirror in live too
-    // (AC-011). Accounts added later are still picked up by the on-open reconcile.
-    for cfg in
-        tauri::async_runtime::block_on(crate::commands::claude_accounts::account_config_dirs(&db))
-    {
-        roots.push(PathBuf::from(cfg).join("projects"));
-    }
-    // Managed Codex accounts' rollout stores (their own CODEX_HOME) are
-    // watched separately and follow account creates / deletes
-    // ([`refresh_codex_watch`]). This also primes the account list
-    // `codex_account_for_rollout` reads.
-    let codex_homes = tauri::async_runtime::block_on(async {
-        crate::commands::codex_sessions::codex_sessions_roots(&db).await;
-        crate::commands::codex_accounts::account_codex_homes(&db).await
-    });
 
+    // The setup reads the DB (account config dirs, Codex homes): done on the
+    // watcher's own thread, so app setup never blocks on it.
     std::thread::spawn(move || {
         use notify::{RecursiveMode, Watcher};
+
+        let mut roots = vec![
+            home.join(".claude").join("projects"),
+            home.join(".codex").join("sessions"),
+        ];
+        // Also watch every managed Claude account's transcript store, so external
+        // CLI/VS Code sessions run under a multi-account profile mirror in live too
+        // (AC-011). Accounts added later are still picked up by the on-open reconcile.
+        for cfg in tauri::async_runtime::block_on(
+            crate::commands::claude_accounts::account_config_dirs(&db),
+        ) {
+            roots.push(PathBuf::from(cfg).join("projects"));
+        }
+        // Managed Codex accounts' rollout stores (their own CODEX_HOME) are
+        // watched separately and follow account creates / deletes
+        // ([`refresh_codex_watch`]). This also primes the account list
+        // `codex_account_for_rollout` reads.
+        let codex_homes = tauri::async_runtime::block_on(async {
+            crate::commands::codex_sessions::codex_sessions_roots(&db).await;
+            crate::commands::codex_accounts::account_codex_homes(&db).await
+        });
 
         let (tx, rx) = std::sync::mpsc::channel();
         let rescan = tx.clone();
@@ -223,13 +228,21 @@ fn desired_codex_watches(homes: &[PathBuf]) -> Vec<(PathBuf, bool)> {
 fn apply_codex_watches(desired: Vec<(PathBuf, bool)>) {
     use notify::{RecursiveMode, Watcher};
     let mut st = codex_watch().lock().unwrap_or_else(|e| e.into_inner());
-    let CodexWatch { watcher, watched, rescan } = &mut *st;
+    let CodexWatch {
+        watcher,
+        watched,
+        rescan,
+    } = &mut *st;
     let Some(w) = watcher.as_mut() else { return };
     for old in watched.iter().filter(|o| !desired.contains(o)) {
         let _ = w.unwatch(&old.0);
     }
     for new in desired.iter().filter(|n| !watched.contains(n)) {
-        let mode = if new.1 { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+        let mode = if new.1 {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
+        };
         if let Err(e) = w.watch(&new.0, mode) {
             eprintln!("[session_watcher] failed to watch {}: {e}", new.0.display());
         }
@@ -255,7 +268,9 @@ fn promoted_stores(watched: &[(PathBuf, bool)], desired: &[(PathBuf, bool)]) -> 
         .iter()
         .filter(|(store, rec)| {
             *rec && !watched.contains(&(store.clone(), true))
-                && store.parent().is_some_and(|home| watched.contains(&(home.to_path_buf(), false)))
+                && store
+                    .parent()
+                    .is_some_and(|home| watched.contains(&(home.to_path_buf(), false)))
         })
         .map(|(store, _)| store.clone())
         .collect()
@@ -266,7 +281,9 @@ fn existing_rollouts(store: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![store.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             let Ok(ft) = entry.file_type() else { continue };
@@ -274,7 +291,10 @@ fn existing_rollouts(store: &Path) -> Vec<PathBuf> {
                 stack.push(path);
             } else if ft.is_file()
                 && path.extension().is_some_and(|e| e == "jsonl")
-                && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rollout-"))
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("rollout-"))
             {
                 out.push(path);
             }
@@ -372,7 +392,13 @@ async fn handle_change(db: &Pool<Sqlite>, app: &AppHandle, path: &Path) {
         // the live-run skip below — live runs are the main source.
         if let Some(rl) = tail_codex_rate_limits(path).await {
             let account_id = codex_account_for_rollout(path);
-            if crate::commands::codex_accounts::persist_codex_account_plan_usage(db, account_id.as_deref(), &rl).await {
+            if crate::commands::codex_accounts::persist_codex_account_plan_usage(
+                db,
+                account_id.as_deref(),
+                &rl,
+            )
+            .await
+            {
                 let _ = app.emit(
                     "plan_usage_updated",
                     serde_json::json!({ "provider": "codex", "account_id": account_id }),
@@ -396,7 +422,14 @@ async fn handle_change(db: &Pool<Sqlite>, app: &AppHandle, path: &Path) {
         let Ok(Some((cwd, thread_id))) = meta else {
             return;
         };
-        upsert_for_project(db, app, ProjectMatch::Cwd(&cwd), &thread_id, EngineCall::Codex(path)).await;
+        upsert_for_project(
+            db,
+            app,
+            ProjectMatch::Cwd(&cwd),
+            &thread_id,
+            EngineCall::Codex(path),
+        )
+        .await;
     } else {
         // Claude: the parent directory name is the encoded project path.
         let Some(dir_name) = path
@@ -412,7 +445,14 @@ async fn handle_change(db: &Pool<Sqlite>, app: &AppHandle, path: &Path) {
         if owned_by_running_run(db, session_id).await {
             return;
         }
-        upsert_for_project(db, app, ProjectMatch::EncodedDir(dir_name), session_id, EngineCall::Claude(path)).await;
+        upsert_for_project(
+            db,
+            app,
+            ProjectMatch::EncodedDir(dir_name),
+            session_id,
+            EngineCall::Claude(path),
+        )
+        .await;
     }
 }
 
@@ -499,7 +539,9 @@ async fn upsert_for_project(
                 .await
         }
         ProjectMatch::EncodedDir(_) => {
-            sqlx::query("SELECT id, name, path FROM projects").fetch_all(db).await
+            sqlx::query("SELECT id, name, path FROM projects")
+                .fetch_all(db)
+                .await
         }
     };
     let Ok(projects) = projects else {
@@ -519,11 +561,28 @@ async fn upsert_for_project(
         let project_name: String = row.get("name");
         let outcome = match engine {
             EngineCall::Codex(file) => {
-                upsert_codex_session_file(db, &project_id, &project_name, &path, session_id, file, true).await
+                upsert_codex_session_file(
+                    db,
+                    &project_id,
+                    &project_name,
+                    &path,
+                    session_id,
+                    file,
+                    true,
+                )
+                .await
             }
             EngineCall::Claude(file) => {
-                upsert_claude_session_file(db, &project_id, &project_name, &path, session_id, file, true)
-                    .await
+                upsert_claude_session_file(
+                    db,
+                    &project_id,
+                    &project_name,
+                    &path,
+                    session_id,
+                    file,
+                    true,
+                )
+                .await
             }
         };
         if let Ok(SyncOutcome::Imported(run_id)) | Ok(SyncOutcome::Updated(run_id)) = outcome {
@@ -550,10 +609,16 @@ mod codex_watch_tests {
         std::fs::create_dir_all(a.join("sessions")).unwrap();
         std::fs::create_dir_all(&b).unwrap();
         let desired = desired_codex_watches(&[a.clone(), b.clone(), gone]);
-        assert_eq!(desired, vec![(a.join("sessions"), true), (b.clone(), false)]);
+        assert_eq!(
+            desired,
+            vec![(a.join("sessions"), true), (b.clone(), false)]
+        );
 
         // `sessions/` appearing in a home watched non-recursively is noticed…
-        assert!(!is_new_store(&b.join("sessions"), &desired), "not created yet");
+        assert!(
+            !is_new_store(&b.join("sessions"), &desired),
+            "not created yet"
+        );
         std::fs::create_dir_all(b.join("sessions")).unwrap();
         assert!(is_new_store(&b.join("sessions"), &desired));
         // …and the next refresh watches it recursively instead of the home.
@@ -583,7 +648,10 @@ mod codex_watch_tests {
 
         // Only b's store changed from home (non-recursive) to sessions (recursive).
         assert_eq!(promoted_stores(&before, &after), vec![b.join("sessions")]);
-        assert!(promoted_stores(&after, &after).is_empty(), "nothing promoted twice");
+        assert!(
+            promoted_stores(&after, &after).is_empty(),
+            "nothing promoted twice"
+        );
         assert_eq!(existing_rollouts(&b.join("sessions")), vec![rollout]);
         let _ = std::fs::remove_dir_all(&root);
     }

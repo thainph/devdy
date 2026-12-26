@@ -224,13 +224,20 @@ pub async fn set_process_flag(db: &crate::db::Db) -> Result<ProcessFlag, String>
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(ProcessFlag { db: Some(db.clone()), token })
+    Ok(ProcessFlag {
+        db: Some(db.clone()),
+        token,
+    })
 }
 
 /// Remove the flag, whoever set it — only at startup (one a crash left behind; nothing can hold
 /// a freeze yet).
 pub async fn clear_process_flag(db: &crate::db::Db) {
-    if let Err(e) = sqlx::query("DELETE FROM settings WHERE key = ?").bind(PROCESS_FLAG_KEY).execute(db).await {
+    if let Err(e) = sqlx::query("DELETE FROM settings WHERE key = ?")
+        .bind(PROCESS_FLAG_KEY)
+        .execute(db)
+        .await
+    {
         tracing::warn!(event = "device_sync_flag_clear_failed", error = %e);
     }
 }
@@ -256,7 +263,9 @@ impl ProcessFlag {
     /// Clear it, retrying with backoff. Still failing: keep retrying in the background (logged;
     /// the freeze stays reported as on until it works). Returns whether it is cleared now.
     pub async fn clear(mut self, app: Option<&AppHandle>) -> bool {
-        let Some(db) = self.db.take() else { return true };
+        let Some(db) = self.db.take() else {
+            return true;
+        };
         let token = std::mem::take(&mut self.token);
         let mut last = String::new();
         for (i, ms) in std::iter::once(0).chain(CLEAR_BACKOFF_MS).enumerate() {
@@ -276,7 +285,9 @@ impl ProcessFlag {
                 tokio::time::sleep(CLEAR_RETRY_EVERY).await;
                 match clear_own(&db, &token).await {
                     Ok(()) => break,
-                    Err(e) => tracing::warn!(event = "device_sync_flag_clear_failed", error = %e, retrying = true),
+                    Err(e) => {
+                        tracing::warn!(event = "device_sync_flag_clear_failed", error = %e, retrying = true)
+                    }
                 }
             }
             tracing::info!(event = "device_sync_flag_cleared_late");
@@ -363,7 +374,10 @@ mod tests {
             d.store(true, Ordering::SeqCst);
         });
         tokio::time::sleep(Duration::from_millis(150)).await;
-        assert!(!done.load(Ordering::SeqCst), "the write must wait while the sync runs");
+        assert!(
+            !done.load(Ordering::SeqCst),
+            "the write must wait while the sync runs"
+        );
         drop(sync);
         write.await.unwrap();
         assert!(done.load(Ordering::SeqCst));
@@ -385,7 +399,10 @@ mod tests {
         let t0 = Instant::now();
         tx.send(()).unwrap();
         let sync = exclusive(None, Duration::from_secs(5)).await.unwrap();
-        assert!(t0.elapsed() >= Duration::from_millis(140), "the sync waited for the write");
+        assert!(
+            t0.elapsed() >= Duration::from_millis(140),
+            "the sync waited for the write"
+        );
         write.await.unwrap();
         drop(sync);
     }
@@ -400,7 +417,8 @@ mod tests {
         drop(sync);
         // Nested shared holds in one task while a sync claims the freeze: the inner one passes.
         let outer = shared().await.unwrap();
-        let claimer = tokio::spawn(async { exclusive(None, Duration::from_secs(5)).await.map(drop) });
+        let claimer =
+            tokio::spawn(async { exclusive(None, Duration::from_secs(5)).await.map(drop) });
         tokio::time::sleep(Duration::from_millis(50)).await;
         let nested = tokio::time::timeout(Duration::from_secs(1), shared()).await;
         assert!(matches!(nested, Ok(Ok(_))), "re-entrant");
@@ -413,7 +431,9 @@ mod tests {
     async fn a_write_gives_up_after_its_limit() {
         let _serial = SERIAL.lock().await;
         let sync = exclusive(None, Duration::from_secs(5)).await.unwrap();
-        let r = tokio::spawn(async { acquire(Some(Duration::from_millis(100))).await.map(drop) }).await.unwrap();
+        let r = tokio::spawn(async { acquire(Some(Duration::from_millis(100))).await.map(drop) })
+            .await
+            .unwrap();
         assert_eq!(r, Err(ERR_SYNC_IN_PROGRESS.to_string()));
         drop(sync);
     }

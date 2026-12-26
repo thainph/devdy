@@ -130,8 +130,11 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   // transcript of exactly these runs.
   const shownRuns = reactive(new Map<symbol, string>())
   function setShown(token: symbol, runId: string | null) {
+    const prev = shownRuns.get(token)
     if (runId) shownRuns.set(token, runId)
     else shownRuns.delete(token)
+    // The run this view showed may have nothing keeping it any more.
+    if (prev && prev !== runId) schedulePrune()
   }
   function viewerCount(runId: string): number {
     let n = 0
@@ -265,6 +268,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
           try { cb(runId, projectId, event.payload.status) } catch { /* subscriber error must not break teardown */ }
         }
         stopListening(runId)
+        schedulePrune()
       }),
     )
 
@@ -589,7 +593,10 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   /** Clear the "run finished" notification once the user has viewed the run. */
   function markSeen(runId: string) {
     const s = sessions.get(runId)
-    if (s && s.notifyDone) s.notifyDone = false
+    if (s && s.notifyDone) {
+      s.notifyDone = false
+      schedulePrune()
+    }
   }
 
   // When each run last finished (non-reactive), for `pruneSettled`.
@@ -603,26 +610,49 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
    * Their final status is remembered (`statusOf`): some copies never learn
    * it — a conductor's worker list keeps the spawn-time `running`.
    */
+  function pruneCandidate(id: string, s: LiveSession) {
+    return {
+      status: s.status,
+      notifyDone: s.notifyDone,
+      pending: s.permissionQueue.length,
+      active: activeRunIds.has(id),
+      viewers: viewerCount(id),
+      settledAt: finishedAt.get(id),
+    }
+  }
+
   function pruneSettled(now = Date.now()) {
     for (const [id, s] of [...sessions]) {
-      const decision = pruneDecision(
-        {
-          status: s.status,
-          notifyDone: s.notifyDone,
-          pending: s.permissionQueue.length,
-          active: activeRunIds.has(id),
-          viewers: viewerCount(id),
-          settledAt: finishedAt.get(id),
-        },
-        now,
-        SETTLED_KEEP_MS,
-      )
+      const decision = pruneDecision(pruneCandidate(id, s), now, SETTLED_KEEP_MS)
       if (decision === 'mark') finishedAt.set(id, now)
       else if (decision === 'prune') {
         pruned.remember(id, s.status)
         discard(id)
       }
     }
+  }
+
+  // `reconcileRunning` (the main window's poll) only runs while something is
+  // running, so a run that settles after the last one stops would keep its light
+  // state and listeners for good. Instead a pass is booked whenever a run may
+  // have become prunable (it finished, was seen, a view let go of it) and booked
+  // again only while some run would still be let go if nothing changes; a run
+  // kept by a view or an unread mark waits for that to change, no polling.
+  let pruneTimer: ReturnType<typeof setTimeout> | null = null
+  function schedulePrune() {
+    if (pruneTimer) return
+    pruneTimer = setTimeout(() => {
+      pruneTimer = null
+      const now = Date.now()
+      pruneSettled(now)
+      const later = now + SETTLED_KEEP_MS
+      for (const [id, s] of sessions) {
+        if (pruneDecision(pruneCandidate(id, s), later, SETTLED_KEEP_MS) === 'prune') {
+          schedulePrune()
+          break
+        }
+      }
+    }, SETTLED_KEEP_MS + 1_000)
   }
 
   /** Drop a run's live state entirely (stop listeners). */
@@ -697,6 +727,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
       activeRunIds.delete(id)
       seenPermissionIds.delete(id)
       stopListening(id)
+      schedulePrune()
     }
   }
 

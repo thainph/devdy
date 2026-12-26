@@ -252,7 +252,14 @@ impl RoomRegistry {
     ///   is told (`lost_slot`): if it is in fact alive, it can listen again.
     ///
     /// Returns the peers to notify.
-    pub fn listen(&mut self, code: u64, host: ConnId, host_out: Outbound, next_room_id: String, slot: &str) -> Vec<Notice> {
+    pub fn listen(
+        &mut self,
+        code: u64,
+        host: ConnId,
+        host_out: Outbound,
+        next_room_id: String,
+        slot: &str,
+    ) -> Vec<Notice> {
         let mut notices = Vec::new();
         let key = (host, slot.to_string());
         if let Some(prev) = self.host_codes.get(&key).copied() {
@@ -260,7 +267,11 @@ impl RoomRegistry {
                 notices.extend(self.unlisten(prev, Some(host)));
             }
         }
-        if let Some(l) = self.listeners.get(&code).filter(|l| l.host != host || l.slot != slot) {
+        if let Some(l) = self
+            .listeners
+            .get(&code)
+            .filter(|l| l.host != host || l.slot != slot)
+        {
             let displaced = (l.host != host).then(|| (l.host_out.clone(), l.slot.clone()));
             notices.extend(self.unlisten(code, Some(host)));
             if let Some((out, lost)) = displaced {
@@ -302,7 +313,13 @@ impl RoomRegistry {
 
     /// A Controller joins `code`. `next_room_id` is the id the FOLLOWING join
     /// will get (this join consumes the listener's pre-assigned one).
-    pub fn join(&mut self, code: u64, controller: ConnId, controller_out: Outbound, next_room_id: String) -> JoinOutcome {
+    pub fn join(
+        &mut self,
+        code: u64,
+        controller: ConnId,
+        controller_out: Outbound,
+        next_room_id: String,
+    ) -> JoinOutcome {
         if !self.listeners.contains_key(&code) {
             return JoinOutcome::Invalid;
         }
@@ -365,14 +382,24 @@ impl RoomRegistry {
     /// revoke by sending their rendezvous code as the room id; `room_id_hash`
     /// (its code hash) lets that end the session too.
     /// Returns the peers to notify.
-    pub fn revoke(&mut self, host: ConnId, room_id: &str, room_id_hash: u64, slot: &str) -> Vec<Notice> {
+    pub fn revoke(
+        &mut self,
+        host: ConnId,
+        room_id: &str,
+        room_id_hash: u64,
+        slot: &str,
+    ) -> Vec<Notice> {
         if room_id.is_empty() {
             return match self.host_codes.get(&(host, slot.to_string())).copied() {
                 Some(code) => self.unlisten(code, Some(host)),
                 None => Vec::new(),
             };
         }
-        if self.listeners.get(&room_id_hash).is_some_and(|l| l.host == host) {
+        if self
+            .listeners
+            .get(&room_id_hash)
+            .is_some_and(|l| l.host == host)
+        {
             return self.unlisten(room_id_hash, Some(host));
         }
         match self.rooms.get(room_id) {
@@ -454,13 +481,17 @@ mod tests {
 
     fn listen(reg: &mut RoomRegistry, code: u64, host: ConnId) -> Outbound {
         let (out, _rx) = sink();
-        assert!(reg.listen(code, host, out.clone(), format!("rm_{host}_0"), "").is_empty());
+        assert!(reg
+            .listen(code, host, out.clone(), format!("rm_{host}_0"), "")
+            .is_empty());
         out
     }
 
     fn joined(o: JoinOutcome) -> (String, Vec<Notice>) {
         match o {
-            JoinOutcome::Joined { room_id, notices, .. } => (room_id, notices),
+            JoinOutcome::Joined {
+                room_id, notices, ..
+            } => (room_id, notices),
             JoinOutcome::Invalid => panic!("expected Joined"),
         }
     }
@@ -468,7 +499,10 @@ mod tests {
     #[test]
     fn join_unknown_code_is_invalid() {
         let mut reg = RoomRegistry::default();
-        assert!(matches!(reg.join(1, 20, sink().0, "x".into()), JoinOutcome::Invalid));
+        assert!(matches!(
+            reg.join(1, 20, sink().0, "x".into()),
+            JoinOutcome::Invalid
+        ));
     }
 
     #[test]
@@ -494,9 +528,18 @@ mod tests {
         assert_eq!(room_b, "rm_b");
         assert!(!reg.in_room(&room_a, 20), "old room closed");
         assert_eq!(notices.len(), 2, "host and old controller are told");
-        let old = notices.iter().find(|n| same_sink(&n.out, &old_ctrl)).unwrap();
-        assert!(old.superseded, "old controller is superseded, not peer_left");
-        assert!(notices.iter().any(|n| !n.superseded && n.room_id == room_a), "host gets peer_left");
+        let old = notices
+            .iter()
+            .find(|n| same_sink(&n.out, &old_ctrl))
+            .unwrap();
+        assert!(
+            old.superseded,
+            "old controller is superseded, not peer_left"
+        );
+        assert!(
+            notices.iter().any(|n| !n.superseded && n.room_id == room_a),
+            "host gets peer_left"
+        );
         assert!(reg.in_room(&room_b, 10) && reg.in_room(&room_b, 21));
     }
 
@@ -509,7 +552,10 @@ mod tests {
         assert_eq!(notices.len(), 1, "host gets peer_left");
         assert_eq!(notices[0].room_id, room);
         assert!(reg.is_listening(1), "host still listening");
-        assert!(matches!(reg.join(1, 21, sink().0, "rm_3".into()), JoinOutcome::Joined { .. }));
+        assert!(matches!(
+            reg.join(1, 21, sink().0, "rm_3".into()),
+            JoinOutcome::Joined { .. }
+        ));
     }
 
     #[test]
@@ -524,7 +570,10 @@ mod tests {
         assert!(!notices[0].superseded);
         assert!(!reg.in_room(&room, 20));
         assert!(reg.is_empty(), "no leaked listener or room");
-        assert!(matches!(reg.join(1, 21, sink().0, "x".into()), JoinOutcome::Invalid));
+        assert!(matches!(
+            reg.join(1, 21, sink().0, "x".into()),
+            JoinOutcome::Invalid
+        ));
     }
 
     #[test]
@@ -544,7 +593,11 @@ mod tests {
         let host_out = listen(&mut reg, 1, 10);
         let (room, _) = joined(reg.join(1, 20, sink().0, "rm_b".into()));
         let notices = reg.listen(2, 10, host_out, "rm_c".into(), "");
-        assert_eq!(notices.len(), 1, "old controller told, host (originator) not");
+        assert_eq!(
+            notices.len(),
+            1,
+            "old controller told, host (originator) not"
+        );
         assert!(!reg.in_room(&room, 20));
         assert!(!reg.is_listening(1));
         assert!(reg.is_listening(2));
@@ -559,7 +612,10 @@ mod tests {
         // Host reconnected on conn 11 while conn 10 is half-open.
         let (new_host, _rx) = sink();
         let notices = reg.listen(1, 11, new_host.clone(), "rm_c".into(), "");
-        assert!(notices.iter().any(|n| n.room_id == room), "controller told to re-join");
+        assert!(
+            notices.iter().any(|n| n.room_id == room),
+            "controller told to re-join"
+        );
         // The old connection learns it lost the listen (it may be alive after all).
         let lost: Vec<_> = notices.iter().filter(|n| n.lost_slot.is_some()).collect();
         assert_eq!(lost.len(), 1);
@@ -580,7 +636,9 @@ mod tests {
         // 10 must have been told so it can arm again.
         let mut reg = RoomRegistry::default();
         let (host, _rx) = sink();
-        assert!(reg.listen(5, 10, host.clone(), "rm_a".into(), "sync").is_empty());
+        assert!(reg
+            .listen(5, 10, host.clone(), "rm_a".into(), "sync")
+            .is_empty());
         let notices = reg.listen(5, 11, sink().0, "rm_b".into(), "sync");
         assert_eq!(notices.len(), 1);
         assert!(same_sink(&notices[0].out, &host));
@@ -589,7 +647,10 @@ mod tests {
         assert!(!reg.is_listening(5));
         // Re-arming restores it.
         assert!(reg.listen(5, 10, host, "rm_c".into(), "sync").is_empty());
-        assert!(matches!(reg.join(5, 20, sink().0, "rm_d".into()), JoinOutcome::Joined { .. }));
+        assert!(matches!(
+            reg.join(5, 20, sink().0, "rm_d".into()),
+            JoinOutcome::Joined { .. }
+        ));
         // A re-announce by the owner itself is not a takeover.
         let (h, _r) = sink();
         assert!(reg.listen(6, 12, h.clone(), "x".into(), "sync").is_empty());
@@ -601,7 +662,10 @@ mod tests {
         let mut reg = RoomRegistry::default();
         listen(&mut reg, 1, 10);
         let (room, _) = joined(reg.join(1, 20, sink().0, "rm_b".into()));
-        assert!(reg.revoke(20, "", 0, "").is_empty(), "a controller cannot revoke");
+        assert!(
+            reg.revoke(20, "", 0, "").is_empty(),
+            "a controller cannot revoke"
+        );
         assert_eq!(reg.revoke(10, "", 0, "").len(), 1);
         assert!(!reg.in_room(&room, 20));
         assert!(reg.is_empty());
@@ -612,7 +676,10 @@ mod tests {
         let mut reg = RoomRegistry::default();
         listen(&mut reg, 1, 10);
         let (room, _) = joined(reg.join(1, 20, sink().0, "rm_b".into()));
-        assert!(reg.revoke(20, &room, 0, "").is_empty(), "only the host may revoke");
+        assert!(
+            reg.revoke(20, &room, 0, "").is_empty(),
+            "only the host may revoke"
+        );
         assert_eq!(reg.revoke(10, &room, 0, "").len(), 1);
         assert!(reg.is_listening(1));
     }
@@ -621,7 +688,9 @@ mod tests {
     fn login_slot_lives_beside_the_session_slot() {
         let mut reg = RoomRegistry::default();
         let host_out = listen(&mut reg, 1, 10);
-        assert!(reg.listen(9, 10, host_out.clone(), "rm_l0".into(), "login").is_empty());
+        assert!(reg
+            .listen(9, 10, host_out.clone(), "rm_l0".into(), "login")
+            .is_empty());
         let (session_room, _) = joined(reg.join(1, 20, sink().0, "rm_s1".into()));
         match reg.join(9, 21, sink().0, "rm_l1".into()) {
             JoinOutcome::Joined { room_id, slot, .. } => {

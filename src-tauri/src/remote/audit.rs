@@ -1,17 +1,18 @@
 //! Audit log (DATA-003).
 //!
-//! Retention: [`prune_audit`] is called at startup and once per day. It deletes
-//! rows older than [`RETENTION_DAYS`] and caps the table at [`MAX_ROWS`]. Both
-//! limits are applied in one transaction. This keeps the table from growing
-//! unboundedly (read_project_file, repos, and rate-limit rejections all write
-//! audit rows on every Remote Control call).
+//! Retention: [`spawn_prune_loop`] (started from `lib.rs` setup) runs
+//! [`prune_audit`] in a background task shortly after startup and then every
+//! 24h. It deletes rows older than [`RETENTION_DAYS`] and caps the table at
+//! [`MAX_ROWS`], both in one transaction. Accepted read-only actions (listing,
+//! reading files…) are not audited at all (see `handler.rs`); rejections and
+//! every data-changing action are.
 //!
 //! During normal operation the audit table is append-only: command handling only
 //! ever INSERTs (BR-013 / SEC-007) — it never UPDATEs, and never DELETEs on its
-//! own. The exceptions are explicit, owner-initiated purges: [`clear_audit`]
-//! (surfaced as the "Clear" action in Settings), and [`delete_for_run`] when the
-//! owner deletes a session — its audit entries go with it. These are deliberate
-//! manual actions, not part of automated flow. The device registry was removed in the single-session
+//! own. The exceptions are the retention pruning above and explicit,
+//! owner-initiated purges: [`clear_audit`] (surfaced as the "Clear" action in
+//! Settings), and [`delete_for_runs`] when the owner deletes sessions — their
+//! audit entries go with them. The device registry was removed in the single-session
 //! redesign; the `device_id` column is NULL except on `device_sync_pull`, where it holds
 //! the pulling device's id.
 
@@ -21,10 +22,8 @@ use sqlx::Row;
 use uuid::Uuid;
 
 /// Rows older than this are eligible for pruning (used by [`prune_audit`]).
-#[allow(dead_code)]
 const RETENTION_DAYS: i64 = 90;
 /// Hard cap on audit table size, oldest rows dropped first (used by [`prune_audit`]).
-#[allow(dead_code)]
 const MAX_ROWS: i64 = 50_000;
 
 /// Audit result values (DATA-003).
@@ -107,23 +106,51 @@ pub async fn list_audit(db: &Db, limit: i64) -> Result<Vec<AuditEntry>, String> 
         .collect())
 }
 
-/// Delete the audit entries of one run, as part of the owner deleting that
-/// session. Returns the number of rows removed.
-pub async fn delete_for_run(db: &Db, run_id: &str) -> Result<u64, String> {
-    let res = sqlx::query("DELETE FROM remote_audit WHERE run_id = ?")
-        .bind(run_id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(res.rows_affected())
+/// Bound parameters per `DELETE ... IN (...)` statement, well under SQLite's
+/// variable limit.
+const DELETE_BATCH: usize = 500;
+
+/// Delete the audit entries of the given runs, as part of the owner deleting
+/// those sessions — one statement per [`DELETE_BATCH`] ids instead of one per
+/// run. Returns the number of rows removed.
+pub async fn delete_for_runs(db: &Db, run_ids: &[String]) -> Result<u64, String> {
+    let mut removed = 0u64;
+    for chunk in run_ids.chunks(DELETE_BATCH) {
+        let placeholders = vec!["?"; chunk.len()].join(",");
+        let sql = format!("DELETE FROM remote_audit WHERE run_id IN ({placeholders})");
+        let mut q = sqlx::query(&sql);
+        for id in chunk {
+            q = q.bind(id);
+        }
+        removed += q
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?
+            .rows_affected();
+    }
+    Ok(removed)
 }
 
-/// Retention pruning helper: delete rows older than [`RETENTION_DAYS`] and,
-/// if the table still exceeds [`MAX_ROWS`], drop the oldest rows down to that
-/// cap. Best-effort — a failure is logged but does not propagate. Available
-/// for future explicit-purge wiring (not called automatically — see the
-/// module-level spec note about append-only semantics).
-#[allow(dead_code)]
+/// How often the background retention task runs.
+const PRUNE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+/// Delay before the first prune, so it never competes with app startup.
+const PRUNE_STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Start the retention task: [`prune_audit`] shortly after startup, then every
+/// [`PRUNE_INTERVAL`]. Never blocks the caller.
+pub fn spawn_prune_loop(db: Db) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(PRUNE_STARTUP_DELAY).await;
+        loop {
+            prune_audit(&db).await;
+            tokio::time::sleep(PRUNE_INTERVAL).await;
+        }
+    });
+}
+
+/// Retention pruning: delete rows older than [`RETENTION_DAYS`] and, if the
+/// table still exceeds [`MAX_ROWS`], drop the oldest rows down to that cap.
+/// Best-effort — a failure is logged but does not propagate.
 pub async fn prune_audit(db: &Db) {
     let cutoff = (chrono::Utc::now() - chrono::Duration::days(RETENTION_DAYS)).to_rfc3339();
     let res: Result<(), sqlx::Error> = async {
@@ -226,6 +253,39 @@ mod tests {
         assert_eq!(list_audit(&db2, 100).await.unwrap().len(), 5);
     }
 
+    // ---- Deleting sessions drops their rows, in batches ----
+    #[tokio::test]
+    async fn delete_for_runs_removes_only_those_runs() {
+        let db = mem_db().await;
+        for run in ["r1", "r2", "r3"] {
+            audit(
+                &db,
+                None,
+                None,
+                Some(run),
+                "start_run",
+                RESULT_ACCEPTED,
+                None,
+            )
+            .await;
+        }
+        audit(&db, None, None, None, "login", RESULT_ACCEPTED, None).await;
+        // More ids than one batch holds, so the chunking path runs.
+        let mut ids: Vec<String> = (0..DELETE_BATCH + 3).map(|i| format!("x{i}")).collect();
+        ids.push("r1".into());
+        ids.push("r3".into());
+        assert_eq!(delete_for_runs(&db, &ids).await.unwrap(), 2);
+        let left: Vec<_> = list_audit(&db, 50)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.run_id)
+            .collect();
+        assert_eq!(left.len(), 2);
+        assert!(left.contains(&Some("r2".into())) && left.contains(&None));
+        assert_eq!(delete_for_runs(&db, &[]).await.unwrap(), 0);
+    }
+
     // ---- AC-14: every command writes an audit row with full fields ----
     #[tokio::test]
     async fn audit_is_append_only_with_full_fields() {
@@ -268,13 +328,34 @@ mod tests {
     #[tokio::test]
     async fn clear_audit_removes_all_entries() {
         let db = mem_db().await;
-        audit(&db, None, Some("rm_1"), None, "start_run", RESULT_ACCEPTED, None).await;
-        audit(&db, None, Some("rm_1"), None, "stop_run", RESULT_ACCEPTED, None).await;
+        audit(
+            &db,
+            None,
+            Some("rm_1"),
+            None,
+            "start_run",
+            RESULT_ACCEPTED,
+            None,
+        )
+        .await;
+        audit(
+            &db,
+            None,
+            Some("rm_1"),
+            None,
+            "stop_run",
+            RESULT_ACCEPTED,
+            None,
+        )
+        .await;
         assert_eq!(list_audit(&db, 50).await.unwrap().len(), 2);
 
         let removed = clear_audit(&db).await.unwrap();
         assert_eq!(removed, 2, "both rows are deleted");
-        assert!(list_audit(&db, 50).await.unwrap().is_empty(), "log is empty after clear");
+        assert!(
+            list_audit(&db, 50).await.unwrap().is_empty(),
+            "log is empty after clear"
+        );
 
         // Clearing an already-empty log is a no-op that removes zero rows.
         assert_eq!(clear_audit(&db).await.unwrap(), 0);

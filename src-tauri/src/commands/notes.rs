@@ -187,7 +187,12 @@ pub async fn update_note(
     update_note_inner(db.inner(), &id, &title, &content).await
 }
 
-pub async fn update_note_inner(db: &Db, id: &str, title: &str, content: &str) -> Result<(), String> {
+pub async fn update_note_inner(
+    db: &Db,
+    id: &str,
+    title: &str,
+    content: &str,
+) -> Result<(), String> {
     let title = title.trim().to_string();
     let content = content.trim().to_string();
     if title.is_empty() && content.is_empty() {
@@ -316,13 +321,21 @@ mod tests {
     #[tokio::test]
     async fn search_matches_title_or_content_and_respects_project() {
         let db = db().await;
-        add_note_inner(&db, "Release plan", "ship it", Some("p1".into()), None).await.unwrap();
-        add_note_inner(&db, "", "the release is 50% done", None, None).await.unwrap();
-        add_note_inner(&db, "Groceries", "milk", Some("p1".into()), None).await.unwrap();
+        add_note_inner(&db, "Release plan", "ship it", Some("p1".into()), None)
+            .await
+            .unwrap();
+        add_note_inner(&db, "", "the release is 50% done", None, None)
+            .await
+            .unwrap();
+        add_note_inner(&db, "Groceries", "milk", Some("p1".into()), None)
+            .await
+            .unwrap();
 
         let hits = list_notes_inner(&db, None, Some("RELEASE")).await.unwrap();
         assert_eq!(hits.len(), 2, "case-insensitive over title and content");
-        let hits = list_notes_inner(&db, Some("p1"), Some("release")).await.unwrap();
+        let hits = list_notes_inner(&db, Some("p1"), Some("release"))
+            .await
+            .unwrap();
         assert_eq!(hits.len(), 1);
         // A literal % is not a wildcard.
         let hits = list_notes_inner(&db, None, Some("50%")).await.unwrap();
@@ -330,6 +343,9 @@ mod tests {
         let hits = list_notes_inner(&db, None, Some("%")).await.unwrap();
         assert_eq!(hits.len(), 1);
         // Blank query = plain list.
-        assert_eq!(list_notes_inner(&db, None, Some("  ")).await.unwrap().len(), 3);
+        assert_eq!(
+            list_notes_inner(&db, None, Some("  ")).await.unwrap().len(),
+            3
+        );
     }
 }

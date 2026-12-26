@@ -25,7 +25,13 @@ pub const BRANCH_PREFIX: &str = "devdy/";
 
 /// Linked into the worktree when missing there (Devdy-managed, usually gitignored):
 /// edits to rules/skills in the project apply to every worktree at once.
-const LINK_ENTRIES: &[&str] = &[".claude", ".agents", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"];
+const LINK_ENTRIES: &[&str] = &[
+    ".claude",
+    ".agents",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+];
 /// Top-level `.env` files are copied (not linked) so a worktree can change its own
 /// ports without touching the project's.
 fn is_copied_entry(name: &str) -> bool {
@@ -111,7 +117,11 @@ fn unique_slug(root: &Path, base: &str, branch_taken: impl Fn(&str) -> bool) -> 
     };
     let mut n = 1;
     loop {
-        let slug = if n == 1 { base.to_string() } else { format!("{base}-{n}") };
+        let slug = if n == 1 {
+            base.to_string()
+        } else {
+            format!("{base}-{n}")
+        };
         if !root.join(&slug).exists() && !branch_taken(&format!("{BRANCH_PREFIX}{slug}")) {
             return slug;
         }
@@ -155,7 +165,10 @@ async fn project_lock(project_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
     use std::sync::{Arc, Mutex, OnceLock};
     static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
     let lock = {
-        let mut map = LOCKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = LOCKS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         map.entry(project_id.to_string()).or_default().clone()
     };
     lock.lock_owned().await
@@ -171,7 +184,9 @@ async fn backend_command(
 ) -> Result<(Command, crate::commands::runs::BackendCommandGuard), String> {
     let mut cmd = Command::new(program);
     let call_id = format!("worktree-{}", uuid::Uuid::new_v4());
-    let guard = crate::commands::runs::wire_backend_command(app, db, &mut cmd, project_id, &call_id, cwd).await?;
+    let guard =
+        crate::commands::runs::wire_backend_command(app, db, &mut cmd, project_id, &call_id, cwd)
+            .await?;
     Ok((cmd, guard))
 }
 
@@ -193,10 +208,19 @@ async fn require_repo_root(project: &Path) -> Result<(), String> {
 /// Branch new worktrees start from: the project setting, else the remote's default
 /// branch, else the branch currently checked out.
 async fn resolve_base_branch(project: &Path, configured: Option<String>) -> Result<String, String> {
-    if let Some(b) = configured.map(|b| b.trim().to_string()).filter(|b| !b.is_empty()) {
+    if let Some(b) = configured
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty())
+    {
         return Ok(b.trim_start_matches("origin/").to_string());
     }
-    if let Ok(head) = git(project, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], local_git()).await {
+    if let Ok(head) = git(
+        project,
+        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        local_git(),
+    )
+    .await
+    {
         if let Some(b) = head.strip_prefix("origin/") {
             return Ok(b.to_string());
         }
@@ -207,7 +231,10 @@ async fn resolve_base_branch(project: &Path, configured: Option<String>) -> Resu
 /// Keep `.devdy/` out of the project's `git status` (worktrees would otherwise show
 /// up as untracked nested repos). Uses the repo-local exclude file, never .gitignore.
 pub(crate) async fn ensure_devdy_excluded(project: &Path) {
-    if git(project, &["check-ignore", "-q", WORKTREES_DIR], local_git()).await.is_ok() {
+    if git(project, &["check-ignore", "-q", WORKTREES_DIR], local_git())
+        .await
+        .is_ok()
+    {
         return;
     }
     let Ok(common) = git(project, &["rev-parse", "--git-common-dir"], local_git()).await else {
@@ -245,7 +272,12 @@ fn link_missing(src: &Path, dst: &Path, rel: &str, made: &mut Vec<String>) -> st
             for entry in fs::read_dir(src)? {
                 let entry = entry?;
                 let name = entry.file_name().to_string_lossy().into_owned();
-                link_missing(&entry.path(), &dst.join(&name), &format!("{rel}/{name}"), made)?;
+                link_missing(
+                    &entry.path(),
+                    &dst.join(&name),
+                    &format!("{rel}/{name}"),
+                    made,
+                )?;
             }
             Ok(())
         }
@@ -260,7 +292,8 @@ pub fn carry_untracked(project: &Path, worktree: &Path) -> Result<Vec<String>, S
     for name in LINK_ENTRIES {
         let src = project.join(name);
         if fs::symlink_metadata(&src).is_ok() {
-            link_missing(&src, &worktree.join(name), name, &mut made).map_err(|e| format!("{name}: {e}"))?;
+            link_missing(&src, &worktree.join(name), name, &mut made)
+                .map_err(|e| format!("{name}: {e}"))?;
         }
     }
     for entry in fs::read_dir(project).map_err(|e| e.to_string())? {
@@ -282,7 +315,14 @@ pub fn carry_untracked(project: &Path, worktree: &Path) -> Result<Vec<String>, S
 async fn exclude_carried(worktree: &Path, carried: &[String]) -> Result<(), String> {
     let mut lines = Vec::new();
     for rel in carried {
-        if git(worktree, &["check-ignore", "-q", "--no-index", rel], local_git()).await.is_err() {
+        if git(
+            worktree,
+            &["check-ignore", "-q", "--no-index", rel],
+            local_git(),
+        )
+        .await
+        .is_err()
+        {
             lines.push(format!("/{rel}"));
         }
     }
@@ -335,7 +375,9 @@ async fn run_setup(mut cmd: Command, worktree: &Path, setup: &str) -> Result<(),
                 }
             }
             let _ = pgid;
-            return Err(format!("setup_failed: `{setup}` took longer than 15 minutes"));
+            return Err(format!(
+                "setup_failed: `{setup}` took longer than 15 minutes"
+            ));
         }
     };
     if out.status.success() {
@@ -345,7 +387,10 @@ async fn run_setup(mut cmd: Command, worktree: &Path, setup: &str) -> Result<(),
     text.push_str(&String::from_utf8_lossy(&out.stderr));
     let tail: Vec<&str> = text.lines().rev().take(15).collect();
     let tail: Vec<&str> = tail.into_iter().rev().collect();
-    Err(format!("setup_failed: `{setup}` exited with an error:\n{}", tail.join("\n")))
+    Err(format!(
+        "setup_failed: `{setup}` exited with an error:\n{}",
+        tail.join("\n")
+    ))
 }
 
 struct ProjectRow {
@@ -356,12 +401,14 @@ struct ProjectRow {
 
 async fn load_project(db: &Db, project_id: &str) -> Result<ProjectRow, String> {
     use sqlx::Row;
-    let row = sqlx::query("SELECT path, worktree_base_branch, worktree_setup_cmd FROM projects WHERE id = ?")
-        .bind(project_id)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or("project not found")?;
+    let row = sqlx::query(
+        "SELECT path, worktree_base_branch, worktree_setup_cmd FROM projects WHERE id = ?",
+    )
+    .bind(project_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or("project not found")?;
     Ok(ProjectRow {
         path: row.get("path"),
         base_branch: row.get("worktree_base_branch"),
@@ -386,7 +433,9 @@ pub async fn create(
     // Fetch, pick a free name and add the worktree under one per-project lock.
     let lock = project_lock(project_id).await;
     // Always start from the latest remote state, through the project's git account.
-    let has_origin = git(&root, &["remote", "get-url", "origin"], local_git()).await.is_ok();
+    let has_origin = git(&root, &["remote", "get-url", "origin"], local_git())
+        .await
+        .is_ok();
     let base_ref = if has_origin {
         let (cmd, _guard) = backend_command(app, db, "git", project_id, &project.path).await?;
         git(&root, &["fetch", "origin", &base], cmd)
@@ -400,17 +449,27 @@ pub async fn create(
     ensure_devdy_excluded(&root).await;
     let dir = root.join(WORKTREES_DIR);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let branches = git(&root, &["branch", "--list", "--format=%(refname:short)", &format!("{BRANCH_PREFIX}*")], local_git())
-        .await
-        .unwrap_or_default();
+    let branches = git(
+        &root,
+        &[
+            "branch",
+            "--list",
+            "--format=%(refname:short)",
+            &format!("{BRANCH_PREFIX}*"),
+        ],
+        local_git(),
+    )
+    .await
+    .unwrap_or_default();
     let taken: Vec<&str> = branches.lines().collect();
     // Removed worktrees keep their row (old sessions still point at the path), so
     // their names stay taken too: a new checkout must never inherit an old path.
-    let recorded: Vec<String> = sqlx::query_scalar("SELECT path FROM worktrees WHERE project_id = ?")
-        .bind(project_id)
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let recorded: Vec<String> =
+        sqlx::query_scalar("SELECT path FROM worktrees WHERE project_id = ?")
+            .bind(project_id)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?;
     let slug = unique_slug(&dir, &slugify(hint, 40), |b| {
         taken.contains(&b)
             || b.strip_prefix(BRANCH_PREFIX)
@@ -422,7 +481,12 @@ pub async fn create(
 
     // A half-made checkout is worse than none: every failure below removes it.
     let cleanup = |root: PathBuf, path_str: String, branch: String| async move {
-        let _ = git(&root, &["worktree", "remove", "--force", &path_str], local_git()).await;
+        let _ = git(
+            &root,
+            &["worktree", "remove", "--force", &path_str],
+            local_git(),
+        )
+        .await;
         let _ = fs::remove_dir_all(&path_str);
         let _ = git(&root, &["worktree", "prune"], local_git()).await;
         let _ = git(&root, &["branch", "-D", &branch], local_git()).await;
@@ -430,7 +494,21 @@ pub async fn create(
 
     // The checkout may run LFS / hooks that authenticate: broker-wired too.
     let (cmd, _guard) = backend_command(app, db, "git", project_id, &project.path).await?;
-    if let Err(e) = git(&root, &["worktree", "add", "--no-track", "-b", &branch, &path_str, &base_ref], cmd).await {
+    if let Err(e) = git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
+            &branch,
+            &path_str,
+            &base_ref,
+        ],
+        cmd,
+    )
+    .await
+    {
         cleanup(root.clone(), path_str.clone(), branch.clone()).await;
         return Err(e);
     }
@@ -441,7 +519,12 @@ pub async fn create(
         // must not overwrite these lines (a lost `/.env` would get committed).
         exclude_carried(&path, &carried).await?;
         drop(lock);
-        if let Some(setup) = project.setup_cmd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(setup) = project
+            .setup_cmd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let (cmd, _guard) = backend_command(app, db, "/bin/sh", project_id, &path_str).await?;
             run_setup(cmd, &path, setup).await?;
         }
@@ -508,18 +591,25 @@ pub async fn list(db: &Db, project_id: &str) -> Result<Vec<Worktree>, String> {
 /// branch. Refuses while a session is still running in it.
 pub async fn remove(db: &Db, id: &str, delete_branch: bool) -> Result<(), String> {
     let wt = get(db, id).await?;
-    let running: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE worktree_path = ? AND status = 'running'")
-        .bind(&wt.path)
-        .fetch_one(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let running: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM runs WHERE worktree_path = ? AND status = 'running'",
+    )
+    .bind(&wt.path)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
     if running > 0 {
         return Err("worktree_busy: a session is still running in this worktree".into());
     }
     let project = load_project(db, &wt.project_id).await?;
     let root = PathBuf::from(&project.path);
     if Path::new(&wt.path).exists() {
-        git(&root, &["worktree", "remove", "--force", &wt.path], local_git()).await?;
+        git(
+            &root,
+            &["worktree", "remove", "--force", &wt.path],
+            local_git(),
+        )
+        .await?;
     } else {
         let _ = git(&root, &["worktree", "prune"], local_git()).await;
     }
@@ -541,7 +631,10 @@ mod tests {
 
     #[test]
     fn slugify_drops_diacritics_and_punctuation() {
-        assert_eq!(slugify("Sửa lỗi đăng nhập (OAuth)!", 40), "sua-loi-dang-nhap-oauth");
+        assert_eq!(
+            slugify("Sửa lỗi đăng nhập (OAuth)!", 40),
+            "sua-loi-dang-nhap-oauth"
+        );
         assert_eq!(slugify("  --Fix  CSV export-- ", 40), "fix-csv-export");
         assert_eq!(slugify("日本語", 40), "");
         assert_eq!(slugify("abcdef-ghij", 7), "abcdef");
@@ -550,7 +643,10 @@ mod tests {
     #[test]
     fn worktree_cwd_belongs_to_project() {
         assert!(cwd_in_project("/p/shop", "/p/shop"));
-        assert!(cwd_in_project("/p/shop", "/p/shop/.devdy/worktrees/fix-login"));
+        assert!(cwd_in_project(
+            "/p/shop",
+            "/p/shop/.devdy/worktrees/fix-login"
+        ));
         assert!(!cwd_in_project("/p/shop", "/p/shop/.devdy/worktrees/a/b"));
         assert!(!cwd_in_project("/p/shop", "/p/shop-2"));
     }
@@ -562,7 +658,10 @@ mod tests {
         assert_eq!(unique_slug(&tmp, "fix", |_| false), "fix-2");
         assert_eq!(unique_slug(&tmp, "fix", |b| b == "devdy/fix-2"), "fix-3");
         let random = unique_slug(&tmp, "", |_| false);
-        assert!(random.starts_with("task-") && random.len() == 11, "{random}");
+        assert!(
+            random.starts_with("task-") && random.len() == 11,
+            "{random}"
+        );
         fs::remove_dir_all(&tmp).unwrap();
     }
 
@@ -582,12 +681,27 @@ mod tests {
 
         let mut made = carry_untracked(&project, &wt).unwrap();
         made.sort();
-        assert_eq!(made, vec![".claude/rules", ".env", ".env.local", "AGENTS.md"]);
+        assert_eq!(
+            made,
+            vec![".claude/rules", ".env", ".env.local", "AGENTS.md"]
+        );
 
-        assert!(fs::symlink_metadata(wt.join("AGENTS.md")).unwrap().file_type().is_symlink());
-        assert!(fs::symlink_metadata(wt.join(".claude/rules")).unwrap().file_type().is_symlink());
-        assert_eq!(fs::read_to_string(wt.join(".claude/settings.json")).unwrap(), "{\"tracked\":1}");
-        assert!(!fs::symlink_metadata(wt.join(".env")).unwrap().file_type().is_symlink());
+        assert!(fs::symlink_metadata(wt.join("AGENTS.md"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(fs::symlink_metadata(wt.join(".claude/rules"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read_to_string(wt.join(".claude/settings.json")).unwrap(),
+            "{\"tracked\":1}"
+        );
+        assert!(!fs::symlink_metadata(wt.join(".env"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(fs::read_to_string(wt.join(".env.local")).unwrap(), "K=v");
         fs::remove_dir_all(&tmp).unwrap();
     }

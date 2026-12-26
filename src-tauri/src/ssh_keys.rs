@@ -50,7 +50,10 @@ pub fn inspect(data: &[u8]) -> Result<KeyInfo, NotAPrivateKey> {
             },
             // An OpenSSH key type the parser does not support (e.g. DSA): still loadable by
             // ssh-add, so accept it and let the agent tell the public key.
-            Err(_) => KeyInfo { public_key: None, encrypted: None },
+            Err(_) => KeyInfo {
+                public_key: None,
+                encrypted: None,
+            },
         });
     }
     if is_pem_private_key(text) {
@@ -80,7 +83,10 @@ fn public_line(key: &PublicKey) -> Option<String> {
 /// Normalize a public key line (`<algo> <base64> [comment]`, e.g. from `ssh-add -L`) to the
 /// stored form, or `None` when it does not parse.
 pub fn normalize_public_key(line: &str) -> Option<String> {
-    PublicKey::from_openssh(line.trim()).ok().as_ref().and_then(public_line)
+    PublicKey::from_openssh(line.trim())
+        .ok()
+        .as_ref()
+        .and_then(public_line)
 }
 
 /// `SHA256:<base64>` fingerprint of a stored public key line (what `ssh-keygen -l` prints).
@@ -98,34 +104,65 @@ pub(crate) mod tests {
 
     /// A throwaway dir for generated test keys.
     pub(crate) fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("devdy-sshkeys-{tag}-{}", uuid::Uuid::new_v4().simple()));
+        let dir = std::env::temp_dir().join(format!(
+            "devdy-sshkeys-{tag}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     /// Generate a key with ssh-keygen (`extra`: e.g. `["-m", "PEM"]`); returns (private, public line).
-    pub(crate) fn keygen(dir: &Path, name: &str, kind: &str, bits: Option<&str>, pass: &str, extra: &[&str]) -> (Vec<u8>, String) {
+    pub(crate) fn keygen(
+        dir: &Path,
+        name: &str,
+        kind: &str,
+        bits: Option<&str>,
+        pass: &str,
+        extra: &[&str],
+    ) -> (Vec<u8>, String) {
         let path = dir.join(name);
         let mut cmd = Command::new("ssh-keygen");
-        cmd.args(["-q", "-t", kind, "-N", pass, "-C", "someone@example.com", "-f"]).arg(&path);
+        cmd.args([
+            "-q",
+            "-t",
+            kind,
+            "-N",
+            pass,
+            "-C",
+            "someone@example.com",
+            "-f",
+        ])
+        .arg(&path);
         if let Some(b) = bits {
             cmd.args(["-b", b]);
         }
         cmd.args(extra);
-        assert!(cmd.status().expect("ssh-keygen").success(), "ssh-keygen {kind}");
+        assert!(
+            cmd.status().expect("ssh-keygen").success(),
+            "ssh-keygen {kind}"
+        );
         let private = std::fs::read(&path).unwrap();
         let public = std::fs::read_to_string(path.with_extension("pub")).unwrap();
         (private, public)
     }
 
     fn algo_and_body(line: &str) -> String {
-        line.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
+        line.split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     #[test]
     fn openssh_keys_give_their_public_key_with_and_without_passphrase() {
         let dir = temp_dir("parse");
-        for (kind, bits) in [("ed25519", None), ("rsa", Some("2048")), ("ecdsa", Some("256")), ("ecdsa", Some("384"))] {
+        for (kind, bits) in [
+            ("ed25519", None),
+            ("rsa", Some("2048")),
+            ("ecdsa", Some("256")),
+            ("ecdsa", Some("384")),
+        ] {
             for pass in ["", "correct horse"] {
                 let name = format!("{kind}-{}-{}", bits.unwrap_or("x"), pass.len());
                 let (private, public) = keygen(&dir, &name, kind, bits, pass, &[]);
@@ -135,8 +172,16 @@ pub(crate) mod tests {
                 assert_eq!(derived, algo_and_body(&public), "{name}");
                 assert!(!derived.contains("example.com"), "comment dropped");
                 // Same fingerprint as ssh-keygen -l.
-                let out = Command::new("ssh-keygen").args(["-l", "-E", "sha256", "-f"]).arg(dir.join(format!("{name}.pub"))).output().unwrap();
-                let fp = String::from_utf8_lossy(&out.stdout).split_whitespace().nth(1).unwrap().to_string();
+                let out = Command::new("ssh-keygen")
+                    .args(["-l", "-E", "sha256", "-f"])
+                    .arg(dir.join(format!("{name}.pub")))
+                    .output()
+                    .unwrap();
+                let fp = String::from_utf8_lossy(&out.stdout)
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap()
+                    .to_string();
                 assert_eq!(fingerprint(&derived).unwrap(), fp, "{name}");
             }
         }
@@ -147,9 +192,28 @@ pub(crate) mod tests {
     fn legacy_pem_keys_are_accepted_without_a_public_key() {
         let dir = temp_dir("pem");
         let (plain, _) = keygen(&dir, "rsa-pem", "rsa", Some("2048"), "", &["-m", "PEM"]);
-        assert_eq!(inspect(&plain).unwrap(), KeyInfo { public_key: None, encrypted: Some(false) });
-        let (locked, _) = keygen(&dir, "rsa-pem-pw", "rsa", Some("2048"), "pw-pw-pw", &["-m", "PEM"]);
-        assert_eq!(inspect(&locked).unwrap(), KeyInfo { public_key: None, encrypted: Some(true) });
+        assert_eq!(
+            inspect(&plain).unwrap(),
+            KeyInfo {
+                public_key: None,
+                encrypted: Some(false)
+            }
+        );
+        let (locked, _) = keygen(
+            &dir,
+            "rsa-pem-pw",
+            "rsa",
+            Some("2048"),
+            "pw-pw-pw",
+            &["-m", "PEM"],
+        );
+        assert_eq!(
+            inspect(&locked).unwrap(),
+            KeyInfo {
+                public_key: None,
+                encrypted: Some(true)
+            }
+        );
         let (ec, _) = keygen(&dir, "ec-pem", "ecdsa", Some("256"), "", &["-m", "PEM"]);
         assert_eq!(inspect(&ec).unwrap().encrypted, Some(false));
         let _ = std::fs::remove_dir_all(&dir);

@@ -121,9 +121,9 @@ impl FocusSettings {
             s.work_start = "09:00".into();
             s.work_end = "18:00".into();
         }
-        if let Some(v) = json::<Vec<u8>>(get("work_days")).filter(|v: &Vec<u8>| {
-            !v.is_empty() && v.iter().all(|d| (1..=7).contains(d))
-        }) {
+        if let Some(v) = json::<Vec<u8>>(get("work_days"))
+            .filter(|v: &Vec<u8>| !v.is_empty() && v.iter().all(|d| (1..=7).contains(d)))
+        {
             s.work_days = v;
         }
         if let Some(v) = get("morning_time").filter(|v| hm(v).is_some()) {
@@ -225,11 +225,27 @@ mod tests {
     fn validation() {
         let ok = |s: FocusSettings| s.validated();
         assert!(ok(FocusSettings::default()).is_ok());
-        let bad_order = FocusSettings { work_start: "18:00".into(), work_end: "09:00".into(), ..Default::default() };
+        let bad_order = FocusSettings {
+            work_start: "18:00".into(),
+            work_end: "09:00".into(),
+            ..Default::default()
+        };
         assert!(ok(bad_order).is_err());
-        assert!(ok(FocusSettings { work_days: vec![], ..Default::default() }).is_err());
-        assert!(ok(FocusSettings { work_days: vec![0], ..Default::default() }).is_err());
-        assert!(ok(FocusSettings { morning_time: "9:00".into(), ..Default::default() }).is_err());
+        assert!(ok(FocusSettings {
+            work_days: vec![],
+            ..Default::default()
+        })
+        .is_err());
+        assert!(ok(FocusSettings {
+            work_days: vec![0],
+            ..Default::default()
+        })
+        .is_err());
+        assert!(ok(FocusSettings {
+            morning_time: "9:00".into(),
+            ..Default::default()
+        })
+        .is_err());
         let v = ok(FocusSettings {
             work_days: vec![3, 1, 1],
             work_start: " 08:00".into(),

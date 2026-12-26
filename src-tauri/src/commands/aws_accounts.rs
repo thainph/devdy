@@ -269,7 +269,8 @@ pub async fn update_aws_account(
         .ok_or_else(|| "profile_name is required".to_string())?;
 
     // Re-validate when the profile or region changed.
-    let auth_changed = region != current.region || Some(&profile_name) != current.profile_name.as_ref();
+    let auth_changed =
+        region != current.region || Some(&profile_name) != current.profile_name.as_ref();
     if auth_changed {
         let validation = validate_aws_identity(&profile_name, &region).await?;
         account_id = Some(validation.account_id);
@@ -440,9 +441,20 @@ mod tests {
     #[test]
     fn normalize_region_rejects_newline() {
         assert_eq!(normalize_region(None).unwrap(), DEFAULT_REGION);
-        assert_eq!(normalize_region(Some("  eu-west-1 ".into())).unwrap(), "eu-west-1");
-        for bad in ["ap-northeast-1\ncredential_process = /bin/sh -c id", "x y", "AP-NORTHEAST-1"] {
-            assert_eq!(normalize_region(Some(bad.into())).unwrap_err(), INVALID_REGION, "{bad:?}");
+        assert_eq!(
+            normalize_region(Some("  eu-west-1 ".into())).unwrap(),
+            "eu-west-1"
+        );
+        for bad in [
+            "ap-northeast-1\ncredential_process = /bin/sh -c id",
+            "x y",
+            "AP-NORTHEAST-1",
+        ] {
+            assert_eq!(
+                normalize_region(Some(bad.into())).unwrap_err(),
+                INVALID_REGION,
+                "{bad:?}"
+            );
         }
     }
 }

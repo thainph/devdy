@@ -32,7 +32,8 @@ pub struct CloudflareEnvSpec {
 pub fn spec() -> &'static CloudflareEnvSpec {
     static SPEC: OnceLock<CloudflareEnvSpec> = OnceLock::new();
     SPEC.get_or_init(|| {
-        serde_json::from_str(CLOUDFLARE_ENV_JSON).expect("sidecar-proxy/cloudflare-env.json is valid")
+        serde_json::from_str(CLOUDFLARE_ENV_JSON)
+            .expect("sidecar-proxy/cloudflare-env.json is valid")
     })
 }
 
@@ -93,7 +94,10 @@ pub fn sidecar_env_ops<'a>(inherited_keys: impl IntoIterator<Item = &'a str>) ->
     for (k, v) in &s.pin {
         ops.push(EnvOp::Set(k.clone(), v.clone()));
     }
-    ops.push(EnvOp::Set(API_TOKEN_ENV.to_string(), s.sentinel_token.clone()));
+    ops.push(EnvOp::Set(
+        API_TOKEN_ENV.to_string(),
+        s.sentinel_token.clone(),
+    ));
     ops
 }
 
@@ -139,14 +143,18 @@ mod tests {
             assert!(s.strip_exact.iter().any(|e| e == k), "{k}");
         }
         assert_eq!(s.pin["CLOUDFLARE_AUTH_USE_KEYRING"], "false");
-        assert_eq!(s.pin["CLOUDFLARE_API_BASE_URL"], "https://api.cloudflare.com/client/v4");
+        assert_eq!(
+            s.pin["CLOUDFLARE_API_BASE_URL"],
+            "https://api.cloudflare.com/client/v4"
+        );
         assert_eq!(s.pin["WRANGLER_WRITE_LOGS"], "false");
         assert_eq!(s.sentinel_token, "devdy-blocked:use-the-wrangler-command");
         // Every pinned value is non-empty: an empty one could be filled by a `.env`.
         assert!(s.pin.values().all(|v| !v.trim().is_empty()));
         // The file on disk (what the shim reads) is the compiled-in one.
         let on_disk = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecar-proxy/cloudflare-env.json"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../sidecar-proxy/cloudflare-env.json"),
         )
         .unwrap();
         assert_eq!(on_disk, CLOUDFLARE_ENV_JSON);
@@ -155,7 +163,10 @@ mod tests {
     #[test]
     fn e2_keep_is_a_subset_of_strip_exact() {
         for k in E2_KEEP {
-            assert!(spec().strip_exact.iter().any(|e| e == k), "{k} not in strip_exact");
+            assert!(
+                spec().strip_exact.iter().any(|e| e == k),
+                "{k} not in strip_exact"
+            );
         }
     }
 
@@ -224,8 +235,10 @@ mod tests {
             assert_eq!(set.get(k.as_str()), Some(&v.as_str()), "{k} pinned");
         }
         // Applying the ops leaves only the sentinel as a Cloudflare credential.
-        let mut env: BTreeMap<String, String> =
-            inherited.iter().map(|k| (k.to_string(), "REAL-SECRET".to_string())).collect();
+        let mut env: BTreeMap<String, String> = inherited
+            .iter()
+            .map(|k| (k.to_string(), "REAL-SECRET".to_string()))
+            .collect();
         for op in &ops {
             match op {
                 EnvOp::Remove(k) => {
@@ -245,14 +258,18 @@ mod tests {
 
     #[test]
     fn e1_env_isolates_config_dir_and_pins() {
-        let env: BTreeMap<String, String> =
-            e1_env(Path::new("/acct/D"), "/usr/bin:/bin").into_iter().collect();
+        let env: BTreeMap<String, String> = e1_env(Path::new("/acct/D"), "/usr/bin:/bin")
+            .into_iter()
+            .collect();
         assert_eq!(env["HOME"], "/acct/D");
         assert_eq!(env["XDG_CONFIG_HOME"], "/acct/D");
         assert_eq!(env["PATH"], "/usr/bin:/bin");
         assert_eq!(env["WRANGLER_LOG"], "error");
         assert_eq!(env["CLOUDFLARE_AUTH_USE_KEYRING"], "false");
-        assert_eq!(env["WRANGLER_TOKEN_URL"], "https://dash.cloudflare.com/oauth2/token");
+        assert_eq!(
+            env["WRANGLER_TOKEN_URL"],
+            "https://dash.cloudflare.com/oauth2/token"
+        );
         assert!(!env.contains_key(API_TOKEN_ENV), "E1 never carries a token");
         assert!(!env.contains_key("NODE_OPTIONS") && !env.contains_key("HTTPS_PROXY"));
     }

@@ -50,15 +50,22 @@ fn current_id(data: &VaultData) -> Option<String> {
 }
 
 /// Read the vault, and the DEK of its current header (else `vault_locked`).
-fn unlocked<R>(write: bool, f: impl FnOnce(&mut VaultData, &[u8; 32]) -> Result<R, String>) -> Result<R, String> {
+fn unlocked<R>(
+    write: bool,
+    f: impl FnOnce(&mut VaultData, &[u8; 32]) -> Result<R, String>,
+) -> Result<R, String> {
     with_vault(write, |data| {
         let dek = vault::session_dek(current_id(data).as_deref())?;
         f(data, &dek)
     })
 }
 
-async fn blocking<R: Send + 'static>(f: impl FnOnce() -> Result<R, String> + Send + 'static) -> Result<R, String> {
-    tokio::task::spawn_blocking(f).await.map_err(|e| e.to_string())?
+async fn blocking<R: Send + 'static>(
+    f: impl FnOnce() -> Result<R, String> + Send + 'static,
+) -> Result<R, String> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[derive(Debug, Serialize)]
@@ -83,10 +90,17 @@ pub async fn secret_vault_status(webview: Webview) -> Result<VaultStatus, String
         Ok(VaultStatus {
             exists: id.is_some(),
             unlocked: vault::is_unlocked(id.as_deref()),
-            note_count: data.notes.values().filter(|n| Some(&n.vault_id) == id.as_ref()).count(),
+            note_count: data
+                .notes
+                .values()
+                .filter(|n| Some(&n.vault_id) == id.as_ref())
+                .count(),
             legacy_count: data.legacy_count(),
             pending_count: data.pending_count(),
-            has_recovery: data.header.as_ref().is_some_and(|h| h.recovery_wrapped.is_some()),
+            has_recovery: data
+                .header
+                .as_ref()
+                .is_some_and(|h| h.recovery_wrapped.is_some()),
             auto_lock_secs: vault::AUTO_LOCK.as_secs(),
         })
     })
@@ -94,13 +108,18 @@ pub async fn secret_vault_status(webview: Webview) -> Result<VaultStatus, String
 
 /// Create the vault (unlocked) and return the recovery key, shown once.
 #[tauri::command]
-pub async fn secret_vault_setup(app: AppHandle, webview: Webview, password: String) -> Result<String, String> {
+pub async fn secret_vault_setup(
+    app: AppHandle,
+    webview: Webview,
+    password: String,
+) -> Result<String, String> {
     let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
     if with_vault(false, |d| Ok(d.header.is_some()))? {
         return Err(vault::E_EXISTS.into());
     }
-    let (header, dek, recovery) = blocking(move || vault::new_header(&password, DEFAULT_KDF)).await?;
+    let (header, dek, recovery) =
+        blocking(move || vault::new_header(&password, DEFAULT_KDF)).await?;
     let id = header.vault_id.clone();
     with_vault(true, move |d| {
         if d.header.is_some() {
@@ -122,7 +141,9 @@ async fn unlock_with(
 ) -> Result<(), String> {
     let _gate = PASSWORD_GATE.lock().await;
     vault::check_throttle()?;
-    let header = with_vault(false, |d| d.header.clone().ok_or_else(|| vault::E_MISSING.to_string()))?;
+    let header = with_vault(false, |d| {
+        d.header.clone().ok_or_else(|| vault::E_MISSING.to_string())
+    })?;
     let id = header.vault_id.clone();
     let result = blocking(move || open(&header, &secret)).await;
     vault::record_attempt(result.is_ok());
@@ -132,14 +153,22 @@ async fn unlock_with(
 }
 
 #[tauri::command]
-pub async fn secret_vault_unlock(app: AppHandle, webview: Webview, password: String) -> Result<(), String> {
+pub async fn secret_vault_unlock(
+    app: AppHandle,
+    webview: Webview,
+    password: String,
+) -> Result<(), String> {
     local_only(&webview)?;
     unlock_with(&app, password, false, vault::unwrap_password).await
 }
 
 /// Unlock with the recovery key (then set a new password).
 #[tauri::command]
-pub async fn secret_vault_unlock_recovery(app: AppHandle, webview: Webview, recovery_key: String) -> Result<(), String> {
+pub async fn secret_vault_unlock_recovery(
+    app: AppHandle,
+    webview: Webview,
+    recovery_key: String,
+) -> Result<(), String> {
     local_only(&webview)?;
     unlock_with(&app, recovery_key, true, vault::unwrap_recovery).await
 }
@@ -174,7 +203,9 @@ pub async fn secret_vault_change_password(
     let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
     let _gate = PASSWORD_GATE.lock().await;
-    let header = unlocked(false, |d, _| d.header.clone().ok_or_else(|| vault::E_MISSING.to_string()))?;
+    let header = unlocked(false, |d, _| {
+        d.header.clone().ok_or_else(|| vault::E_MISSING.to_string())
+    })?;
     if !vault::unlocked_via_recovery() {
         vault::check_throttle()?;
         let current = current_password.unwrap_or_default();
@@ -203,12 +234,18 @@ pub async fn secret_vault_change_password(
 
 /// Merge the notes of older vaults `password` opens into the current one.
 #[tauri::command]
-pub async fn secret_vault_merge_old(app: AppHandle, webview: Webview, password: String) -> Result<usize, String> {
+pub async fn secret_vault_merge_old(
+    app: AppHandle,
+    webview: Webview,
+    password: String,
+) -> Result<usize, String> {
     let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
     let _gate = PASSWORD_GATE.lock().await;
     vault::check_throttle()?;
-    let (mut data, dek) = unlocked(false, |d, dek| Ok((d.clone(), zeroize::Zeroizing::new(*dek))))?;
+    let (mut data, dek) = unlocked(false, |d, dek| {
+        Ok((d.clone(), zeroize::Zeroizing::new(*dek)))
+    })?;
     let before = current_id(&data);
     let (data, merged) = blocking(move || {
         let r = vault::merge_old(&mut data, &dek, &password);
@@ -222,7 +259,10 @@ pub async fn secret_vault_merge_old(app: AppHandle, webview: Webview, password: 
         }
         // Keep notes changed meanwhile; take the re-sealed ones.
         for (id, note) in data.notes {
-            if d.notes.get(&id).is_some_and(|n| n.updated_at == note.updated_at) {
+            if d.notes
+                .get(&id)
+                .is_some_and(|n| n.updated_at == note.updated_at)
+            {
                 d.notes.insert(id, note);
             }
         }
@@ -271,7 +311,9 @@ pub async fn secret_note_create(
 ) -> Result<SecretNoteMeta, String> {
     let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
-    let m = unlocked(true, |d, dek| vault::create(d, dek, &title, &content, project_id))?;
+    let m = unlocked(true, |d, dek| {
+        vault::create(d, dek, &title, &content, project_id)
+    })?;
     changed(&app);
     Ok(m)
 }
@@ -306,7 +348,11 @@ pub async fn secret_note_set_project(
 }
 
 #[tauri::command]
-pub async fn secret_note_delete(app: AppHandle, webview: Webview, id: String) -> Result<(), String> {
+pub async fn secret_note_delete(
+    app: AppHandle,
+    webview: Webview,
+    id: String,
+) -> Result<(), String> {
     let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
     unlocked(true, |d, _| vault::delete(d, &id))?;
@@ -315,7 +361,11 @@ pub async fn secret_note_delete(app: AppHandle, webview: Webview, id: String) ->
 }
 
 #[tauri::command]
-pub async fn secret_notes_reorder(app: AppHandle, webview: Webview, ids: Vec<String>) -> Result<(), String> {
+pub async fn secret_notes_reorder(
+    app: AppHandle,
+    webview: Webview,
+    ids: Vec<String>,
+) -> Result<(), String> {
     let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
     unlocked(true, |d, _| vault::reorder(d, &ids))?;
@@ -343,7 +393,9 @@ pub async fn secret_note_from_note(
         .ok_or_else(|| vault::E_NOT_FOUND.to_string())?;
     let (title, content, project_id): (String, String, Option<String>) =
         (row.get("title"), row.get("content"), row.get("project_id"));
-    let m = unlocked(true, |d, dek| vault::create(d, dek, &title, &content, project_id))?;
+    let m = unlocked(true, |d, dek| {
+        vault::create(d, dek, &title, &content, project_id)
+    })?;
     crate::commands::notes::delete_note(db, note_id).await?;
     changed(&app);
     let _ = app.emit("item:changed", serde_json::json!({ "kind": "note" }));
@@ -363,7 +415,11 @@ pub fn spawn_auto_lock(app: AppHandle) {
             let now = std::time::SystemTime::now();
             let slept = now.duration_since(last).map_or(true, |gap| gap > TICK * 4);
             last = now;
-            let locked = if slept || vault::screen_locked() { vault::lock_if_unlocked() } else { vault::lock_if_idle() };
+            let locked = if slept || vault::screen_locked() {
+                vault::lock_if_unlocked()
+            } else {
+                vault::lock_if_idle()
+            };
             if locked {
                 changed(&app);
             }

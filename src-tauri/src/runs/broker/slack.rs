@@ -46,7 +46,11 @@ pub async fn process(
         Some(p) => p,
     };
     let Some(target) = req.argv.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-        return deny(if tool == ADD { "missing thread link" } else { "missing thread id" });
+        return deny(if tool == ADD {
+            "missing thread link"
+        } else {
+            "missing thread id"
+        });
     };
 
     // Reply: validate and get the user's go-ahead before touching the app state.
@@ -74,7 +78,10 @@ pub async fn process(
             description: format!(
                 "AI muốn đăng tin nhắn dưới tên bạn vào thread “{}”{}.",
                 summary.title,
-                channel.as_deref().map(|c| format!(" ({c})")).unwrap_or_default(),
+                channel
+                    .as_deref()
+                    .map(|c| format!(" ({c})"))
+                    .unwrap_or_default(),
             ),
             display_name: "Slack reply".into(),
             input: serde_json::json!({
@@ -95,7 +102,8 @@ pub async fn process(
     };
     let result = match tool {
         ADD => {
-            let project = (req.argv.get(1).map(String::as_str) != Some("global")).then_some(project);
+            let project =
+                (req.argv.get(1).map(String::as_str) != Some("global")).then_some(project);
             state
                 .add_thread(target, project.as_deref(), None, false)
                 .await
@@ -143,7 +151,11 @@ mod tests {
     }
 
     async fn db() -> Db {
-        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::migrate!("./migrations").run(&pool).await.unwrap();
         pool
     }
@@ -160,7 +172,10 @@ mod tests {
             r#"{"project_id":"p1","run_id":"r9","tool":"slack_add","argv":["https://x.slack.com/archives/C1/p1"]}"#,
             r#"{"project_id":"p1","tool":"slack_reply","argv":["t1"],"text":"hi"}"#,
         ] {
-            assert_eq!(process(&req(json), &db, &Live(true), None).await.decision, "deny");
+            assert_eq!(
+                process(&req(json), &db, &Live(true), None).await.decision,
+                "deny"
+            );
         }
     }
 
@@ -168,18 +183,34 @@ mod tests {
     async fn reply_is_validated_before_asking() {
         let db = db().await;
         for (json, why) in [
-            (r#"{"project_id":"p1","run_id":"r1","tool":"slack_reply","argv":[],"text":"hi"}"#, "missing thread id"),
-            (r#"{"project_id":"p1","run_id":"r1","tool":"slack_reply","argv":["t1"],"text":"  "}"#, "reply text is empty"),
-            (r#"{"project_id":"p1","run_id":"r1","tool":"slack_reply","argv":["t1"]}"#, "reply text is empty"),
+            (
+                r#"{"project_id":"p1","run_id":"r1","tool":"slack_reply","argv":[],"text":"hi"}"#,
+                "missing thread id",
+            ),
+            (
+                r#"{"project_id":"p1","run_id":"r1","tool":"slack_reply","argv":["t1"],"text":"  "}"#,
+                "reply text is empty",
+            ),
+            (
+                r#"{"project_id":"p1","run_id":"r1","tool":"slack_reply","argv":["t1"]}"#,
+                "reply text is empty",
+            ),
         ] {
             let resp = process(&req(json), &db, &Live(true), None).await;
-            assert_eq!((resp.decision.as_str(), resp.reason.as_deref()), ("deny", Some(why)));
+            assert_eq!(
+                (resp.decision.as_str(), resp.reason.as_deref()),
+                ("deny", Some(why))
+            );
         }
         let long = format!(
             r#"{{"project_id":"p1","run_id":"r1","tool":"slack_reply","argv":["t1"],"text":"{}"}}"#,
             "a".repeat(MAX_REPLY_CHARS + 1)
         );
-        assert!(process(&req(&long), &db, &Live(true), None).await.reason.unwrap().contains("exceeds"));
+        assert!(process(&req(&long), &db, &Live(true), None)
+            .await
+            .reason
+            .unwrap()
+            .contains("exceeds"));
         // Unknown thread: denied without prompting.
         let resp = process(
             &req(r#"{"project_id":"p1","run_id":"r1","tool":"slack_reply","argv":["nope"],"text":"hi"}"#),
@@ -202,12 +233,19 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
-        let json = r#"{"project_id":"p1","run_id":"r1","tool":"slack_reply","argv":["t1"],"text":"hi"}"#;
+        let json =
+            r#"{"project_id":"p1","run_id":"r1","tool":"slack_reply","argv":["t1"],"text":"hi"}"#;
         let resp = process(&req(json), &db, &Live(false), None).await;
-        assert_eq!(resp.reason.as_deref(), Some("user declined the Slack reply"));
+        assert_eq!(
+            resp.reason.as_deref(),
+            Some("user declined the Slack reply")
+        );
         // Approved, but no app state in tests: still fail-closed.
         let resp = process(&req(json), &db, &Live(true), None).await;
-        assert_eq!(resp.reason.as_deref(), Some("Slack threads are unavailable"));
+        assert_eq!(
+            resp.reason.as_deref(),
+            Some("Slack threads are unavailable")
+        );
     }
 
     /// Asking the user about a reply that can't be sent panics here.
@@ -232,7 +270,8 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
-        let json = r#"{"project_id":"p1","run_id":"r1","tool":"slack_reply","argv":["t1"],"text":"hi"}"#;
+        let json =
+            r#"{"project_id":"p1","run_id":"r1","tool":"slack_reply","argv":["t1"],"text":"hi"}"#;
         let resp = process(&req(json), &db, &NeverAsk, None).await;
         assert_eq!(resp.decision, "deny");
         assert!(resp.reason.unwrap().starts_with("reply_unsupported:"));

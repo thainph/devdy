@@ -452,7 +452,13 @@ pub(crate) mod test_aws {
 
     static FORCED: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
-    pub(crate) fn seed_aws_cache(profile: &str, access_key_id: &str, secret: &str, session_token: &str, expires_at: i64) {
+    pub(crate) fn seed_aws_cache(
+        profile: &str,
+        access_key_id: &str,
+        secret: &str,
+        session_token: &str,
+        expires_at: i64,
+    ) {
         super::put_cached_aws_secret(
             profile,
             &super::CachedAwsSecret {
@@ -465,7 +471,11 @@ pub(crate) mod test_aws {
     }
 
     pub(crate) fn force_error(profile: &str, err: &str) {
-        FORCED.lock().unwrap().get_or_insert_with(HashMap::new).insert(profile.into(), err.into());
+        FORCED
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert(profile.into(), err.into());
     }
 
     pub(super) fn forced_error(profile: &str) -> Option<String> {
@@ -632,7 +642,10 @@ pub async fn resolve_aws_runtime_metadata(
 }
 
 /// The project's enabled AWS accounts plus its default. Ordered by label.
-pub async fn aws_accounts_for(db: &Db, project_id: &str) -> Result<Vec<AwsRuntimeMetadata>, String> {
+pub async fn aws_accounts_for(
+    db: &Db,
+    project_id: &str,
+) -> Result<Vec<AwsRuntimeMetadata>, String> {
     let rows = sqlx::query(
         "SELECT a.id, a.label, a.auth_method, a.account_id, a.arn, a.region, a.profile_name \
          FROM aws_accounts a \
@@ -694,15 +707,26 @@ pub fn pick_aws_index(
         accounts,
         |a| &a.id,
         |a| {
-            [Some(a.account_label.as_str()), a.account_id.as_deref(), a.profile_name.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect()
+            [
+                Some(a.account_label.as_str()),
+                a.account_id.as_deref(),
+                a.profile_name.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
         },
         default,
         selector,
     )
-    .map_err(|want| unknown_cloud_account_reason("AWS", AWS_ACCOUNT_ENV, want, accounts.iter().map(aws_display)))
+    .map_err(|want| {
+        unknown_cloud_account_reason(
+            "AWS",
+            AWS_ACCOUNT_ENV,
+            want,
+            accounts.iter().map(aws_display),
+        )
+    })
 }
 
 /// `"label" (123456789012)` for prompts and deny reasons.
@@ -854,23 +878,36 @@ pub async fn pick_azure_account(
         &accounts,
         |a| &a.account_id,
         |a| {
-            [Some(a.account_label.as_str()), a.subscription_name.as_deref(), a.subscription_id.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect()
+            [
+                Some(a.account_label.as_str()),
+                a.subscription_name.as_deref(),
+                a.subscription_id.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
         },
         default.as_deref(),
         selector,
     )
     .map_err(|want| {
-        unknown_cloud_account_reason("Azure", AZURE_ACCOUNT_ENV, want, accounts.iter().map(azure_display))
+        unknown_cloud_account_reason(
+            "Azure",
+            AZURE_ACCOUNT_ENV,
+            want,
+            accounts.iter().map(azure_display),
+        )
     })?;
     Ok(idx.map(|i| accounts.into_iter().nth(i).expect("index in range")))
 }
 
 /// `"label" (subscription name)` for prompts and deny reasons.
 pub fn azure_display(a: &AzureRuntimeMetadata) -> String {
-    match a.subscription_name.as_deref().or(a.subscription_id.as_deref()) {
+    match a
+        .subscription_name
+        .as_deref()
+        .or(a.subscription_id.as_deref())
+    {
         Some(sub) => format!("\"{}\" ({sub})", a.account_label),
         None => format!("\"{}\"", a.account_label),
     }
@@ -988,16 +1025,25 @@ pub async fn pick_cloudflare_account(
         &accounts,
         |a| &a.account_id,
         |a| {
-            [Some(a.account_label.as_str()), a.cf_account_name.as_deref(), a.cf_account_id.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect()
+            [
+                Some(a.account_label.as_str()),
+                a.cf_account_name.as_deref(),
+                a.cf_account_id.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
         },
         default.as_deref(),
         selector,
     )
     .map_err(|want| {
-        unknown_cloud_account_reason("Cloudflare", CLOUDFLARE_ACCOUNT_ENV, want, accounts.iter().map(cloudflare_display))
+        unknown_cloud_account_reason(
+            "Cloudflare",
+            CLOUDFLARE_ACCOUNT_ENV,
+            want,
+            accounts.iter().map(cloudflare_display),
+        )
     })?;
     Ok(idx.map(|i| accounts.into_iter().nth(i).expect("index in range")))
 }
@@ -1053,16 +1099,23 @@ pub async fn cloudflare_precheck(
 /// Mint (or reuse) the access token of `meta` — only after Allow / approval.
 /// `Err` carries a [`crate::cloudflare::token::CfTokenError`] code, never
 /// wrangler output.
-pub async fn resolve_cloudflare_token(meta: &CloudflareRuntimeMetadata) -> Result<ResolvedCloudflare, String> {
+pub async fn resolve_cloudflare_token(
+    meta: &CloudflareRuntimeMetadata,
+) -> Result<ResolvedCloudflare, String> {
     let cf_account_id = meta
         .cf_account_id
         .clone()
         .ok_or_else(|| CLOUDFLARE_ACCOUNT_UNVALIDATED.to_string())?;
     let dir = cloudflare_account_dir(&meta.account_id)?;
     let runner = crate::cloudflare::token::runner_for(&dir);
-    let token = crate::cloudflare::token::access_token(&meta.account_id, &dir, runner.as_ref(), chrono::Utc::now)
-        .await
-        .map_err(|e| e.code().to_string())?;
+    let token = crate::cloudflare::token::access_token(
+        &meta.account_id,
+        &dir,
+        runner.as_ref(),
+        chrono::Utc::now,
+    )
+    .await
+    .map_err(|e| e.code().to_string())?;
     Ok(ResolvedCloudflare {
         api_token: token,
         cf_account_id,
@@ -1093,7 +1146,11 @@ pub struct GitAccount {
 }
 
 impl GitAccount {
-    fn from_row(provider: &'static str, row: &sqlx::sqlite::SqliteRow, host: Option<String>) -> Self {
+    fn from_row(
+        provider: &'static str,
+        row: &sqlx::sqlite::SqliteRow,
+        host: Option<String>,
+    ) -> Self {
         let non_empty = |v: Option<String>| v.filter(|s| !s.trim().is_empty());
         GitAccount {
             provider,
@@ -1495,7 +1552,10 @@ pub async fn resolve_commit_identity(db: &Db, project_id: &str) -> CommitIdentit
         let (_label, username) = fetch_github_meta(db, &id).await;
         (username, fetch_github_email(db, &id).await)
     } else if let Some(id) = gitlab_id {
-        (fetch_gitlab_username(db, &id).await, fetch_gitlab_email(db, &id).await)
+        (
+            fetch_gitlab_username(db, &id).await,
+            fetch_gitlab_email(db, &id).await,
+        )
     } else {
         return none;
     };
@@ -1529,14 +1589,24 @@ pub async fn build_account_context(
         .ok()?;
     let gl_accounts = gitlab_accounts_for(db, project_id).await.ok()?;
     // The account a call without a selector would pick (default, else first).
-    let gh_default = pick_account(&gh_accounts, github.default.as_deref(), &AccountSelect::default(), "GitHub")
-        .ok()
-        .flatten()
-        .map(|a| a.id.clone());
-    let gl_default = pick_account(&gl_accounts, gitlab_default.as_deref(), &AccountSelect::default(), "GitLab")
-        .ok()
-        .flatten()
-        .map(|a| a.id.clone());
+    let gh_default = pick_account(
+        &gh_accounts,
+        github.default.as_deref(),
+        &AccountSelect::default(),
+        "GitHub",
+    )
+    .ok()
+    .flatten()
+    .map(|a| a.id.clone());
+    let gl_default = pick_account(
+        &gl_accounts,
+        gitlab_default.as_deref(),
+        &AccountSelect::default(),
+        "GitLab",
+    )
+    .ok()
+    .flatten()
+    .map(|a| a.id.clone());
     let multi = gh_accounts.len() > 1 || gl_accounts.len() > 1;
     // git fetch/push (and commit identity) keep the project's default even in a
     // pinned session.
@@ -1555,7 +1625,10 @@ pub async fn build_account_context(
     for a in &gh_accounts {
         let mut line = account_line("GitHub", &a.label, a.username.as_deref(), "github.com");
         if multi {
-            line.push_str(&account_line_extras(a, gh_default.as_deref() == Some(&a.id)));
+            line.push_str(&account_line_extras(
+                a,
+                gh_default.as_deref() == Some(&a.id),
+            ));
             if github.pinned && gh_default.as_deref() == Some(&a.id) {
                 line.push_str(" (this session was started for this account; default for gh only)");
             }
@@ -1566,7 +1639,10 @@ pub async fn build_account_context(
         let host = normalize_host(&a.host).unwrap_or_else(|| "gitlab.com".to_string());
         let mut line = account_line("GitLab", &a.label, a.username.as_deref(), &host);
         if multi {
-            line.push_str(&account_line_extras(a, gl_default.as_deref() == Some(&a.id)));
+            line.push_str(&account_line_extras(
+                a,
+                gl_default.as_deref() == Some(&a.id),
+            ));
         }
         lines.push(line);
     }
@@ -1662,10 +1738,17 @@ fn account_line(provider: &str, label: &str, username: Option<&str>, host: &str)
 async fn cloud_account_lines(db: &Db, project_id: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let aws = aws_accounts_for(db, project_id).await.unwrap_or_default();
-    let aws_default = pick_aws_account(db, project_id, None).await.ok().flatten().map(|a| a.id);
+    let aws_default = pick_aws_account(db, project_id, None)
+        .await
+        .ok()
+        .flatten()
+        .map(|a| a.id);
     let multi_aws = aws.len() > 1;
     for a in &aws {
-        lines.push(aws_account_line(a, multi_aws && aws_default.as_deref() == Some(&a.id)));
+        lines.push(aws_account_line(
+            a,
+            multi_aws && aws_default.as_deref() == Some(&a.id),
+        ));
     }
     if !aws.is_empty() {
         lines.push(if multi_aws {
@@ -1712,7 +1795,10 @@ async fn cloud_account_lines(db: &Db, project_id: &str) -> Vec<String> {
         .map(|a| a.account_id);
     let multi_azure = azure.len() > 1;
     for a in &azure {
-        lines.push(azure_account_line(a, multi_azure && azure_default.as_deref() == Some(&a.account_id)));
+        lines.push(azure_account_line(
+            a,
+            multi_azure && azure_default.as_deref() == Some(&a.account_id),
+        ));
     }
     if !azure.is_empty() {
         lines.push(
@@ -1731,7 +1817,9 @@ async fn cloud_account_lines(db: &Db, project_id: &str) -> Vec<String> {
             ));
         }
     }
-    let cloudflare = cloudflare_accounts_for(db, project_id).await.unwrap_or_default();
+    let cloudflare = cloudflare_accounts_for(db, project_id)
+        .await
+        .unwrap_or_default();
     let cloudflare_default = pick_cloudflare_account(db, project_id, None)
         .await
         .ok()
@@ -1801,7 +1889,10 @@ fn cloudflare_account_line(meta: &CloudflareRuntimeMetadata, is_default: bool) -
         _ => "no Cloudflare account selected yet".to_string(),
     };
     let default = if is_default { " — default" } else { "" };
-    format!("- Cloudflare: account \"{}\" targeting {target}{default}", meta.account_label)
+    format!(
+        "- Cloudflare: account \"{}\" targeting {target}{default}",
+        meta.account_label
+    )
 }
 
 fn azure_account_line(meta: &AzureRuntimeMetadata, is_default: bool) -> String {
@@ -1871,10 +1962,12 @@ mod tests {
             .await
             .unwrap();
         for t in ["project_github_accounts", "project_gitlab_accounts"] {
-            sqlx::query(&format!("CREATE TABLE {t} (project_id TEXT, account_id TEXT, created_at TEXT)"))
-                .execute(&pool)
-                .await
-                .unwrap();
+            sqlx::query(&format!(
+                "CREATE TABLE {t} (project_id TEXT, account_id TEXT, created_at TEXT)"
+            ))
+            .execute(&pool)
+            .await
+            .unwrap();
         }
         pool
     }
@@ -1994,9 +2087,10 @@ mod tests {
             "evilgithub.com",
             "github.com.evil.io",
         ] {
-            let r = resolve_token_for_project(&db, "p1", "git", Some(spoof), AccountSelect::default())
-                .await
-                .unwrap();
+            let r =
+                resolve_token_for_project(&db, "p1", "git", Some(spoof), AccountSelect::default())
+                    .await
+                    .unwrap();
             assert!(
                 r.is_none(),
                 "spoofed github host {spoof} must NOT get a token"
@@ -2014,9 +2108,10 @@ mod tests {
             "xgitlab.com",
             "gitlab.com.attacker.net",
         ] {
-            let r = resolve_token_for_project(&db, "p1", "git", Some(spoof), AccountSelect::default())
-                .await
-                .unwrap();
+            let r =
+                resolve_token_for_project(&db, "p1", "git", Some(spoof), AccountSelect::default())
+                    .await
+                    .unwrap();
             assert!(
                 r.is_none(),
                 "spoofed gitlab host {spoof} must NOT get a token"
@@ -2036,7 +2131,9 @@ mod tests {
         for good in ["gitlab.example.com", "runner.gitlab.example.com"] {
             // No Keychain PAT → Ok(None) via fail-closed; the point is it does not
             // error and does not panic, i.e. the host was accepted for lookup.
-            let r = resolve_token_for_project(&db, "p1", "git", Some(good), AccountSelect::default()).await;
+            let r =
+                resolve_token_for_project(&db, "p1", "git", Some(good), AccountSelect::default())
+                    .await;
             assert!(r.is_ok(), "valid host {good} must not error");
         }
     }
@@ -2326,10 +2423,11 @@ mod tests {
         // Injected provider yields an expiring token → proves the seam is used
         // and expires_at flows into ResolvedToken (PAT path would be None).
         let mock = MockProvider::new("some_expiring", Some(9_999));
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "gh", None, AccountSelect::default())
-            .await
-            .unwrap()
-            .expect("token resolved via injected provider");
+        let r =
+            resolve_token_for_project_with(&mock, &db, "p1", "gh", None, AccountSelect::default())
+                .await
+                .unwrap()
+                .expect("token resolved via injected provider");
         assert_eq!(r.token, "tok");
         assert_eq!(r.expires_at, Some(9_999));
         // Username still comes from the DB row, not the provider.
@@ -2349,9 +2447,13 @@ mod tests {
             .unwrap();
         let mock = MockProvider::new("err", None);
         // Provider Err → resolver collapses to Ok(None) (fail-closed intact).
-        let r = resolve_token_for_project_with(&mock, &db, "gh", "gh", None, AccountSelect::default()).await;
+        let r =
+            resolve_token_for_project_with(&mock, &db, "gh", "gh", None, AccountSelect::default())
+                .await;
         assert!(matches!(r, Ok(None)), "provider error must fail closed");
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "gh", None, AccountSelect::default()).await;
+        let r =
+            resolve_token_for_project_with(&mock, &db, "p1", "gh", None, AccountSelect::default())
+                .await;
         assert!(matches!(r, Ok(None)));
     }
 
@@ -2443,19 +2545,23 @@ mod tests {
             ("gh2", "work", "worker"),
             ("gh3", "inbox", "asked"),
         ] {
-            sqlx::query("INSERT INTO github_accounts (id, label, username, email) VALUES (?, ?, ?, ?)")
-                .bind(id)
-                .bind(label)
-                .bind(user)
-                .bind(format!("{user}@x.io"))
-                .execute(db)
-                .await
-                .unwrap();
-        }
-        sqlx::query("INSERT INTO projects (id, github_account_id) VALUES ('p1', 'gh1'), ('p2', 'gh1')")
+            sqlx::query(
+                "INSERT INTO github_accounts (id, label, username, email) VALUES (?, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(label)
+            .bind(user)
+            .bind(format!("{user}@x.io"))
             .execute(db)
             .await
             .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO projects (id, github_account_id) VALUES ('p1', 'gh1'), ('p2', 'gh1')",
+        )
+        .execute(db)
+        .await
+        .unwrap();
         sqlx::query("INSERT INTO project_github_accounts (project_id, account_id) VALUES ('p1', 'gh1'), ('p1', 'gh2')")
             .execute(db)
             .await
@@ -2503,9 +2609,18 @@ mod tests {
     async fn github_run_accounts_lists_enabled_and_default() {
         let db = mem_db().await;
         seed_multi_project(&db).await;
-        let a = resolve_github_run_accounts(&db, "p1", Some("run-task")).await.unwrap();
+        let a = resolve_github_run_accounts(&db, "p1", Some("run-task"))
+            .await
+            .unwrap();
         // Ordered by label: main, work.
-        assert_eq!(a, GithubRunAccounts { default: Some("gh1".into()), pinned: false, enabled: ids(&["gh1", "gh2"]) });
+        assert_eq!(
+            a,
+            GithubRunAccounts {
+                default: Some("gh1".into()),
+                pinned: false,
+                enabled: ids(&["gh1", "gh2"])
+            }
+        );
         let a = resolve_github_run_accounts(&db, "p1", None).await.unwrap();
         assert_eq!(a.default.as_deref(), Some("gh1"));
     }
@@ -2514,18 +2629,40 @@ mod tests {
     async fn github_run_accounts_pinned_run_adds_its_account() {
         let db = mem_db().await;
         seed_multi_project(&db).await;
-        let a = resolve_github_run_accounts(&db, "p1", Some("run-inbox")).await.unwrap();
-        assert_eq!(a, GithubRunAccounts { default: Some("gh3".into()), pinned: true, enabled: ids(&["gh3", "gh1", "gh2"]) });
+        let a = resolve_github_run_accounts(&db, "p1", Some("run-inbox"))
+            .await
+            .unwrap();
+        assert_eq!(
+            a,
+            GithubRunAccounts {
+                default: Some("gh3".into()),
+                pinned: true,
+                enabled: ids(&["gh3", "gh1", "gh2"])
+            }
+        );
         // run-other is pinned to gh3 but belongs to p2: p1 must not borrow it.
-        let a = resolve_github_run_accounts(&db, "p1", Some("run-other")).await.unwrap();
-        assert_eq!(a, GithubRunAccounts { default: Some("gh1".into()), pinned: false, enabled: ids(&["gh1", "gh2"]) });
+        let a = resolve_github_run_accounts(&db, "p1", Some("run-other"))
+            .await
+            .unwrap();
+        assert_eq!(
+            a,
+            GithubRunAccounts {
+                default: Some("gh1".into()),
+                pinned: false,
+                enabled: ids(&["gh1", "gh2"])
+            }
+        );
     }
 
     #[tokio::test]
     async fn github_run_accounts_worker_inherits_conductor_pin() {
         let db = mem_db().await;
         seed_multi_project(&db).await;
-        for (id, parent) in [("w-inbox", "run-inbox"), ("w-task", "run-task"), ("w-other", "run-other")] {
+        for (id, parent) in [
+            ("w-inbox", "run-inbox"),
+            ("w-task", "run-task"),
+            ("w-other", "run-other"),
+        ] {
             sqlx::query("INSERT INTO runs (id, project_id, type, conductor_run_id) VALUES (?, 'p1', 'task', ?)")
                 .bind(id)
                 .bind(parent)
@@ -2535,7 +2672,12 @@ mod tests {
         }
         let default = |id: &'static str| {
             let db = db.clone();
-            async move { resolve_github_run_accounts(&db, "p1", Some(id)).await.unwrap().default }
+            async move {
+                resolve_github_run_accounts(&db, "p1", Some(id))
+                    .await
+                    .unwrap()
+                    .default
+            }
         };
         assert_eq!(default("w-inbox").await.as_deref(), Some("gh3"));
         assert_eq!(default("w-task").await.as_deref(), Some("gh1"));
@@ -2548,15 +2690,30 @@ mod tests {
         let db = mem_db().await;
         seed_multi_project(&db).await;
         let mock = MockProvider::new("some_pat", None);
-        let sel = |account: Option<&'static str>| AccountSelect { run_id: Some("run-task"), account, url_username: None };
+        let sel = |account: Option<&'static str>| AccountSelect {
+            run_id: Some("run-task"),
+            account,
+            url_username: None,
+        };
         let user = |r: Option<ResolvedToken>| r.and_then(|t| t.username);
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "gh", None, sel(None)).await.unwrap();
-        assert_eq!(user(r).as_deref(), Some("author"));
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "gh", None, sel(Some("work"))).await.unwrap();
-        assert_eq!(user(r).as_deref(), Some("worker"));
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "git", Some("github.com"), sel(Some("@worker")))
+        let r = resolve_token_for_project_with(&mock, &db, "p1", "gh", None, sel(None))
             .await
             .unwrap();
+        assert_eq!(user(r).as_deref(), Some("author"));
+        let r = resolve_token_for_project_with(&mock, &db, "p1", "gh", None, sel(Some("work")))
+            .await
+            .unwrap();
+        assert_eq!(user(r).as_deref(), Some("worker"));
+        let r = resolve_token_for_project_with(
+            &mock,
+            &db,
+            "p1",
+            "git",
+            Some("github.com"),
+            sel(Some("@worker")),
+        )
+        .await
+        .unwrap();
         assert_eq!(user(r).as_deref(), Some("worker"));
         // gh3 exists but is not enabled for p1 → deny, naming the enabled ones.
         let e = resolve_token_for_project_with(&mock, &db, "p1", "gh", None, sel(Some("inbox")))
@@ -2566,8 +2723,14 @@ mod tests {
         assert!(e.starts_with(UNKNOWN_GIT_ACCOUNT), "{e}");
         assert!(e.contains("\"main\" (@author), \"work\" (@worker)"), "{e}");
         // A pinned run may also use its pinned account.
-        let pinned = AccountSelect { run_id: Some("run-inbox"), account: Some("inbox"), url_username: None };
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "gh", None, pinned).await.unwrap();
+        let pinned = AccountSelect {
+            run_id: Some("run-inbox"),
+            account: Some("inbox"),
+            url_username: None,
+        };
+        let r = resolve_token_for_project_with(&mock, &db, "p1", "gh", None, pinned)
+            .await
+            .unwrap();
         assert_eq!(user(r).as_deref(), Some("asked"));
     }
 
@@ -2576,15 +2739,30 @@ mod tests {
         let db = mem_db().await;
         seed_multi_project(&db).await;
         let mock = MockProvider::new("some_pat", None);
-        let sel = AccountSelect { run_id: Some("run-inbox"), account: None, url_username: None };
+        let sel = AccountSelect {
+            run_id: Some("run-inbox"),
+            account: None,
+            url_username: None,
+        };
         let user = |r: Option<ResolvedToken>| r.and_then(|t| t.username);
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "gh", None, sel).await.unwrap();
+        let r = resolve_token_for_project_with(&mock, &db, "p1", "gh", None, sel)
+            .await
+            .unwrap();
         assert_eq!(user(r).as_deref(), Some("asked"));
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "git", Some("github.com"), sel).await.unwrap();
+        let r = resolve_token_for_project_with(&mock, &db, "p1", "git", Some("github.com"), sel)
+            .await
+            .unwrap();
         assert_eq!(user(r).as_deref(), Some("author"));
         // git cannot pick the pinned account when it is not enabled for the project.
-        let sel = AccountSelect { account: Some("inbox"), ..sel };
-        assert!(resolve_token_for_project_with(&mock, &db, "p1", "git", Some("github.com"), sel).await.is_err());
+        let sel = AccountSelect {
+            account: Some("inbox"),
+            ..sel
+        };
+        assert!(
+            resolve_token_for_project_with(&mock, &db, "p1", "git", Some("github.com"), sel)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -2592,14 +2770,34 @@ mod tests {
         let db = mem_db().await;
         seed_multi_project(&db).await;
         let mock = MockProvider::new("some_pat", None);
-        let sel = |u: &'static str| AccountSelect { run_id: None, account: None, url_username: Some(u) };
+        let sel = |u: &'static str| AccountSelect {
+            run_id: None,
+            account: None,
+            url_username: Some(u),
+        };
         let user = |r: Option<ResolvedToken>| r.and_then(|t| t.username);
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "git", Some("github.com"), sel("worker")).await.unwrap();
+        let r = resolve_token_for_project_with(
+            &mock,
+            &db,
+            "p1",
+            "git",
+            Some("github.com"),
+            sel("worker"),
+        )
+        .await
+        .unwrap();
         assert_eq!(user(r).as_deref(), Some("worker"));
         // An unknown URL username is ignored → default account.
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "git", Some("github.com"), sel("x-access-token"))
-            .await
-            .unwrap();
+        let r = resolve_token_for_project_with(
+            &mock,
+            &db,
+            "p1",
+            "git",
+            Some("github.com"),
+            sel("x-access-token"),
+        )
+        .await
+        .unwrap();
         assert_eq!(user(r).as_deref(), Some("author"));
     }
 
@@ -2622,21 +2820,32 @@ mod tests {
         let none = AccountSelect::default();
         let user = |r: Option<ResolvedToken>| r.and_then(|t| t.username);
         // The default does not serve git.corp.io; the account on that host does.
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "git", Some("git.corp.io"), none).await.unwrap();
+        let r = resolve_token_for_project_with(&mock, &db, "p1", "git", Some("git.corp.io"), none)
+            .await
+            .unwrap();
         assert_eq!(user(r).as_deref(), Some("u2"));
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "git", Some("gitlab.com"), none).await.unwrap();
+        let r = resolve_token_for_project_with(&mock, &db, "p1", "git", Some("gitlab.com"), none)
+            .await
+            .unwrap();
         assert_eq!(user(r).as_deref(), Some("u1"));
         // An account of another host is never sent to this one.
-        let sel = AccountSelect { account: Some("corp"), ..none };
+        let sel = AccountSelect {
+            account: Some("corp"),
+            ..none
+        };
         let e = resolve_token_for_project_with(&mock, &db, "p1", "git", Some("gitlab.com"), sel)
             .await
             .err()
             .expect("account of another host must be denied");
         assert!(e.starts_with(UNKNOWN_GIT_ACCOUNT), "{e}");
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "git", Some("evil.io"), none).await.unwrap();
+        let r = resolve_token_for_project_with(&mock, &db, "p1", "git", Some("evil.io"), none)
+            .await
+            .unwrap();
         assert!(r.is_none());
         // glab (no host) picks by selector among all enabled accounts.
-        let r = resolve_token_for_project_with(&mock, &db, "p1", "glab", None, sel).await.unwrap();
+        let r = resolve_token_for_project_with(&mock, &db, "p1", "glab", None, sel)
+            .await
+            .unwrap();
         assert_eq!(user(r).as_deref(), Some("u2"));
     }
 
@@ -2645,7 +2854,10 @@ mod tests {
         let db = mem_db().await;
         seed_multi_project(&db).await;
         let ctx = build_account_context(&db, "p2", None).await.unwrap();
-        assert!(ctx.contains("- GitHub: account \"main\" (@author) on github.com\n"), "{ctx}");
+        assert!(
+            ctx.contains("- GitHub: account \"main\" (@author) on github.com\n"),
+            "{ctx}"
+        );
         assert!(!ctx.contains(GIT_ACCOUNT_ENV), "{ctx}");
     }
 
@@ -2653,20 +2865,32 @@ mod tests {
     async fn account_context_lists_every_enabled_account() {
         let db = mem_db().await;
         seed_multi_project(&db).await;
-        let ctx = build_account_context(&db, "p1", Some("run-task")).await.unwrap();
+        let ctx = build_account_context(&db, "p1", Some("run-task"))
+            .await
+            .unwrap();
         assert!(
-            ctx.contains("- GitHub: account \"main\" (@author) on github.com — default, email author@x.io"),
+            ctx.contains(
+                "- GitHub: account \"main\" (@author) on github.com — default, email author@x.io"
+            ),
             "{ctx}"
         );
-        assert!(ctx.contains("- GitHub: account \"work\" (@worker) on github.com — email worker@x.io"), "{ctx}");
+        assert!(
+            ctx.contains("- GitHub: account \"work\" (@worker) on github.com — email worker@x.io"),
+            "{ctx}"
+        );
         assert!(ctx.contains("DEVDY_GIT_ACCOUNT=work gh pr list"), "{ctx}");
         // A pinned run defaults to its pin.
-        let ctx = build_account_context(&db, "p1", Some("run-inbox")).await.unwrap();
+        let ctx = build_account_context(&db, "p1", Some("run-inbox"))
+            .await
+            .unwrap();
         assert!(
             ctx.contains("account \"inbox\" (@asked) on github.com — default, email asked@x.io (this session"),
             "{ctx}"
         );
-        assert!(!ctx.contains("\"main\" (@author) on github.com — default"), "{ctx}");
+        assert!(
+            !ctx.contains("\"main\" (@author) on github.com — default"),
+            "{ctx}"
+        );
         assert!(ctx.contains("git fetch/push and commits on github.com use the project's default account \"main\" (@author)"), "{ctx}");
     }
 
@@ -2689,19 +2913,38 @@ mod tests {
             sqlx::query(sql).execute(&db).await.unwrap();
         }
         let ctx = build_account_context(&db, "p1", None).await.unwrap();
-        assert!(ctx.contains("- AWS: account \"main\" (111111111111) in ap-1 via profile main-sso\n"), "{ctx}");
-        assert!(ctx.contains("- AWS: account \"prod\" (222222222222) in us-1 via profile prod-sso — default\n"), "{ctx}");
+        assert!(
+            ctx.contains("- AWS: account \"main\" (111111111111) in ap-1 via profile main-sso\n"),
+            "{ctx}"
+        );
+        assert!(
+            ctx.contains(
+                "- AWS: account \"prod\" (222222222222) in us-1 via profile prod-sso — default\n"
+            ),
+            "{ctx}"
+        );
         assert!(ctx.contains("DEVDY_AWS_ACCOUNT=prod aws s3 ls"), "{ctx}");
-        assert!(ctx.contains("DEVDY_AWS_ACCOUNTS='<default-label>,<label>,<tf-profile>=<label>' terraform plan"), "{ctx}");
+        assert!(
+            ctx.contains(
+                "DEVDY_AWS_ACCOUNTS='<default-label>,<label>,<tf-profile>=<label>' terraform plan"
+            ),
+            "{ctx}"
+        );
         assert!(ctx.contains("aws_multi_session"), "{ctx}");
         // A single Azure account is listed without a default marker or selector hint.
         assert!(ctx.contains("- Azure: account \"Az\" with default subscription \"Dev\" (sub-1) in tenant ten-1\n"), "{ctx}");
         assert!(!ctx.contains(AZURE_ACCOUNT_ENV), "{ctx}");
         assert!(ctx.contains("cloud_accounts_list"), "{ctx}");
         // The selector picks among enabled accounts; anything else is refused.
-        let a = pick_aws_account(&db, "p1", Some("MAIN-SSO")).await.unwrap().unwrap();
+        let a = pick_aws_account(&db, "p1", Some("MAIN-SSO"))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(a.id, "a1");
-        let e = pick_aws_account(&db, "p1", Some("other")).await.err().unwrap();
+        let e = pick_aws_account(&db, "p1", Some("other"))
+            .await
+            .err()
+            .unwrap();
         assert!(e.starts_with(UNKNOWN_CLOUD_ACCOUNT), "{e}");
     }
 
@@ -2718,7 +2961,10 @@ mod tests {
             sqlx::query(sql).execute(&db).await.unwrap();
         }
         let ctx = build_account_context(&db, "p1", None).await.unwrap();
-        assert!(ctx.contains("DEVDY_AWS_ACCOUNTS='<label>,<tf-profile>=<label>' terraform plan"), "{ctx}");
+        assert!(
+            ctx.contains("DEVDY_AWS_ACCOUNTS='<label>,<tf-profile>=<label>' terraform plan"),
+            "{ctx}"
+        );
         assert!(ctx.contains("at most 12 hours and ends 10 minutes after the current turn ends (background terraform included)"), "{ctx}");
     }
 
@@ -2740,21 +2986,57 @@ mod tests {
     #[tokio::test]
     async fn cloudflare_pick_and_context() {
         let db = cloudflare_db().await;
-        assert_eq!(pick_cloudflare_account(&db, "p1", None).await.unwrap().unwrap().account_id, "c2");
-        assert_eq!(pick_cloudflare_account(&db, "p1", Some("MAIN")).await.unwrap().unwrap().account_id, "c1");
-        assert_eq!(pick_cloudflare_account(&db, "p1", Some("Main Co")).await.unwrap().unwrap().account_id, "c1");
-        let e = pick_cloudflare_account(&db, "p1", Some("nobody")).await.err().unwrap();
+        assert_eq!(
+            pick_cloudflare_account(&db, "p1", None)
+                .await
+                .unwrap()
+                .unwrap()
+                .account_id,
+            "c2"
+        );
+        assert_eq!(
+            pick_cloudflare_account(&db, "p1", Some("MAIN"))
+                .await
+                .unwrap()
+                .unwrap()
+                .account_id,
+            "c1"
+        );
+        assert_eq!(
+            pick_cloudflare_account(&db, "p1", Some("Main Co"))
+                .await
+                .unwrap()
+                .unwrap()
+                .account_id,
+            "c1"
+        );
+        let e = pick_cloudflare_account(&db, "p1", Some("nobody"))
+            .await
+            .err()
+            .unwrap();
         assert!(e.starts_with(UNKNOWN_CLOUD_ACCOUNT), "{e}");
         assert!(e.contains(CLOUDFLARE_ACCOUNT_ENV));
         // Display never carries the internal id or the email.
-        let a = pick_cloudflare_account(&db, "p1", None).await.unwrap().unwrap();
+        let a = pick_cloudflare_account(&db, "p1", None)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(cloudflare_display(&a), "\"prod\" (Prod Co)");
         let ctx = build_account_context(&db, "p1", None).await.unwrap();
         assert!(ctx.contains("- Cloudflare: account \"prod\" targeting Cloudflare account \"Prod Co\" (cf-2) — default\n"), "{ctx}");
-        assert!(ctx.contains("DEVDY_CLOUDFLARE_ACCOUNT=prod wrangler"), "{ctx}");
-        assert!(ctx.contains("`wrangler login`, `wrangler auth token`"), "{ctx}");
+        assert!(
+            ctx.contains("DEVDY_CLOUDFLARE_ACCOUNT=prod wrangler"),
+            "{ctx}"
+        );
+        assert!(
+            ctx.contains("`wrangler login`, `wrangler auth token`"),
+            "{ctx}"
+        );
         assert!(ctx.contains("cloud_accounts_list"), "{ctx}");
-        assert!(!ctx.contains("me@example.com") && !ctx.contains("c1") , "{ctx}");
+        assert!(
+            !ctx.contains("me@example.com") && !ctx.contains("c1"),
+            "{ctx}"
+        );
     }
 
     /// Several enabled, no selector, default not enabled → refused, never "the first".
@@ -2765,13 +3047,23 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        let e = pick_cloudflare_account(&db, "p1", None).await.err().unwrap();
+        let e = pick_cloudflare_account(&db, "p1", None)
+            .await
+            .err()
+            .unwrap();
         assert!(e.starts_with(UNKNOWN_CLOUD_ACCOUNT), "{e}");
         // A single enabled account is still used.
         sqlx::query("DELETE FROM project_cloudflare_accounts WHERE account_id = 'c2'")
             .execute(&db)
             .await
             .unwrap();
-        assert_eq!(pick_cloudflare_account(&db, "p1", None).await.unwrap().unwrap().account_id, "c1");
+        assert_eq!(
+            pick_cloudflare_account(&db, "p1", None)
+                .await
+                .unwrap()
+                .unwrap()
+                .account_id,
+            "c1"
+        );
     }
 }

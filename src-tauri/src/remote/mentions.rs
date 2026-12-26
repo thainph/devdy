@@ -20,9 +20,13 @@ use crate::github_mentions::{self, MentionItem};
 use crate::remote::audit;
 use crate::remote::command::RejectReason;
 use crate::remote::focus::error_code;
-use crate::remote::handler::{accept, command_ack, command_ack_for, command_ack_item, reject, send_payload, HandlerCtx};
+use crate::remote::handler::{
+    accept, command_ack, command_ack_for, command_ack_item, reject, send_payload, HandlerCtx,
+};
 use crate::remote::pr::{parse_prompt_choice, prompt_payload, saved_prompt_exists, PromptChoice};
-use crate::remote::protocol::{AccountErrorWire, CmdPayload, MentionMuteWire, MentionWire, StreamPayload};
+use crate::remote::protocol::{
+    AccountErrorWire, CmdPayload, MentionMuteWire, MentionWire, StreamPayload,
+};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -59,7 +63,9 @@ impl Drop for Slot {
 
 /// Take the refresh slot, or None when a refresh is already running.
 fn begin_refresh(flag: &'static AtomicBool) -> Option<Slot> {
-    flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok().map(|_| Slot::Refresh(flag))
+    flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .ok()
+        .map(|_| Slot::Refresh(flag))
 }
 
 /// Take `key`'s check-start slot, or None when a start for it is running.
@@ -104,7 +110,11 @@ pub fn to_wire(item: &MentionItem) -> MentionWire {
         category_reason: item.category_reason.clone(),
         newer_comments: Some(item.newer_comments),
         reason: Some(item.reason.clone()),
-        trigger_avatar_url: item.trigger.as_ref().map(|t| t.author_avatar_url.clone()).filter(|u| !u.is_empty()),
+        trigger_avatar_url: item
+            .trigger
+            .as_ref()
+            .map(|t| t.author_avatar_url.clone())
+            .filter(|u| !u.is_empty()),
         mentioned_at: item.trigger.as_ref().map(|t| t.created_at.clone()),
         answered_at: item.answered_at.clone(),
     }
@@ -116,7 +126,11 @@ pub fn account_error_code(message: &str) -> &'static str {
     let m = message.to_ascii_lowercase();
     if m.contains("rate limit") || m.contains("429") {
         "rate_limited"
-    } else if m.contains("401") || m.contains("bad credentials") || m.contains("no token") || m.contains("keychain") {
+    } else if m.contains("401")
+        || m.contains("bad credentials")
+        || m.contains("no token")
+        || m.contains("keychain")
+    {
         "auth"
     } else if m.contains("403") {
         "forbidden"
@@ -148,7 +162,11 @@ pub fn mentions_payload(
     let (items, failed_accounts, account_errors, fetched_at) = match cached {
         Some(c) => (
             c.result.items.iter().map(to_wire).collect(),
-            c.result.errors.iter().map(|e| e.account_label.clone()).collect(),
+            c.result
+                .errors
+                .iter()
+                .map(|e| e.account_label.clone())
+                .collect(),
             c.result
                 .errors
                 .iter()
@@ -176,8 +194,12 @@ pub fn mentions_payload(
 async fn send_mentions(ctx: &HandlerCtx, refreshing: bool, error: Option<&str>) {
     let db = || ctx.app.state::<crate::db::Db>();
     let extras = MentionExtras {
-        lookback_days: github_mentions::get_github_mentions_lookback_days(db()).await.ok(),
-        ai_triage: github_mentions::get_github_mentions_ai_triage(db()).await.ok(),
+        lookback_days: github_mentions::get_github_mentions_lookback_days(db())
+            .await
+            .ok(),
+        ai_triage: github_mentions::get_github_mentions_ai_triage(db())
+            .await
+            .ok(),
     };
     let payload = mentions_payload(
         github_mentions::get_cached_github_mentions(),
@@ -212,10 +234,12 @@ pub fn start_live_mentions(ctx: &Arc<HandlerCtx>) {
         return;
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
-    let listener = ctx.app.listen_any(github_mentions::UPDATED_EVENT, move |_| {
-        // Full means a push is already due; dropping extras is fine.
-        let _ = tx.try_send(());
-    });
+    let listener = ctx
+        .app
+        .listen_any(github_mentions::UPDATED_EVENT, move |_| {
+            // Full means a push is already due; dropping extras is fine.
+            let _ = tx.try_send(());
+        });
     let weak = Arc::downgrade(ctx);
     let task = tokio::spawn(async move {
         while rx.recv().await.is_some() {
@@ -326,8 +350,16 @@ async fn finish(ctx: &HandlerCtx, cmd: &CmdPayload, result: MentionResult) {
             command_ack(ctx, cmd, false, Some(reason.as_str())).await;
         }
         Err(Failure::Failed(code)) => {
-            audit::audit(&ctx.db, None, Some(&ctx.room_id), None, action, audit::RESULT_REJECTED, Some(&code))
-                .await;
+            audit::audit(
+                &ctx.db,
+                None,
+                Some(&ctx.room_id),
+                None,
+                action,
+                audit::RESULT_REJECTED,
+                Some(&code),
+            )
+            .await;
             command_ack(ctx, cmd, false, Some(&code)).await;
         }
     }
@@ -339,7 +371,11 @@ async fn finish(ctx: &HandlerCtx, cmd: &CmdPayload, result: MentionResult) {
 /// is pushed live by `start_live_mentions`).
 async fn list(ctx: &Arc<HandlerCtx>, force: bool) -> MentionResult {
     let wanted = force || github_mentions::cache_age().is_none_or(|a| a > STALE_AFTER);
-    let slot = if wanted { begin_refresh(&REFRESHING) } else { None };
+    let slot = if wanted {
+        begin_refresh(&REFRESHING)
+    } else {
+        None
+    };
     let refreshing = slot.is_some() || REFRESHING.load(Ordering::Acquire);
     if let Some(slot) = slot {
         let app = ctx.app.clone();
@@ -361,8 +397,16 @@ async fn list(ctx: &Arc<HandlerCtx>, force: bool) -> MentionResult {
 
 /// The cached mention item named by `cmd.item_id`.
 fn cached_mention(cmd: &CmdPayload) -> Result<MentionItem, Failure> {
-    let key = cmd.item_id.as_deref().map(str::trim).filter(|k| !k.is_empty()).ok_or(RejectReason::Malformed)?;
-    github_mentions::cached_items().into_iter().find(|i| i.key == key).ok_or(RejectReason::NotFound.into())
+    let key = cmd
+        .item_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .ok_or(RejectReason::Malformed)?;
+    github_mentions::cached_items()
+        .into_iter()
+        .find(|i| i.key == key)
+        .ok_or(RejectReason::NotFound.into())
 }
 
 /// Desktop "Check with AI": fetch the issue/PR into a run, start a conductor
@@ -388,7 +432,9 @@ async fn check_start(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
     let (Some(project_id), Some(repo_id)) = (item.project_id.clone(), item.repo_id.clone()) else {
         return Err(Failure::Failed("not_mapped".into()));
     };
-    let number = item.number.ok_or_else(|| Failure::Failed("no_number".into()))?;
+    let number = item
+        .number
+        .ok_or_else(|| Failure::Failed("no_number".into()))?;
     let title = Some(github_mentions::check_title(&item));
 
     let run_id = if item.kind == "PullRequest" {
@@ -422,7 +468,12 @@ async fn check_start(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
     // The desktop's goal: the configured "Check with AI" prompt with the
     // mention appended (an empty goal would run the plain issue / PR task).
     // Default worker cap; global default permission mode.
-    let goal = github_mentions::check_goal(&github_mentions::check_prompt(&ctx.db).await.map_err(failed)?, &item);
+    let goal = github_mentions::check_goal(
+        &github_mentions::check_prompt(&ctx.db)
+            .await
+            .map_err(failed)?,
+        &item,
+    );
     crate::conductor::commands::start_conductor(
         ctx.app.clone(),
         ctx.app.state::<crate::db::Db>(),
@@ -447,7 +498,12 @@ async fn check_start(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
 
 /// Dismiss a mention from the cache (mirrors the desktop dismiss button).
 async fn dismiss(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
-    let key = cmd.item_id.as_deref().map(str::trim).filter(|k| !k.is_empty()).ok_or(RejectReason::Malformed)?;
+    let key = cmd
+        .item_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .ok_or(RejectReason::Malformed)?;
     crate::github_mentions::dismiss_github_mention(
         ctx.app.clone(),
         ctx.app.state::<crate::db::Db>(),
@@ -483,13 +539,20 @@ pub fn mutes_payload(mutes: Vec<github_mentions::MentionMute>) -> StreamPayload 
     StreamPayload::MentionMutes {
         mutes: mutes
             .into_iter()
-            .map(|m| MentionMuteWire { scope: m.scope, target: m.target, label: m.label, muted_at: m.muted_at })
+            .map(|m| MentionMuteWire {
+                scope: m.scope,
+                target: m.target,
+                label: m.label,
+                muted_at: m.muted_at,
+            })
             .collect(),
     }
 }
 
 async fn muted_list(ctx: &HandlerCtx) -> Vec<github_mentions::MentionMute> {
-    github_mentions::list_github_mention_mutes(ctx.app.state::<crate::db::Db>()).await.unwrap_or_default()
+    github_mentions::list_github_mention_mutes(ctx.app.state::<crate::db::Db>())
+        .await
+        .unwrap_or_default()
 }
 
 async fn send_mutes(ctx: &HandlerCtx) {
@@ -500,7 +563,9 @@ async fn send_mutes(ctx: &HandlerCtx) {
 /// (the cache patch is pushed live).
 async fn mark_read(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
     let item = cached_mention(cmd)?;
-    github_mentions::mark_github_mention_read(ctx.app.clone(), item.key.clone()).await.map_err(failed)?;
+    github_mentions::mark_github_mention_read(ctx.app.clone(), item.key.clone())
+        .await
+        .map_err(failed)?;
     Ok(Done::Item(item.key))
 }
 
@@ -525,9 +590,14 @@ async fn set_category(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
 async fn mute(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
     let scope = parse_scope(cmd)?;
     let item = cached_mention(cmd)?;
-    github_mentions::mute_github_mention(ctx.app.clone(), ctx.app.state::<crate::db::Db>(), item.key.clone(), scope)
-        .await
-        .map_err(failed)?;
+    github_mentions::mute_github_mention(
+        ctx.app.clone(),
+        ctx.app.state::<crate::db::Db>(),
+        item.key.clone(),
+        scope,
+    )
+    .await
+    .map_err(failed)?;
     send_mutes(ctx).await;
     Ok(Done::Item(item.key))
 }
@@ -536,13 +606,22 @@ async fn mute(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
 /// fetch so the thread / repo comes back (as the desktop does).
 async fn unmute(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> MentionResult {
     let scope = parse_scope(cmd)?;
-    let target = cmd.item_id.as_deref().map(str::trim).filter(|t| !t.is_empty()).ok_or(RejectReason::Malformed)?;
+    let target = cmd
+        .item_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or(RejectReason::Malformed)?;
     if !is_muted(&muted_list(ctx).await, &scope, target) {
         return Err(RejectReason::NotFound.into());
     }
-    github_mentions::unmute_github_mention(ctx.app.state::<crate::db::Db>(), scope, target.to_string())
-        .await
-        .map_err(failed)?;
+    github_mentions::unmute_github_mention(
+        ctx.app.state::<crate::db::Db>(),
+        scope,
+        target.to_string(),
+    )
+    .await
+    .map_err(failed)?;
     send_mutes(ctx).await;
     list(ctx, true).await?;
     Ok(Done::Item(target.to_string()))
@@ -552,7 +631,9 @@ async fn unmute(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> MentionResult {
 
 /// `mentions_set_lookback`'s window: one the desktop offers.
 fn parse_lookback(cmd: &CmdPayload) -> Result<i64, RejectReason> {
-    cmd.days.filter(|d| github_mentions::LOOKBACK_CHOICES.contains(d)).ok_or(RejectReason::Malformed)
+    cmd.days
+        .filter(|d| github_mentions::LOOKBACK_CHOICES.contains(d))
+        .ok_or(RejectReason::Malformed)
 }
 
 /// Desktop Filter & display → Look back. The Host forgets what it read with
@@ -568,18 +649,23 @@ async fn set_lookback(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> MentionResult 
 /// Desktop Filter & display → AI sorting (on: sorts the current list now).
 async fn set_ai_triage(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
     let enabled = cmd.enabled.ok_or(RejectReason::Malformed)?;
-    github_mentions::set_github_mentions_ai_triage(ctx.app.clone(), ctx.app.state::<crate::db::Db>(), enabled)
-        .await
-        .map_err(failed)?;
+    github_mentions::set_github_mentions_ai_triage(
+        ctx.app.clone(),
+        ctx.app.state::<crate::db::Db>(),
+        enabled,
+    )
+    .await
+    .map_err(failed)?;
     send_mentions(ctx, REFRESHING.load(Ordering::Acquire), None).await;
     Ok(Done::Run(None))
 }
 
 /// The "Check with AI" prompt as the desktop's editor shows it.
 async fn send_prompt(ctx: &HandlerCtx) -> MentionResult {
-    let config = github_mentions::get_github_mentions_prompt_config(ctx.app.state::<crate::db::Db>())
-        .await
-        .map_err(failed)?;
+    let config =
+        github_mentions::get_github_mentions_prompt_config(ctx.app.state::<crate::db::Db>())
+            .await
+            .map_err(failed)?;
     send_payload(ctx, prompt_payload("check", config)).await;
     Ok(Done::Run(None))
 }
@@ -593,11 +679,17 @@ async fn prompt_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
             if !saved_prompt_exists(&ctx.db, &id).await {
                 return Err(RejectReason::NotFound.into());
             }
-            github_mentions::set_github_mentions_prompt_id(db(), Some(id)).await.map_err(failed)?;
+            github_mentions::set_github_mentions_prompt_id(db(), Some(id))
+                .await
+                .map_err(failed)?;
         }
         PromptChoice::Text(text) => {
-            github_mentions::set_github_mentions_prompt_id(db(), None).await.map_err(failed)?;
-            github_mentions::set_github_mentions_prompt(db(), text).await.map_err(failed)?;
+            github_mentions::set_github_mentions_prompt_id(db(), None)
+                .await
+                .map_err(failed)?;
+            github_mentions::set_github_mentions_prompt(db(), text)
+                .await
+                .map_err(failed)?;
         }
     }
     send_prompt(ctx).await
@@ -628,13 +720,24 @@ mod tests {
 
     #[test]
     fn category_is_a_tab_or_auto() {
-        let c = |v| parse_category(&cmd(json!({ "action": "mention_set_category", "category": v })));
+        let c = |v| {
+            parse_category(&cmd(
+                json!({ "action": "mention_set_category", "category": v }),
+            ))
+        };
         assert_eq!(c(json!("reply")).ok(), Some(Some("reply".to_string())));
         assert_eq!(c(json!("fyi")).ok(), Some(Some("fyi".to_string())));
         assert_eq!(c(json!("done")).ok(), Some(Some("done".to_string())));
-        assert_eq!(c(json!("auto")).ok(), Some(None), "auto lets Devdy sort it again");
+        assert_eq!(
+            c(json!("auto")).ok(),
+            Some(None),
+            "auto lets Devdy sort it again"
+        );
         for bad in [json!("Reply"), json!("later"), json!(""), json!(null)] {
-            assert!(matches!(c(bad.clone()), Err(RejectReason::Malformed)), "{bad} is malformed");
+            assert!(
+                matches!(c(bad.clone()), Err(RejectReason::Malformed)),
+                "{bad} is malformed"
+            );
         }
         assert!(parse_category(&cmd(json!({ "action": "mention_set_category" }))).is_err());
     }
@@ -645,16 +748,25 @@ mod tests {
         assert_eq!(s(json!("thread")).ok().as_deref(), Some("thread"));
         assert_eq!(s(json!("repo")).ok().as_deref(), Some("repo"));
         for bad in [json!("org"), json!("all"), json!(""), json!(null)] {
-            assert!(matches!(s(bad.clone()), Err(RejectReason::Malformed)), "{bad} is malformed");
+            assert!(
+                matches!(s(bad.clone()), Err(RejectReason::Malformed)),
+                "{bad} is malformed"
+            );
         }
     }
 
     #[test]
     fn unmute_only_touches_a_listed_entry() {
-        let list = vec![mute_entry("thread", "acc:123"), mute_entry("repo", "acme/web")];
+        let list = vec![
+            mute_entry("thread", "acc:123"),
+            mute_entry("repo", "acme/web"),
+        ];
         assert!(is_muted(&list, "thread", "acc:123"));
         assert!(is_muted(&list, "repo", "acme/web"));
-        assert!(!is_muted(&list, "repo", "acc:123"), "the scope must match too");
+        assert!(
+            !is_muted(&list, "repo", "acc:123"),
+            "the scope must match too"
+        );
         assert!(!is_muted(&list, "thread", "acc:999"));
     }
 
@@ -685,7 +797,11 @@ mod tests {
 
     #[test]
     fn lookback_is_a_window_the_desktop_offers() {
-        let l = |v| parse_lookback(&cmd(json!({ "action": "mentions_set_lookback", "days": v })));
+        let l = |v| {
+            parse_lookback(&cmd(
+                json!({ "action": "mentions_set_lookback", "days": v }),
+            ))
+        };
         for ok in [1, 3, 7, 14, 30] {
             assert_eq!(l(json!(ok)).ok(), Some(ok));
         }
@@ -696,11 +812,25 @@ mod tests {
 
     #[test]
     fn account_errors_leave_as_codes_only() {
-        assert_eq!(account_error_code("GitHub API error: 401 Unauthorized: Bad credentials"), "auth");
-        assert_eq!(account_error_code("API rate limit exceeded for user"), "rate_limited");
-        assert_eq!(account_error_code("403 Forbidden: Resource not accessible"), "forbidden");
+        assert_eq!(
+            account_error_code("GitHub API error: 401 Unauthorized: Bad credentials"),
+            "auth"
+        );
+        assert_eq!(
+            account_error_code("API rate limit exceeded for user"),
+            "rate_limited"
+        );
+        assert_eq!(
+            account_error_code("403 Forbidden: Resource not accessible"),
+            "forbidden"
+        );
         assert_eq!(account_error_code("operation timed out"), "timeout");
-        assert_eq!(account_error_code("error sending request for url (https://api.github.com/notifications)"), "network");
+        assert_eq!(
+            account_error_code(
+                "error sending request for url (https://api.github.com/notifications)"
+            ),
+            "network"
+        );
         assert_eq!(account_error_code("something else"), "failed");
         let cached = github_mentions::CachedMentions {
             result: github_mentions::MentionsResult {
@@ -713,9 +843,15 @@ mod tests {
             },
             fetched_at: "2026-12-01T00:00:00Z".into(),
         };
-        let extras = MentionExtras { lookback_days: Some(7), ai_triage: Some(false) };
+        let extras = MentionExtras {
+            lookback_days: Some(7),
+            ai_triage: Some(false),
+        };
         let v = serde_json::to_value(mentions_payload(Some(cached), false, None, extras)).unwrap();
-        assert_eq!(v["account_errors"], json!([{ "account_label": "personal", "code": "auth" }]));
+        assert_eq!(
+            v["account_errors"],
+            json!([{ "account_label": "personal", "code": "auth" }])
+        );
         assert_eq!(v["lookback_days"], 7);
         assert_eq!(v["ai_triage"], false);
         assert!(!v.to_string().contains("ghp_secret") && !v.to_string().contains("acc-2"));
@@ -725,7 +861,10 @@ mod tests {
     fn one_refresh_at_a_time() {
         static FLAG: AtomicBool = AtomicBool::new(false);
         let first = begin_refresh(&FLAG).expect("first refresh runs");
-        assert!(begin_refresh(&FLAG).is_none(), "a second one does not fan out");
+        assert!(
+            begin_refresh(&FLAG).is_none(),
+            "a second one does not fan out"
+        );
         drop(first);
         assert!(begin_refresh(&FLAG).is_some(), "free again once it ended");
     }
@@ -734,11 +873,17 @@ mod tests {
     fn one_check_start_per_mention() {
         static KEYS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
         let a = begin_check(&KEYS, "o/r#1").expect("first start");
-        assert!(begin_check(&KEYS, "o/r#1").is_none(), "a concurrent start is refused");
+        assert!(
+            begin_check(&KEYS, "o/r#1").is_none(),
+            "a concurrent start is refused"
+        );
         let b = begin_check(&KEYS, "o/r#2");
         assert!(b.is_some(), "other mentions are independent");
         drop(a);
-        assert!(begin_check(&KEYS, "o/r#1").is_some(), "released when the start ends");
+        assert!(
+            begin_check(&KEYS, "o/r#1").is_some(),
+            "released when the start ends"
+        );
     }
 
     #[test]

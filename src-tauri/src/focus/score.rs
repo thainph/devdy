@@ -165,7 +165,9 @@ pub struct Ranked {
 
 /// Estimate × calibration factor (BR-10), default 60 min when missing.
 pub fn effective_estimate(estimate_min: Option<i64>, factor: f64) -> i64 {
-    let base = estimate_min.filter(|m| *m > 0).unwrap_or(DEFAULT_ESTIMATE_MIN);
+    let base = estimate_min
+        .filter(|m| *m > 0)
+        .unwrap_or(DEFAULT_ESTIMATE_MIN);
     ((base as f64) * factor).round().max(1.0) as i64
 }
 
@@ -240,7 +242,9 @@ pub fn rank(t: &TodoInput, now: NaiveDateTime, wh: &WorkHours, factor: f64) -> R
         Bucket::Waiting => reasons.push(reason("waiting", Value::Null)),
         Bucket::Snoozed => reasons.push(reason(
             "snoozed",
-            json!(t.snoozed_until.map(|s| s.format("%Y-%m-%dT%H:%M").to_string())),
+            json!(t
+                .snoozed_until
+                .map(|s| s.format("%Y-%m-%dT%H:%M").to_string())),
         )),
         _ => {}
     }
@@ -251,7 +255,10 @@ pub fn rank(t: &TodoInput, now: NaiveDateTime, wh: &WorkHours, factor: f64) -> R
         }
         Some(due) => {
             let left = work_minutes(now, due, wh);
-            reasons.push(reason("due", json!(due.format("%Y-%m-%dT%H:%M").to_string())));
+            reasons.push(reason(
+                "due",
+                json!(due.format("%Y-%m-%dT%H:%M").to_string()),
+            ));
             reasons.push(reason("work_left", json!(left)));
             if left < est {
                 reasons.push(reason("late_by", json!(est - left)));
@@ -312,9 +319,9 @@ pub fn top(ranked: &[(Ranked, i64)]) -> Vec<usize> {
         .collect();
     idx.sort_by(|&a, &b| {
         let doing = |i: usize| ranked[i].0.bucket != Bucket::Doing;
-        doing(a).cmp(&doing(b)).then_with(|| {
-            cmp_rank((&ranked[a].0, ranked[a].1), (&ranked[b].0, ranked[b].1))
-        })
+        doing(a)
+            .cmp(&doing(b))
+            .then_with(|| cmp_rank((&ranked[a].0, ranked[a].1), (&ranked[b].0, ranked[b].1)))
     });
     idx.truncate(TOP_N);
     idx
@@ -342,7 +349,10 @@ pub fn calibration(samples: &[(i64, i64)]) -> Calibration {
         .collect();
     let n = ratios.len();
     if n < 5 {
-        return Calibration { factor: 1.0, samples: n };
+        return Calibration {
+            factor: 1.0,
+            samples: n,
+        };
     }
     ratios.sort_by(|a, b| a.total_cmp(b));
     let median = if n % 2 == 1 {
@@ -385,46 +395,97 @@ mod tests {
 
     #[test]
     fn work_minutes_same_day_and_outside_hours() {
-        assert_eq!(work_minutes(at("2026-10-28 10:00"), at("2026-10-28 12:30"), &wh()), 150);
-        assert_eq!(work_minutes(at("2026-10-28 07:00"), at("2026-10-28 20:00"), &wh()), 540);
-        assert_eq!(work_minutes(at("2026-10-28 19:00"), at("2026-10-28 23:00"), &wh()), 0);
-        assert_eq!(work_minutes(at("2026-10-28 12:00"), at("2026-10-28 11:00"), &wh()), 0);
+        assert_eq!(
+            work_minutes(at("2026-10-28 10:00"), at("2026-10-28 12:30"), &wh()),
+            150
+        );
+        assert_eq!(
+            work_minutes(at("2026-10-28 07:00"), at("2026-10-28 20:00"), &wh()),
+            540
+        );
+        assert_eq!(
+            work_minutes(at("2026-10-28 19:00"), at("2026-10-28 23:00"), &wh()),
+            0
+        );
+        assert_eq!(
+            work_minutes(at("2026-10-28 12:00"), at("2026-10-28 11:00"), &wh()),
+            0
+        );
     }
 
     #[test]
     fn work_minutes_overnight_and_weekend() {
         // Wed 17:00 → Thu 10:00: 60 + 60.
-        assert_eq!(work_minutes(at("2026-10-28 17:00"), at("2026-10-29 10:00"), &wh()), 120);
+        assert_eq!(
+            work_minutes(at("2026-10-28 17:00"), at("2026-10-29 10:00"), &wh()),
+            120
+        );
         // Fri 17:00 → Mon 10:00 skips the weekend.
-        assert_eq!(work_minutes(at("2026-10-30 17:00"), at("2026-11-02 10:00"), &wh()), 120);
+        assert_eq!(
+            work_minutes(at("2026-10-30 17:00"), at("2026-11-02 10:00"), &wh()),
+            120
+        );
         // A whole weekend is worth nothing.
-        assert_eq!(work_minutes(at("2026-10-31 08:00"), at("2026-11-01 20:00"), &wh()), 0);
+        assert_eq!(
+            work_minutes(at("2026-10-31 08:00"), at("2026-11-01 20:00"), &wh()),
+            0
+        );
         // Custom days: Saturday counts.
         let mut six = wh();
         six.days[5] = true;
-        assert_eq!(work_minutes(at("2026-10-31 08:00"), at("2026-11-01 20:00"), &six), 540);
+        assert_eq!(
+            work_minutes(at("2026-10-31 08:00"), at("2026-11-01 20:00"), &six),
+            540
+        );
     }
 
     #[test]
     fn sub_work_minutes_walks_back_over_nights_and_weekends() {
-        assert_eq!(sub_work_minutes(at("2026-10-28 15:00"), 75, &wh()), at("2026-10-28 13:45"));
+        assert_eq!(
+            sub_work_minutes(at("2026-10-28 15:00"), 75, &wh()),
+            at("2026-10-28 13:45")
+        );
         // Thu 10:00 − 2h → Wed 17:00.
-        assert_eq!(sub_work_minutes(at("2026-10-29 10:00"), 120, &wh()), at("2026-10-28 17:00"));
+        assert_eq!(
+            sub_work_minutes(at("2026-10-29 10:00"), 120, &wh()),
+            at("2026-10-28 17:00")
+        );
         // Mon 09:30 − 1h → Fri 17:30.
-        assert_eq!(sub_work_minutes(at("2026-11-02 09:30"), 60, &wh()), at("2026-10-30 17:30"));
+        assert_eq!(
+            sub_work_minutes(at("2026-11-02 09:30"), 60, &wh()),
+            at("2026-10-30 17:30")
+        );
         // A due outside hours starts from the end of that day's window.
-        assert_eq!(sub_work_minutes(at("2026-10-28 22:00"), 30, &wh()), at("2026-10-28 17:30"));
+        assert_eq!(
+            sub_work_minutes(at("2026-10-28 22:00"), 30, &wh()),
+            at("2026-10-28 17:30")
+        );
         // Due on a Sunday: back to Friday.
-        assert_eq!(sub_work_minutes(at("2026-11-01 18:00"), 60, &wh()), at("2026-10-30 17:00"));
-        assert_eq!(sub_work_minutes(at("2026-10-28 15:00"), 0, &wh()), at("2026-10-28 15:00"));
+        assert_eq!(
+            sub_work_minutes(at("2026-11-01 18:00"), 60, &wh()),
+            at("2026-10-30 17:00")
+        );
+        assert_eq!(
+            sub_work_minutes(at("2026-10-28 15:00"), 0, &wh()),
+            at("2026-10-28 15:00")
+        );
     }
 
     #[test]
     fn effective_due_defaults_to_end_of_work() {
-        assert_eq!(effective_due(Some("2026-10-28"), None, &wh()), Some(at("2026-10-28 18:00")));
-        assert_eq!(effective_due(Some("2026-10-28"), Some("15:00"), &wh()), Some(at("2026-10-28 15:00")));
+        assert_eq!(
+            effective_due(Some("2026-10-28"), None, &wh()),
+            Some(at("2026-10-28 18:00"))
+        );
+        assert_eq!(
+            effective_due(Some("2026-10-28"), Some("15:00"), &wh()),
+            Some(at("2026-10-28 15:00"))
+        );
         // Weekend dues are kept as is.
-        assert_eq!(effective_due(Some("2026-10-31"), None, &wh()), Some(at("2026-10-31 18:00")));
+        assert_eq!(
+            effective_due(Some("2026-10-31"), None, &wh()),
+            Some(at("2026-10-31 18:00"))
+        );
         assert_eq!(effective_due(None, Some("15:00"), &wh()), None);
         assert_eq!(effective_due(Some("garbage"), None, &wh()), None);
     }
@@ -433,7 +494,11 @@ mod tests {
     fn buckets_follow_br04() {
         let now = at("2026-10-28 11:00"); // Wednesday
         let b = |t: &TodoInput| {
-            bucket(t, effective_due(t.due_date.as_deref(), t.due_time.as_deref(), &wh()), now)
+            bucket(
+                t,
+                effective_due(t.due_date.as_deref(), t.due_time.as_deref(), &wh()),
+                now,
+            )
         };
         assert_eq!(b(&due("2026-10-28", Some("10:00"))), Bucket::Overdue);
         assert_eq!(b(&due("2026-10-27", None)), Bucket::Overdue);
@@ -457,7 +522,10 @@ mod tests {
         // Sunday: tomorrow (Monday) beats "this week".
         let sun = at("2026-11-01 10:00");
         let t = due("2026-11-02", None);
-        assert_eq!(bucket(&t, effective_due(t.due_date.as_deref(), None, &wh()), sun), Bucket::Tomorrow);
+        assert_eq!(
+            bucket(&t, effective_due(t.due_date.as_deref(), None, &wh()), sun),
+            Bucket::Tomorrow
+        );
     }
 
     #[test]
@@ -512,7 +580,9 @@ mod tests {
         let mut p3 = todo();
         p3.priority = 3;
         assert_eq!(rank(&p3, now, &wh(), 1.0).score, 5 * 540 + 480);
-        assert!(rank(&p3, now, &wh(), 1.0).reasons.contains(&reason("priority", json!(3))));
+        assert!(rank(&p3, now, &wh(), 1.0)
+            .reasons
+            .contains(&reason("priority", json!(3))));
         // Created Mon 09:00, now Wed 11:00: 540*2 + 120 = 1200 working min → 300.
         let mut old = todo();
         old.created_at = Some(at("2026-10-26 09:00"));
@@ -556,12 +626,12 @@ mod tests {
         let mut snoozed = due("2026-10-20", None);
         snoozed.snoozed_until = Some(at("2026-10-28 15:00"));
         let ranked = vec![
-            mk(todo(), 0),                     // 0: no due
-            mk(due("2026-10-27", None), 1),    // 1: overdue
-            mk(waiting, 2),                    // 2
-            mk(snoozed, 3),                    // 3
-            mk(doing, 4),                      // 4: doing, no due
-            mk(due("2026-10-28", None), 5),    // 5: today
+            mk(todo(), 0),                  // 0: no due
+            mk(due("2026-10-27", None), 1), // 1: overdue
+            mk(waiting, 2),                 // 2
+            mk(snoozed, 3),                 // 3
+            mk(doing, 4),                   // 4: doing, no due
+            mk(due("2026-10-28", None), 5), // 5: today
         ];
         assert_eq!(top(&ranked), vec![4, 1, 5]);
     }
@@ -571,18 +641,41 @@ mod tests {
         let now = at("2026-10-28 11:00");
         let a = (rank(&todo(), now, &wh(), 1.0), 5);
         let b = (rank(&todo(), now, &wh(), 1.0), 2);
-        assert_eq!(cmp_rank((&a.0, a.1), (&b.0, b.1)), std::cmp::Ordering::Greater);
+        assert_eq!(
+            cmp_rank((&a.0, a.1), (&b.0, b.1)),
+            std::cmp::Ordering::Greater
+        );
         assert_eq!(top(&[a, b]), vec![1, 0]);
     }
 
     #[test]
     fn calibration_median_needs_five_samples() {
-        assert_eq!(calibration(&[(120, 60); 4]), Calibration { factor: 1.0, samples: 4 });
+        assert_eq!(
+            calibration(&[(120, 60); 4]),
+            Calibration {
+                factor: 1.0,
+                samples: 4
+            }
+        );
         let s = [(90, 60), (120, 60), (60, 60), (150, 60), (84, 60)];
         // Ratios 1.5, 2, 1, 2.5, 1.4 → median 1.5.
-        assert_eq!(calibration(&s), Calibration { factor: 1.5, samples: 5 });
+        assert_eq!(
+            calibration(&s),
+            Calibration {
+                factor: 1.5,
+                samples: 5
+            }
+        );
         // Even count: mean of the middle two; zero values ignored.
-        let s = [(60, 60), (120, 60), (60, 60), (120, 60), (90, 60), (90, 60), (0, 60)];
+        let s = [
+            (60, 60),
+            (120, 60),
+            (60, 60),
+            (120, 60),
+            (90, 60),
+            (90, 60),
+            (0, 60),
+        ];
         assert_eq!(calibration(&s).factor, 1.5);
         assert_eq!(calibration(&s).samples, 6);
         // Clamped; only the newest 20 count.
@@ -590,6 +683,12 @@ mod tests {
         assert_eq!(calibration(&[(10, 60); 6]).factor, 0.5);
         let mut many = vec![(60, 60); 20];
         many.extend([(600, 60); 10]);
-        assert_eq!(calibration(&many), Calibration { factor: 1.0, samples: 20 });
+        assert_eq!(
+            calibration(&many),
+            Calibration {
+                factor: 1.0,
+                samples: 20
+            }
+        );
     }
 }

@@ -486,8 +486,10 @@ impl Scope {
                     .insert(string(params, "frameId").to_owned(), session.to_owned());
             }
             "Page.frameNavigated" => {
-                self.frames
-                    .insert(string(&params["frame"], "id").to_owned(), session.to_owned());
+                self.frames.insert(
+                    string(&params["frame"], "id").to_owned(),
+                    session.to_owned(),
+                );
             }
             "Page.frameDetached" => {
                 self.frames.remove(string(params, "frameId"));
@@ -503,8 +505,8 @@ impl Scope {
         match method {
             "Browser.downloadWillBegin" => {
                 let frame = string(params, "frameId");
-                let ours =
-                    !frame.is_empty() && (self.frames.contains_key(frame) || self.known_target(frame));
+                let ours = !frame.is_empty()
+                    && (self.frames.contains_key(frame) || self.known_target(frame));
                 if ours {
                     self.downloads.insert(guid);
                 }
@@ -1430,7 +1432,10 @@ mod tests {
             ("Browser.crashGpuProcess", json!({})),
             ("Browser.cancelDownload", json!({"guid":"g"})),
             ("Storage.clearCookies", json!({})),
-            ("Storage.clearDataForOrigin", json!({"origin":"*","storageTypes":"all"})),
+            (
+                "Storage.clearDataForOrigin",
+                json!({"origin":"*","storageTypes":"all"}),
+            ),
             ("Storage.clearDataForStorageKey", json!({})),
             ("Network.clearBrowserCookies", json!({})),
             ("Network.clearBrowserCache", json!({})),
@@ -1445,7 +1450,10 @@ mod tests {
         }
         assert!(s.pending_create.is_empty());
         let allowed = [
-            ("Target.setAutoAttach", json!({"autoAttach":true,"flatten":true})),
+            (
+                "Target.setAutoAttach",
+                json!({"autoAttach":true,"flatten":true}),
+            ),
             ("Target.detachFromTarget", json!({"sessionId":"w"})),
             ("Target.getTargetInfo", json!({})),
             ("Target.getTargetInfo", json!({"targetId":"t"})),
@@ -1510,7 +1518,12 @@ mod tests {
             "Target.targetCrashed",
         ] {
             for session in [None, Some("s"), Some("f")] {
-                for (target, forwarded) in [("foreign", false), ("user", false), ("t", true), ("frame", true)] {
+                for (target, forwarded) in [
+                    ("foreign", false),
+                    ("user", false),
+                    ("t", true),
+                    ("frame", true),
+                ] {
                     let mut f = json!({"method":method,"params":{"targetInfo":{"targetId":target,"type":"page"},"targetId":target}});
                     if let Some(session) = session {
                         f["sessionId"] = json!(session);
@@ -1546,7 +1559,8 @@ mod tests {
             s.on_client(f.clone(), &mut own, now),
             vec![Action::ToUpstream(f)]
         );
-        let detached = json!({"method":"Target.detachedFromTarget","params":{"sessionId":"s","targetId":"t"}});
+        let detached =
+            json!({"method":"Target.detachedFromTarget","params":{"sessionId":"s","targetId":"t"}});
         assert_eq!(
             s.on_upstream(detached.clone(), &mut own, now),
             vec![Action::ToClient(detached)]
@@ -1569,7 +1583,10 @@ mod tests {
         let mut popup = attach("popup", "p", "page");
         popup["params"]["targetInfo"]["openerId"] = json!("opener");
         let later = now + Duration::from_secs(5);
-        assert_eq!(client_frames(&s.on_upstream(popup, &mut own, later)).len(), 1);
+        assert_eq!(
+            client_frames(&s.on_upstream(popup, &mut own, later)).len(),
+            1
+        );
         assert_eq!(own.0["popup"], ("a".to_string(), Some(now)));
         assert_eq!(own.owned_by_recent_first("a")[0], "recent");
     }
@@ -1580,22 +1597,29 @@ mod tests {
         owned_session(&mut s, &mut own, now, "t", "s");
         let frame = json!({"sessionId":"s","method":"Page.frameAttached","params":{"frameId":"sub","parentFrameId":"t"}});
         s.on_upstream(frame, &mut own, now);
-        let begin = |frame: &str, guid: &str| {
-            json!({"method":"Browser.downloadWillBegin","params":{"frameId":frame,"guid":guid,"url":"u"}})
-        };
-        let progress = |guid: &str, state: &str| {
-            json!({"method":"Browser.downloadProgress","params":{"guid":guid,"state":state}})
-        };
+        let begin = |frame: &str, guid: &str| json!({"method":"Browser.downloadWillBegin","params":{"frameId":frame,"guid":guid,"url":"u"}});
+        let progress = |guid: &str, state: &str| json!({"method":"Browser.downloadProgress","params":{"guid":guid,"state":state}});
         for (frame, guid) in [("t", "g1"), ("sub", "g2")] {
             let f = begin(frame, guid);
-            assert_eq!(s.on_upstream(f.clone(), &mut own, now), vec![Action::ToClient(f)]);
+            assert_eq!(
+                s.on_upstream(f.clone(), &mut own, now),
+                vec![Action::ToClient(f)]
+            );
         }
-        assert!(s.on_upstream(begin("foreign", "g3"), &mut own, now).is_empty());
-        assert!(s.on_upstream(progress("g3", "inProgress"), &mut own, now).is_empty());
+        assert!(s
+            .on_upstream(begin("foreign", "g3"), &mut own, now)
+            .is_empty());
+        assert!(s
+            .on_upstream(progress("g3", "inProgress"), &mut own, now)
+            .is_empty());
         let f = progress("g1", "completed");
-        assert_eq!(s.on_upstream(f.clone(), &mut own, now), vec![Action::ToClient(f)]);
+        assert_eq!(
+            s.on_upstream(f.clone(), &mut own, now),
+            vec![Action::ToClient(f)]
+        );
         assert!(!s.downloads.contains("g1"));
-        let detached = json!({"sessionId":"s","method":"Page.frameDetached","params":{"frameId":"sub"}});
+        let detached =
+            json!({"sessionId":"s","method":"Page.frameDetached","params":{"frameId":"sub"}});
         s.on_upstream(detached, &mut own, now);
         assert!(s.on_upstream(begin("sub", "g4"), &mut own, now).is_empty());
     }
@@ -1606,24 +1630,63 @@ mod tests {
         owned_session(&mut s, &mut own, now, "t", "s");
         own.claim("foreign", "b");
         let bounds = |id: u64, window: u64| {
-            on_session(id, "s", "Browser.setWindowBounds", json!({"windowId":window,"bounds":{"width":800}}))
+            on_session(
+                id,
+                "s",
+                "Browser.setWindowBounds",
+                json!({"windowId":window,"bounds":{"width":800}}),
+            )
         };
-        for f in [bounds(1, 5), on_session(2, "s", "Browser.getWindowBounds", json!({"windowId":5}))] {
-            assert_eq!(s.on_client(f.clone(), &mut own, now), vec![error(&f, DENIED)]);
+        for f in [
+            bounds(1, 5),
+            on_session(2, "s", "Browser.getWindowBounds", json!({"windowId":5})),
+        ] {
+            assert_eq!(
+                s.on_client(f.clone(), &mut own, now),
+                vec![error(&f, DENIED)]
+            );
         }
-        let foreign = on_session(3, "s", "Browser.getWindowForTarget", json!({"targetId":"foreign"}));
-        assert_eq!(s.on_client(foreign.clone(), &mut own, now), vec![error(&foreign, DENIED)]);
+        let foreign = on_session(
+            3,
+            "s",
+            "Browser.getWindowForTarget",
+            json!({"targetId":"foreign"}),
+        );
+        assert_eq!(
+            s.on_client(foreign.clone(), &mut own, now),
+            vec![error(&foreign, DENIED)]
+        );
         let get = on_session(4, "s", "Browser.getWindowForTarget", json!({}));
-        assert_eq!(s.on_client(get.clone(), &mut own, now), vec![Action::ToUpstream(get)]);
+        assert_eq!(
+            s.on_client(get.clone(), &mut own, now),
+            vec![Action::ToUpstream(get)]
+        );
         let reply = json!({"id":4,"sessionId":"s","result":{"windowId":5,"bounds":{}}});
-        assert_eq!(s.on_upstream(reply.clone(), &mut own, now), vec![Action::ToClient(reply)]);
+        assert_eq!(
+            s.on_upstream(reply.clone(), &mut own, now),
+            vec![Action::ToClient(reply)]
+        );
         let f = bounds(5, 5);
-        assert_eq!(s.on_client(f.clone(), &mut own, now), vec![Action::ToUpstream(f)]);
+        assert_eq!(
+            s.on_client(f.clone(), &mut own, now),
+            vec![Action::ToUpstream(f)]
+        );
         let f = bounds(6, 6);
-        assert_eq!(s.on_client(f.clone(), &mut own, now), vec![error(&f, DENIED)]);
+        assert_eq!(
+            s.on_client(f.clone(), &mut own, now),
+            vec![error(&f, DENIED)]
+        );
         // A same-id reply to some other request doesn't grant a window.
-        s.on_client(on_session(7, "s", "Runtime.evaluate", json!({})), &mut own, now);
-        s.on_upstream(json!({"id":7,"sessionId":"s","result":{"windowId":9}}), &mut own, now);
+        s.on_client(
+            on_session(7, "s", "Runtime.evaluate", json!({})),
+            &mut own,
+            now,
+        );
+        s.on_upstream(
+            json!({"id":7,"sessionId":"s","result":{"windowId":9}}),
+            &mut own,
+            now,
+        );
         assert!(!s.windows.contains(&9));
     }
 
@@ -1643,13 +1706,22 @@ mod tests {
         );
         let cancel = |id: u64, guid: &str| json!({"id":id,"method":"Browser.cancelDownload","params":{"guid":guid}});
         let f = cancel(1, "mine");
-        assert_eq!(s.on_client(f.clone(), &mut own, now), vec![Action::ToUpstream(f)]);
+        assert_eq!(
+            s.on_client(f.clone(), &mut own, now),
+            vec![Action::ToUpstream(f)]
+        );
         for (id, guid) in [(2, "theirs"), (3, "unknown")] {
             let f = cancel(id, guid);
-            assert_eq!(s.on_client(f.clone(), &mut own, now), vec![error(&f, DENIED)]);
+            assert_eq!(
+                s.on_client(f.clone(), &mut own, now),
+                vec![error(&f, DENIED)]
+            );
         }
         let f = on_session(4, "s", "Browser.cancelDownload", json!({"guid":"theirs"}));
-        assert_eq!(s.on_client(f.clone(), &mut own, now), vec![error(&f, DENIED)]);
+        assert_eq!(
+            s.on_client(f.clone(), &mut own, now),
+            vec![error(&f, DENIED)]
+        );
     }
 
     #[test]
@@ -1676,7 +1748,10 @@ mod tests {
         assert!(!s.visible("gateway"));
         // An attach the client asked for is still forwarded.
         let f = json!({"id":2,"method":"Target.attachToTarget","params":{"targetId":"t","flatten":true}});
-        assert_eq!(s.on_client(f.clone(), &mut own, now), vec![Action::ToUpstream(f)]);
+        assert_eq!(
+            s.on_client(f.clone(), &mut own, now),
+            vec![Action::ToUpstream(f)]
+        );
         let explicit = attach("t", "explicit", "page");
         assert_eq!(
             s.on_upstream(explicit.clone(), &mut own, now),
@@ -1686,7 +1761,11 @@ mod tests {
         // A failed client attach doesn't leave an allowance behind.
         let f = json!({"id":3,"method":"Target.attachToTarget","params":{"targetId":"t"}});
         s.on_client(f, &mut own, now);
-        s.on_upstream(json!({"id":3,"error":{"code":-1,"message":"x"}}), &mut own, now);
+        s.on_upstream(
+            json!({"id":3,"error":{"code":-1,"message":"x"}}),
+            &mut own,
+            now,
+        );
         assert!(s.client_attaches.is_empty());
     }
 
@@ -1697,10 +1776,16 @@ mod tests {
         let mut s = Scope::new("a".into(), cfg.clone());
         owned_session(&mut s, &mut own, now, "t", "s");
         let f = json!({"id":1,"method":"Page.bringToFront","sessionId":"s"});
-        assert_eq!(s.on_client(f.clone(), &mut own, now), vec![Action::ToClient(reply(&f, json!({})))]);
+        assert_eq!(
+            s.on_client(f.clone(), &mut own, now),
+            vec![Action::ToClient(reply(&f, json!({})))]
+        );
         cfg.set_steal_focus(true);
         let f = json!({"id":2,"method":"Page.bringToFront","sessionId":"s"});
-        assert_eq!(s.on_client(f.clone(), &mut own, now), vec![Action::ToUpstream(f)]);
+        assert_eq!(
+            s.on_client(f.clone(), &mut own, now),
+            vec![Action::ToUpstream(f)]
+        );
         // Isolation switched off: held targets are resumed, the socket closes.
         create(&mut s, &mut own, now, 3);
         s.on_upstream(attach("held", "h", "page"), &mut own, now);
@@ -1709,10 +1794,16 @@ mod tests {
         let out = s.on_tick(&mut own, now);
         assert_hidden(&out[..2], "h", true);
         assert!(matches!(out.last(), Some(Action::CloseClient(_))));
-        assert!(s.on_client(command(4, "Browser.getVersion"), &mut own, now).is_empty());
+        assert!(s
+            .on_client(command(4, "Browser.getVersion"), &mut own, now)
+            .is_empty());
         // And the other way round.
         let mut p = Scope::new("a".into(), cfg.clone());
-        assert_eq!(p.on_client(command(1, "Browser.close"), &mut own, now).len(), 1);
+        assert_eq!(
+            p.on_client(command(1, "Browser.close"), &mut own, now)
+                .len(),
+            1
+        );
         cfg.set_isolation(true);
         assert!(matches!(
             p.on_upstream(json!({"method":"x"}), &mut own, now).last(),

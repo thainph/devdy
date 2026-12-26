@@ -96,7 +96,10 @@ pub struct BalanceRecommendation {
 impl BalanceRecommendation {
     /// The account to move the default to now, honouring the cooldown.
     pub fn swap_target(&self, now: DateTime<Utc>) -> Option<&str> {
-        let id = self.recommended_id.as_deref().filter(|_| self.should_swap)?;
+        let id = self
+            .recommended_id
+            .as_deref()
+            .filter(|_| self.should_swap)?;
         (self.urgent || self.cooldown_passed(now)).then_some(id)
     }
 
@@ -123,14 +126,28 @@ impl BalanceRecommendation {
 }
 
 fn parse_time(s: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc))
+    DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|d| d.with_timezone(&Utc))
 }
 
 /// Surplus of one window of a snapshot, or None when it reports nothing.
-fn window_surplus(w: &Value, length_minutes: i64, limit: f64, now: DateTime<Utc>) -> Option<WindowSurplus> {
-    let reset_at = w.get("resets_at").and_then(Value::as_str).and_then(parse_time);
+fn window_surplus(
+    w: &Value,
+    length_minutes: i64,
+    limit: f64,
+    now: DateTime<Utc>,
+) -> Option<WindowSurplus> {
+    let reset_at = w
+        .get("resets_at")
+        .and_then(Value::as_str)
+        .and_then(parse_time);
     let rolled_over = reset_at.is_some_and(|r| now >= r);
-    let percent = if rolled_over { 0.0 } else { w.get("utilization").and_then(Value::as_f64)? };
+    let percent = if rolled_over {
+        0.0
+    } else {
+        w.get("utilization").and_then(Value::as_f64)?
+    };
     let reset_at = reset_at.filter(|_| !rolled_over);
     let length = Duration::minutes(length_minutes);
 
@@ -138,7 +155,12 @@ fn window_surplus(w: &Value, length_minutes: i64, limit: f64, now: DateTime<Utc>
     // only counts when it was reported within the current window.
     let blocked = !rolled_over
         && w.get("status").and_then(Value::as_str) == Some("blocked")
-        && match (w.get("status_at").and_then(Value::as_str).and_then(parse_time), reset_at) {
+        && match (
+            w.get("status_at")
+                .and_then(Value::as_str)
+                .and_then(parse_time),
+            reset_at,
+        ) {
             (Some(at), Some(reset)) => at >= reset - length,
             _ => true,
         };
@@ -149,7 +171,11 @@ fn window_surplus(w: &Value, length_minutes: i64, limit: f64, now: DateTime<Utc>
         .map(|r| (r - now).num_seconds() as f64 / length.num_seconds() as f64)
         .unwrap_or(1.0)
         .clamp(MIN_TIME_SHARE, 1.0);
-    let left = if exhausted { 0.0 } else { ((limit - percent) / 100.0).max(0.0) };
+    let left = if exhausted {
+        0.0
+    } else {
+        ((limit - percent) / 100.0).max(0.0)
+    };
     Some(WindowSurplus {
         percent,
         reset: reset_at.map(|r| r.to_rfc3339()),
@@ -166,9 +192,11 @@ fn surpluses(
     now: DateTime<Utc>,
 ) -> (Option<WindowSurplus>, Option<WindowSurplus>) {
     let (mut five, mut week): (Option<WindowSurplus>, Option<WindowSurplus>) = (None, None);
-    let Some(snapshot) = snapshot
-        .filter(|s| s.get("rate_limits_available").and_then(Value::as_bool).unwrap_or(false))
-    else {
+    let Some(snapshot) = snapshot.filter(|s| {
+        s.get("rate_limits_available")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }) else {
         return (None, None);
     };
     for (key, length, weekly) in WINDOWS {
@@ -190,16 +218,25 @@ fn surpluses(
 
 /// The best eligible account, whether moving the default to it is warranted,
 /// and whether that can't wait. Pure.
-fn pick(accounts: &[AccountLoad], default_id: Option<&str>, threshold_pct: f64) -> (Option<String>, bool, bool) {
+fn pick(
+    accounts: &[AccountLoad],
+    default_id: Option<&str>,
+    threshold_pct: f64,
+) -> (Option<String>, bool, bool) {
     // Equal scores (idle accounts): the one with more room overall, then the
     // current default.
     let rank = |a: &AccountLoad| {
-        let room = [&a.five_hour, &a.week].into_iter().map(|w| w.as_ref().map_or(1.0, |w| w.surplus)).sum::<f64>();
+        let room = [&a.five_hour, &a.week]
+            .into_iter()
+            .map(|w| w.as_ref().map_or(1.0, |w| w.surplus))
+            .sum::<f64>();
         (a.score, room, Some(a.id.as_str()) == default_id)
     };
     let best = accounts.iter().filter(|a| a.eligible).max_by(|a, b| {
         let (a, b) = (rank(a), rank(b));
-        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2))
+        a.0.total_cmp(&b.0)
+            .then(a.1.total_cmp(&b.1))
+            .then(a.2.cmp(&b.2))
     });
     let Some(best) = best else {
         return (None, false, false);
@@ -218,7 +255,9 @@ fn pick(accounts: &[AccountLoad], default_id: Option<&str>, threshold_pct: f64) 
 
 /// Whether auto-balance is on: yes unless explicitly "false".
 pub async fn enabled(db: &Db, cfg: &BalanceConfig) -> bool {
-    setting_value(db, cfg.key_enabled).await.is_none_or(|v| v.trim() != "false")
+    setting_value(db, cfg.key_enabled)
+        .await
+        .is_none_or(|v| v.trim() != "false")
 }
 
 /// Compute the current verdict without changing anything.
@@ -232,10 +271,13 @@ pub async fn compute(db: &Db, cfg: &BalanceConfig) -> Result<BalanceRecommendati
     let limit_week = limit(setting_value(db, "budget_week_percent").await);
     let threshold_pct = setting_f64(setting_value(db, cfg.key_threshold).await, 10.0, 0.0, 100.0);
 
-    let rows = sqlx::query(&format!("SELECT id, label, status, is_default FROM {} ORDER BY created_at, id", cfg.table))
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let rows = sqlx::query(&format!(
+        "SELECT id, label, status, is_default FROM {} ORDER BY created_at, id",
+        cfg.table
+    ))
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
     let mut accounts = Vec::with_capacity(rows.len());
     let mut current_default_id = None;
     for row in &rows {
@@ -251,7 +293,10 @@ pub async fn compute(db: &Db, cfg: &BalanceConfig) -> Result<BalanceRecommendati
         let windows = || [&five_hour, &week].into_iter().flatten();
         // No numbers yet (never run) counts as untouched: it gets picked, runs
         // once, and reports its real usage from then on.
-        let score = windows().map(|w| w.surplus).reduce(f64::min).unwrap_or(limit_5h.min(limit_week) / 100.0);
+        let score = windows()
+            .map(|w| w.surplus)
+            .reduce(f64::min)
+            .unwrap_or(limit_5h.min(limit_week) / 100.0);
         accounts.push(AccountLoad {
             eligible: status == "ready" && !windows().any(|w| w.exhausted),
             captured_at: snapshot
@@ -267,7 +312,8 @@ pub async fn compute(db: &Db, cfg: &BalanceConfig) -> Result<BalanceRecommendati
             week,
         });
     }
-    let (recommended_id, should_swap, urgent) = pick(&accounts, current_default_id.as_deref(), threshold_pct);
+    let (recommended_id, should_swap, urgent) =
+        pick(&accounts, current_default_id.as_deref(), threshold_pct);
     Ok(BalanceRecommendation {
         enabled: enabled(db, cfg).await,
         current_default_id,
@@ -275,8 +321,15 @@ pub async fn compute(db: &Db, cfg: &BalanceConfig) -> Result<BalanceRecommendati
         should_swap,
         urgent,
         threshold_pct,
-        min_swap_minutes: setting_i64(setting_value(db, cfg.key_min_swap_minutes).await, 10, 0, 1440),
-        last_swap_at: setting_value(db, cfg.key_last_swap_at).await.filter(|v| !v.trim().is_empty()),
+        min_swap_minutes: setting_i64(
+            setting_value(db, cfg.key_min_swap_minutes).await,
+            10,
+            0,
+            1440,
+        ),
+        last_swap_at: setting_value(db, cfg.key_last_swap_at)
+            .await
+            .filter(|v| !v.trim().is_empty()),
         accounts,
     })
 }
@@ -327,23 +380,39 @@ mod tests {
         assert!((a.score - 0.94).abs() < 0.01, "{}", a.score);
         assert!((b.score - 1.11).abs() < 0.01, "{}", b.score);
         assert_eq!(b.five_hour.as_ref().unwrap().surplus, MAX_SURPLUS);
-        assert_eq!(pick(&[a, b], Some("a"), 10.0), (Some("b".into()), true, false));
+        assert_eq!(
+            pick(&[a, b], Some("a"), 10.0),
+            (Some("b".into()), true, false)
+        );
     }
 
     #[test]
     fn a_tight_week_outweighs_an_empty_five_hours() {
         let a = account("a", (0.0, 299), (85.0, 5 * DAY));
         let b = account("b", (50.0, 150), (40.0, 4 * DAY));
-        assert_eq!(pick(&[a, b], Some("a"), 10.0), (Some("b".into()), true, false));
+        assert_eq!(
+            pick(&[a, b], Some("a"), 10.0),
+            (Some("b".into()), true, false)
+        );
     }
 
     #[test]
     fn small_gaps_and_ties_stay_put() {
         let a = account("a", (50.0, 150), (50.0, 3 * DAY));
         let b = account("b", (46.0, 150), (50.0, 3 * DAY));
-        assert_eq!(pick(&[a.clone(), b], Some("a"), 10.0), (Some("b".into()), false, false));
-        let twin = AccountLoad { id: "z".into(), ..a.clone() };
-        assert_eq!(pick(&[a, twin], Some("a"), 0.0), (Some("a".into()), false, false), "no ping-pong at threshold 0");
+        assert_eq!(
+            pick(&[a.clone(), b], Some("a"), 10.0),
+            (Some("b".into()), false, false)
+        );
+        let twin = AccountLoad {
+            id: "z".into(),
+            ..a.clone()
+        };
+        assert_eq!(
+            pick(&[a, twin], Some("a"), 0.0),
+            (Some("a".into()), false, false),
+            "no ping-pong at threshold 0"
+        );
     }
 
     #[test]
@@ -351,7 +420,10 @@ mod tests {
         let spent = account("a", (95.0, 10), (10.0, DAY));
         let ok = account("b", (90.0, 200), (80.0, 5 * DAY));
         assert!(!spent.eligible);
-        assert_eq!(pick(&[spent.clone(), ok], Some("a"), 10.0), (Some("b".into()), true, true));
+        assert_eq!(
+            pick(&[spent.clone(), ok], Some("a"), 10.0),
+            (Some("b".into()), true, true)
+        );
         assert_eq!(pick(&[spent], Some("a"), 10.0), (None, false, false));
     }
 
@@ -359,15 +431,27 @@ mod tests {
     fn rolled_over_windows_are_full_and_old_blocks_ignored() {
         let past = json!({ "utilization": 99.0, "resets_at": "2026-01-10T11:00:00Z", "status": "blocked" });
         let w = window_surplus(&past, 300, 95.0, now()).unwrap();
-        assert_eq!((w.percent, w.reset, w.exhausted, w.surplus), (0.0, None, false, 0.95));
+        assert_eq!(
+            (w.percent, w.reset, w.exhausted, w.surplus),
+            (0.0, None, false, 0.95)
+        );
 
         let blocked = |at: &str| {
             let v = json!({ "utilization": 5.0, "resets_at": "2026-01-10T14:00:00Z", "status": "blocked", "status_at": at });
             window_surplus(&v, 300, 95.0, now()).unwrap().exhausted
         };
         assert!(blocked("2026-01-10T11:30:00Z"));
-        assert!(!blocked("2026-01-10T08:30:00Z"), "reported before this window started");
-        assert!(window_surplus(&json!({ "utilization": null, "resets_at": null }), 300, 95.0, now()).is_none());
+        assert!(
+            !blocked("2026-01-10T08:30:00Z"),
+            "reported before this window started"
+        );
+        assert!(window_surplus(
+            &json!({ "utilization": null, "resets_at": null }),
+            300,
+            95.0,
+            now()
+        )
+        .is_none());
     }
 
     #[test]

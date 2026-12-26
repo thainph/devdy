@@ -62,7 +62,10 @@ pub struct RpcError {
 
 impl RpcError {
     fn local(message: impl Into<String>) -> Self {
-        Self { code: None, message: message.into() }
+        Self {
+            code: None,
+            message: message.into(),
+        }
     }
 
     /// Codex answers account RPCs that need a login with this wording
@@ -139,7 +142,8 @@ impl RpcClient {
                     }
                     (None, Some(id)) => {
                         let Some(id) = id.as_u64() else { continue };
-                        let Some(tx) = reader_pending.lock().ok().and_then(|mut p| p.remove(&id)) else {
+                        let Some(tx) = reader_pending.lock().ok().and_then(|mut p| p.remove(&id))
+                        else {
                             continue;
                         };
                         let result = match msg.get("error") {
@@ -174,7 +178,12 @@ impl RpcClient {
         }
     }
 
-    pub async fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, RpcError> {
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending
@@ -273,18 +282,25 @@ pub fn parse_account(result: &Value) -> AccountInfo {
 
 pub async fn read_account(rpc: &RpcClient, refresh_token: bool) -> Result<AccountInfo, RpcError> {
     let result = rpc
-        .request("account/read", json!({ "refreshToken": refresh_token }), RPC_TIMEOUT)
+        .request(
+            "account/read",
+            json!({ "refreshToken": refresh_token }),
+            RPC_TIMEOUT,
+        )
         .await?;
     Ok(parse_account(&result))
 }
 
 /// The raw `account/rateLimits/read` result (`{ rateLimits: {...}, ... }`).
 pub async fn read_rate_limits(rpc: &RpcClient) -> Result<Value, RpcError> {
-    rpc.request("account/rateLimits/read", Value::Null, RPC_TIMEOUT).await
+    rpc.request("account/rateLimits/read", Value::Null, RPC_TIMEOUT)
+        .await
 }
 
 pub async fn logout(rpc: &RpcClient) -> Result<(), RpcError> {
-    rpc.request("account/logout", Value::Null, RPC_TIMEOUT).await.map(|_| ())
+    rpc.request("account/logout", Value::Null, RPC_TIMEOUT)
+        .await
+        .map(|_| ())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,8 +323,15 @@ impl LoginMethod {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoginStart {
-    Browser { login_id: String, auth_url: String },
-    Device { login_id: String, verification_url: String, user_code: String },
+    Browser {
+        login_id: String,
+        auth_url: String,
+    },
+    Device {
+        login_id: String,
+        verification_url: String,
+        user_code: String,
+    },
 }
 
 impl LoginStart {
@@ -328,7 +351,8 @@ pub async fn start_login(rpc: &RpcClient, method: LoginMethod) -> Result<LoginSt
         .request("account/login/start", json!({ "type": kind }), RPC_TIMEOUT)
         .await?;
     let s = |k: &str| r.get(k).and_then(Value::as_str).map(str::to_string);
-    let login_id = s("loginId").ok_or_else(|| RpcError::local("login/start returned no loginId"))?;
+    let login_id =
+        s("loginId").ok_or_else(|| RpcError::local("login/start returned no loginId"))?;
     match method {
         LoginMethod::Browser => {
             let auth_url = s("authUrl")
@@ -340,8 +364,13 @@ pub async fn start_login(rpc: &RpcClient, method: LoginMethod) -> Result<LoginSt
             let verification_url = s("verificationUrl")
                 .filter(|u| u.starts_with("https://"))
                 .ok_or_else(|| RpcError::local("login/start returned no verification URL"))?;
-            let user_code = s("userCode").ok_or_else(|| RpcError::local("login/start returned no user code"))?;
-            Ok(LoginStart::Device { login_id, verification_url, user_code })
+            let user_code = s("userCode")
+                .ok_or_else(|| RpcError::local("login/start returned no user code"))?;
+            Ok(LoginStart::Device {
+                login_id,
+                verification_url,
+                user_code,
+            })
         }
     }
 }
@@ -378,7 +407,11 @@ pub async fn wait_login(
             if id.is_some_and(|id| id != login_id) {
                 continue;
             }
-            return if params.get("success").and_then(Value::as_bool).unwrap_or(false) {
+            return if params
+                .get("success")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
                 LoginOutcome::Success
             } else {
                 LoginOutcome::Failed(
@@ -398,7 +431,11 @@ pub async fn wait_login(
     };
     if matches!(outcome, LoginOutcome::Cancelled | LoginOutcome::TimedOut) {
         let _ = rpc
-            .request("account/login/cancel", json!({ "loginId": login_id }), Duration::from_secs(3))
+            .request(
+                "account/login/cancel",
+                json!({ "loginId": login_id }),
+                Duration::from_secs(3),
+            )
             .await;
     }
     outcome
@@ -453,8 +490,14 @@ impl AppServer {
             crate::procs::ProcSpec::new(crate::procs::ProcKind::Probe, label),
             child.id(),
         );
-        let stdin = child.stdin.take().ok_or("codex app-server stdin unavailable")?;
-        let stdout = child.stdout.take().ok_or("codex app-server stdout unavailable")?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or("codex app-server stdin unavailable")?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or("codex app-server stdout unavailable")?;
         Ok(Self {
             rpc: RpcClient::new(stdout, stdin),
             child,
@@ -473,7 +516,10 @@ impl AppServer {
             kill_process_group(pid);
         }
         let _ = self.child.start_kill();
-        if tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await.is_err() {
+        if tokio::time::timeout(Duration::from_secs(5), self.child.wait())
+            .await
+            .is_err()
+        {
             tracing::warn!("codex app-server did not exit in time");
         }
     }
@@ -506,10 +552,17 @@ pub(crate) mod fake {
 
     impl FakeServer {
         pub fn notify(&self, method: &str, params: Value) {
-            let _ = self.notes.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+            let _ = self
+                .notes
+                .send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
         }
         pub fn methods(&self) -> Vec<String> {
-            self.calls.lock().unwrap().iter().map(|(m, _)| m.clone()).collect()
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(m, _)| m.clone())
+                .collect()
         }
     }
 
@@ -544,7 +597,11 @@ pub(crate) mod fake {
                 }
             }
         });
-        FakeServer { client: RpcClient::new(cr, cw), notes: note_tx, calls }
+        FakeServer {
+            client: RpcClient::new(cr, cw),
+            notes: note_tx,
+            calls,
+        }
     }
 }
 
@@ -561,13 +618,20 @@ mod tests {
                 "requiresOpenaiAuth": true
             })),
             "account/login/start" => match params["type"].as_str() {
-                Some("chatgpt") => Ok(json!({ "type": "chatgpt", "loginId": "L1", "authUrl": "https://auth.openai.com/oauth/authorize?state=s" })),
-                Some("chatgptDeviceCode") => Ok(json!({ "type": "chatgptDeviceCode", "loginId": "L2", "verificationUrl": "https://auth.openai.com/codex/device", "userCode": "ABCD-EFGH" })),
+                Some("chatgpt") => Ok(
+                    json!({ "type": "chatgpt", "loginId": "L1", "authUrl": "https://auth.openai.com/oauth/authorize?state=s" }),
+                ),
+                Some("chatgptDeviceCode") => Ok(
+                    json!({ "type": "chatgptDeviceCode", "loginId": "L2", "verificationUrl": "https://auth.openai.com/codex/device", "userCode": "ABCD-EFGH" }),
+                ),
                 _ => Err((-32602, "bad type".into())),
             },
             "account/login/cancel" => Ok(json!({ "status": "canceled" })),
             "account/logout" => Ok(json!({})),
-            "account/rateLimits/read" => Err((-32600, "codex account authentication required to read rate limits".into())),
+            "account/rateLimits/read" => Err((
+                -32600,
+                "codex account authentication required to read rate limits".into(),
+            )),
             _ => Err((-32601, "method not found".into())),
         }
     }
@@ -590,7 +654,10 @@ mod tests {
         let calls = s.calls.lock().unwrap().clone();
         assert_eq!(calls[0].0, "initialize");
         assert_eq!(calls[1].0, "initialized");
-        assert_eq!(calls[2], ("account/read".into(), json!({ "refreshToken": true })));
+        assert_eq!(
+            calls[2],
+            ("account/read".into(), json!({ "refreshToken": true }))
+        );
     }
 
     #[test]
@@ -612,11 +679,19 @@ mod tests {
     async fn browser_login_completes() {
         let s = fake::start(Box::new(standard));
         let start = start_login(&s.client, LoginMethod::Browser).await.unwrap();
-        assert!(matches!(&start, LoginStart::Browser { login_id, auth_url } if login_id == "L1" && auth_url.starts_with("https://")));
+        assert!(
+            matches!(&start, LoginStart::Browser { login_id, auth_url } if login_id == "L1" && auth_url.starts_with("https://"))
+        );
         // Unrelated notifications and other logins are skipped.
         s.notify("account/rateLimits/updated", json!({}));
-        s.notify("account/login/completed", json!({ "loginId": "OTHER", "success": false }));
-        s.notify("account/login/completed", json!({ "loginId": "L1", "success": true }));
+        s.notify(
+            "account/login/completed",
+            json!({ "loginId": "OTHER", "success": false }),
+        );
+        s.notify(
+            "account/login/completed",
+            json!({ "loginId": "L1", "success": true }),
+        );
         let cancel = tokio::sync::Notify::new();
         let out = wait_login(&s.client, "L1", Duration::from_secs(5), &cancel).await;
         assert_eq!(out, LoginOutcome::Success);
@@ -635,7 +710,10 @@ mod tests {
                 user_code: "ABCD-EFGH".into()
             }
         );
-        s.notify("account/login/completed", json!({ "loginId": "L2", "success": false, "error": "expired" }));
+        s.notify(
+            "account/login/completed",
+            json!({ "loginId": "L2", "success": false, "error": "expired" }),
+        );
         let cancel = tokio::sync::Notify::new();
         let out = wait_login(&s.client, "L2", Duration::from_secs(5), &cancel).await;
         assert_eq!(out, LoginOutcome::Failed(Some("expired".into())));
@@ -679,7 +757,10 @@ mod tests {
         assert!(res.unwrap_err().message.contains("exited"));
         assert!(rpc.next_notification().await.is_none());
         let cancel = tokio::sync::Notify::new();
-        assert_eq!(wait_login(&rpc, "L", Duration::from_secs(1), &cancel).await, LoginOutcome::Exited);
+        assert_eq!(
+            wait_login(&rpc, "L", Duration::from_secs(1), &cancel).await,
+            LoginOutcome::Exited
+        );
     }
 
     #[tokio::test]
@@ -701,19 +782,28 @@ mod tests {
     #[test]
     fn login_method_parse() {
         assert_eq!(LoginMethod::parse(None).unwrap(), LoginMethod::Browser);
-        assert_eq!(LoginMethod::parse(Some("device")).unwrap(), LoginMethod::Device);
+        assert_eq!(
+            LoginMethod::parse(Some("device")).unwrap(),
+            LoginMethod::Device
+        );
         assert!(LoginMethod::parse(Some("apiKey")).is_err());
     }
 
     #[test]
     fn codex_home_env_is_isolated() {
         let mut cmd = tokio::process::Command::new("true");
-        cmd.env("OPENAI_API_KEY", "x").env("CODEX_HOME", "/elsewhere");
+        cmd.env("OPENAI_API_KEY", "x")
+            .env("CODEX_HOME", "/elsewhere");
         apply_codex_home(&mut cmd, Some(Path::new("/acct")));
         let envs: HashMap<_, _> = cmd
             .as_std()
             .get_envs()
-            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
             .collect();
         assert_eq!(envs.get("CODEX_HOME"), Some(&Some("/acct".to_string())));
         assert_eq!(envs.get("OPENAI_API_KEY"), Some(&None));

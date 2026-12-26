@@ -13,17 +13,16 @@
 //!      organized by date, not project).
 //! Everything after parsing reuses the engine-agnostic core in [`sessions`].
 
-use super::sessions::{
-    emit_log_line, upsert_session_run_core, ParseState, SyncOutcome, TranscriptFormat,
-    UsageTotals,
-};
 #[cfg(test)]
 use super::sessions::ParsedTranscript;
+use super::sessions::{
+    emit_log_line, upsert_session_run_core, ParseState, SyncOutcome, TranscriptFormat, UsageTotals,
+};
 use crate::db::Db;
 use chrono::TimeZone;
 use serde_json::Value;
-use std::fs;
 use std::collections::HashMap;
+use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -53,20 +52,24 @@ static ACCOUNT_ROOTS: LazyLock<Mutex<Vec<(String, PathBuf)>>> = LazyLock::new(Mu
 /// `None`) and each managed account's own (`Some(id)`), existing ones only.
 /// Also refreshes the account list the sync lookups use.
 pub(crate) async fn codex_sessions_roots(db: &sqlx::SqlitePool) -> Vec<(Option<String>, PathBuf)> {
-    let accounts: Vec<(String, PathBuf)> =
-        sqlx::query_as::<_, (String, String)>("SELECT id, codex_home FROM codex_accounts ORDER BY created_at")
-            .fetch_all(db)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(_, home)| !home.trim().is_empty())
-            .map(|(id, home)| (id, PathBuf::from(home).join("sessions")))
-            .collect();
+    let accounts: Vec<(String, PathBuf)> = sqlx::query_as::<_, (String, String)>(
+        "SELECT id, codex_home FROM codex_accounts ORDER BY created_at",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|(_, home)| !home.trim().is_empty())
+    .map(|(id, home)| (id, PathBuf::from(home).join("sessions")))
+    .collect();
     *ACCOUNT_ROOTS.lock().unwrap_or_else(|e| e.into_inner()) = accounts.clone();
     roots_with(codex_sessions_root(), accounts)
 }
 
-fn roots_with(global: Option<PathBuf>, accounts: Vec<(String, PathBuf)>) -> Vec<(Option<String>, PathBuf)> {
+fn roots_with(
+    global: Option<PathBuf>,
+    accounts: Vec<(String, PathBuf)>,
+) -> Vec<(Option<String>, PathBuf)> {
     global
         .map(|g| (None, g))
         .into_iter()
@@ -78,8 +81,14 @@ fn roots_with(global: Option<PathBuf>, accounts: Vec<(String, PathBuf)>) -> Vec<
 /// [`codex_sessions_roots`] without the DB: the global store plus the account
 /// stores known from its last call.
 pub(crate) fn known_codex_sessions_roots() -> Vec<PathBuf> {
-    let accounts = ACCOUNT_ROOTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    roots_with(codex_sessions_root(), accounts).into_iter().map(|(_, root)| root).collect()
+    let accounts = ACCOUNT_ROOTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    roots_with(codex_sessions_root(), accounts)
+        .into_iter()
+        .map(|(_, root)| root)
+        .collect()
 }
 
 /// The managed account whose rollout store holds `file` (`None`: the global
@@ -197,8 +206,9 @@ pub(crate) fn codex_thread_files(root: &Path, session_id: &str) -> Vec<PathBuf> 
     let mut ids = std::collections::HashSet::from([session_id.to_string()]);
     loop {
         let before = children.len();
-        let (hit, rest): (Vec<_>, Vec<_>) =
-            children.into_iter().partition(|(_, _, parent)| ids.contains(parent));
+        let (hit, rest): (Vec<_>, Vec<_>) = children
+            .into_iter()
+            .partition(|(_, _, parent)| ids.contains(parent));
         children = rest;
         for (file, id, _) in hit {
             ids.insert(id);
@@ -216,7 +226,9 @@ fn all_rollout_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
@@ -345,10 +357,14 @@ fn convert_codex_line(st: &mut ParseState, v: &Value, project_path: &str, out: &
                             if st.first_message.is_none() {
                                 st.first_message = Some(text.to_string());
                             }
-                            emit_log_line(st, out, &serde_json::json!({
-                                "type": "user",
-                                "message": { "role": "user", "content": text },
-                            }));
+                            emit_log_line(
+                                st,
+                                out,
+                                &serde_json::json!({
+                                    "type": "user",
+                                    "message": { "role": "user", "content": text },
+                                }),
+                            );
                         }
                     }
                 }
@@ -357,11 +373,15 @@ fn convert_codex_line(st: &mut ParseState, v: &Value, project_path: &str, out: &
                         let text = text.trim();
                         if !text.is_empty() {
                             st.turn_count += 1;
-                            emit_log_line(st, out, &serde_json::json!({
-                                "type": "assistant",
-                                "message": { "role": "assistant",
-                                    "content": [{ "type": "text", "text": text }] },
-                            }));
+                            emit_log_line(
+                                st,
+                                out,
+                                &serde_json::json!({
+                                    "type": "assistant",
+                                    "message": { "role": "assistant",
+                                        "content": [{ "type": "text", "text": text }] },
+                                }),
+                            );
                         }
                     }
                 }
@@ -396,12 +416,16 @@ fn convert_codex_line(st: &mut ParseState, v: &Value, project_path: &str, out: &
                         .and_then(|s| serde_json::from_str(s).ok())
                         .unwrap_or(Value::Null);
                     let (tool_name, input) = map_function_call(name, &args);
-                    emit_log_line(st, out, &serde_json::json!({
-                        "type": "assistant",
-                        "message": { "role": "assistant", "content": [
-                            { "type": "tool_use", "id": call_id, "name": tool_name, "input": input }
-                        ] },
-                    }));
+                    emit_log_line(
+                        st,
+                        out,
+                        &serde_json::json!({
+                            "type": "assistant",
+                            "message": { "role": "assistant", "content": [
+                                { "type": "tool_use", "id": call_id, "name": tool_name, "input": input }
+                            ] },
+                        }),
+                    );
                 }
                 "function_call_output" => {
                     let call_id = p.get("call_id").and_then(|x| x.as_str()).unwrap_or("");
@@ -409,17 +433,23 @@ fn convert_codex_line(st: &mut ParseState, v: &Value, project_path: &str, out: &
                         .get("output")
                         .and_then(|x| x.as_str())
                         .map(str::to_string)
-                        .unwrap_or_else(|| p.get("output").map(|v| v.to_string()).unwrap_or_default());
+                        .unwrap_or_else(|| {
+                            p.get("output").map(|v| v.to_string()).unwrap_or_default()
+                        });
                     // Best-effort error flag from the shell exit footer.
                     let is_error = output.contains("exited with code")
                         && !output.contains("exited with code 0");
-                    emit_log_line(st, out, &serde_json::json!({
-                        "type": "user",
-                        "message": { "role": "user", "content": [
-                            { "type": "tool_result", "tool_use_id": call_id,
-                              "content": output, "is_error": is_error }
-                        ] },
-                    }));
+                    emit_log_line(
+                        st,
+                        out,
+                        &serde_json::json!({
+                            "type": "user",
+                            "message": { "role": "user", "content": [
+                                { "type": "tool_result", "tool_use_id": call_id,
+                                  "content": output, "is_error": is_error }
+                            ] },
+                        }),
+                    );
                 }
                 // message (duplicates event_msg text) and reasoning (encrypted)
                 // are intentionally skipped.
@@ -519,7 +549,9 @@ pub async fn reconcile_codex_sessions(
     // account's) from its newest rollout so the budget badge / settings panel
     // show a % even before the first live run.
     for (account_id, root) in roots {
-        if let Ok(Some(rl)) = super::sessions::blocking(move || latest_codex_rate_limits_any(&root)).await {
+        if let Ok(Some(rl)) =
+            super::sessions::blocking(move || latest_codex_rate_limits_any(&root)).await
+        {
             let key = super::codex_accounts::codex_plan_usage_key(account_id.as_deref());
             persist_codex_plan_usage_at(db.inner(), &key, &rl).await;
         }
@@ -539,7 +571,9 @@ pub async fn reconcile_codex_sessions(
 /// (`usedPercent`, `windowDurationMins`, `resetsAt`) and the rollout snake_case
 /// (`used_percent`, `window_minutes`, `resets_at`).
 fn cx_num(w: &Value, camel: &str, snake: &str) -> Option<f64> {
-    w.get(camel).and_then(|v| v.as_f64()).or_else(|| w.get(snake).and_then(|v| v.as_f64()))
+    w.get(camel)
+        .and_then(|v| v.as_f64())
+        .or_else(|| w.get(snake).and_then(|v| v.as_f64()))
 }
 
 /// Build a normalized plan-usage window `{ utilization, resets_at, status, status_at }`
@@ -570,7 +604,9 @@ pub(crate) fn codex_rate_limits_to_snapshot(rl: &Value) -> Option<Value> {
     let mut have = false;
 
     for key in ["primary", "secondary"] {
-        let Some(w) = rl.get(key).filter(|v| v.is_object()) else { continue };
+        let Some(w) = rl.get(key).filter(|v| v.is_object()) else {
+            continue;
+        };
         if cx_num(w, "usedPercent", "used_percent").is_none() {
             continue;
         }
@@ -673,13 +709,18 @@ pub(crate) fn tail_rate_limits(state: &mut RateLimitTail, file: &Path) -> Option
     let mut line = Vec::new();
     loop {
         line.clear();
-        let Ok(n) = reader.read_until(b'\n', &mut line) else { break };
+        let Ok(n) = reader.read_until(b'\n', &mut line) else {
+            break;
+        };
         // EOF, or a partial line the writer hasn't finished: stop before it.
         if n == 0 || line.last() != Some(&b'\n') {
             break;
         }
         state.offset += n as u64;
-        if let Some(rl) = std::str::from_utf8(&line).ok().and_then(rate_limits_from_line) {
+        if let Some(rl) = std::str::from_utf8(&line)
+            .ok()
+            .and_then(rate_limits_from_line)
+        {
             latest = Some(rl);
         }
     }
@@ -713,7 +754,11 @@ fn latest_codex_rate_limits_any(root: &Path) -> Option<Value> {
 /// Persist a codex RateLimitSnapshot as the latest state under `key`
 /// (`plan_usage_codex`, or an account's `plan_usage_codex:<id>`). No-op
 /// (returns false) when the snapshot has no usable window.
-pub(crate) async fn persist_codex_plan_usage_at(db_pool: &sqlx::SqlitePool, key: &str, rl: &Value) -> bool {
+pub(crate) async fn persist_codex_plan_usage_at(
+    db_pool: &sqlx::SqlitePool,
+    key: &str,
+    rl: &Value,
+) -> bool {
     let Some(snapshot) = codex_rate_limits_to_snapshot(rl) else {
         return false;
     };
@@ -732,7 +777,11 @@ mod tests {
 
     fn temp_file(name: &str, content: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
-        p.push(format!("devdy_codex_test_{}_{}.jsonl", name, std::process::id()));
+        p.push(format!(
+            "devdy_codex_test_{}_{}.jsonl",
+            name,
+            std::process::id()
+        ));
         let mut f = fs::File::create(&p).unwrap();
         f.write_all(content.as_bytes()).unwrap();
         p
@@ -772,26 +821,42 @@ mod tests {
 
     const CODEX_PARTS: [&str; 3] = [
         concat!(
-            r#"{"type":"session_meta","payload":{"cwd":"{CWD}","id":"s1","model":"gpt-x"}}"#, "\n",
-            r#"{"type":"event_msg","payload":{"type":"user_message","message":"<session-framing>\nseed\n</session-framing>\n\nSửa lỗi"}}"#, "\n",
-            r#"{"type":"response_item","payload":{"type":"reasoning","encrypted_content":"zzz"}}"#, "\n",
-            r#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":"{\"cmd\":\"ls\"}"}}"#, "\n",
-            r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"exited with code 1"}}"#, "\n",
-            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":30,"reasoning_output_tokens":5}}}}"#, "\n",
-            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Xong ✅"}}"#, "\n",
+            r#"{"type":"session_meta","payload":{"cwd":"{CWD}","id":"s1","model":"gpt-x"}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"<session-framing>\nseed\n</session-framing>\n\nSửa lỗi"}}"#,
+            "\n",
+            r#"{"type":"response_item","payload":{"type":"reasoning","encrypted_content":"zzz"}}"#,
+            "\n",
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":"{\"cmd\":\"ls\"}"}}"#,
+            "\n",
+            r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"exited with code 1"}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":30,"reasoning_output_tokens":5}}}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Xong ✅"}}"#,
+            "\n",
         ),
         concat!(
-            r#"{"type":"turn_context","payload":{"cwd":"{CWD}","model":"gpt-y"}}"#, "\n",
-            r#"{"type":"event_msg","payload":{"type":"user_message","message":"Thêm test"}}"#, "\n",
-            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":300,"cached_input_tokens":200,"output_tokens":60,"reasoning_output_tokens":0}}}}"#, "\n",
-            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Đã thêm"}}"#, "\n",
+            r#"{"type":"turn_context","payload":{"cwd":"{CWD}","model":"gpt-y"}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"Thêm test"}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":300,"cached_input_tokens":200,"output_tokens":60,"reasoning_output_tokens":0}}}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Đã thêm"}}"#,
+            "\n",
         ),
         concat!(
-            r#"{"type":"session_meta","payload":{"cwd":"{CWD}","id":"s1"}}"#, "\n",
-            r#"{"type":"event_msg","payload":{"type":"user_message","message":"Other"}}"#, "\n",
-            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"input_tokens":5,"output_tokens":5}}}"#, "\n",
-            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Ok"}}"#, "\n",
-            r#"{"type":"event_msg","payload":{"type":"user_message","message":"More"}}"#, "\n",
+            r#"{"type":"session_meta","payload":{"cwd":"{CWD}","id":"s1"}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"Other"}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"input_tokens":5,"output_tokens":5}}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Ok"}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"More"}}"#,
+            "\n",
         ),
     ];
 
@@ -805,7 +870,15 @@ mod tests {
         let p = parse_codex_rollout(&f, "/proj").unwrap();
         assert_eq!(p.turn_count, 2);
         // The last cumulative token_count wins.
-        assert_eq!(p.usage, UsageTotals { input: 100, output: 60, cache_creation: 0, cache_read: 200 });
+        assert_eq!(
+            p.usage,
+            UsageTotals {
+                input: 100,
+                output: 60,
+                cache_creation: 0,
+                cache_read: 200
+            }
+        );
         assert_eq!(p.title, "Sửa lỗi");
         let _ = fs::remove_file(&f);
     }
@@ -854,9 +927,15 @@ mod tests {
         assert_eq!(snap["rate_limits_available"], true);
         assert_eq!(snap["windows"]["five_hour"]["utilization"], 12.0);
         assert_eq!(snap["windows"]["seven_day"]["utilization"], 38.0);
-        assert_eq!(snap["windows"]["seven_day_opus"]["utilization"], Value::Null);
+        assert_eq!(
+            snap["windows"]["seven_day_opus"]["utilization"],
+            Value::Null
+        );
         // resets_at converted from unix seconds to RFC3339.
-        assert!(snap["windows"]["seven_day"]["resets_at"].as_str().unwrap().starts_with("20"));
+        assert!(snap["windows"]["seven_day"]["resets_at"]
+            .as_str()
+            .unwrap()
+            .starts_with("20"));
     }
 
     #[test]
@@ -891,7 +970,14 @@ mod tests {
 
     #[test]
     fn tail_rate_limits_reads_only_appended_lines() {
-        let f = temp_file("tail", &format!("{}\n{}\n", ROLLOUT.lines().next().unwrap(), token_count(10.0)));
+        let f = temp_file(
+            "tail",
+            &format!(
+                "{}\n{}\n",
+                ROLLOUT.lines().next().unwrap(),
+                token_count(10.0)
+            ),
+        );
         let mut st = RateLimitTail::default();
         assert_eq!(pct(&tail_rate_limits(&mut st, &f).unwrap()), 10.0);
         // Nothing appended → nothing new (the caller keeps its last snapshot).
@@ -899,7 +985,11 @@ mod tests {
 
         // Append a non-rate-limit line and two token_counts: the newest wins.
         let mut h = fs::OpenOptions::new().append(true).open(&f).unwrap();
-        writeln!(h, r#"{{"type":"event_msg","payload":{{"type":"agent_message","message":"x"}}}}"#).unwrap();
+        writeln!(
+            h,
+            r#"{{"type":"event_msg","payload":{{"type":"agent_message","message":"x"}}}}"#
+        )
+        .unwrap();
         writeln!(h, "{}", token_count(20.0)).unwrap();
         writeln!(h, "{}", token_count(30.0)).unwrap();
         assert_eq!(pct(&tail_rate_limits(&mut st, &f).unwrap()), 30.0);
@@ -925,7 +1015,10 @@ mod tests {
 
     #[test]
     fn tail_rate_limits_restarts_on_truncate_and_replace() {
-        let f = temp_file("tail_trunc", &format!("{}\n{}\n", token_count(10.0), token_count(11.0)));
+        let f = temp_file(
+            "tail_trunc",
+            &format!("{}\n{}\n", token_count(10.0), token_count(11.0)),
+        );
         let mut st = RateLimitTail::default();
         assert_eq!(pct(&tail_rate_limits(&mut st, &f).unwrap()), 11.0);
 
@@ -935,7 +1028,16 @@ mod tests {
 
         // Replaced by a new (longer) file under the same path → new inode, from 0.
         let tmp = f.with_extension("new");
-        fs::write(&tmp, format!("{}\n{}\n{}\n", token_count(1.0), token_count(2.0), token_count(7.0))).unwrap();
+        fs::write(
+            &tmp,
+            format!(
+                "{}\n{}\n{}\n",
+                token_count(1.0),
+                token_count(2.0),
+                token_count(7.0)
+            ),
+        )
+        .unwrap();
         fs::rename(&tmp, &f).unwrap();
         assert_eq!(pct(&tail_rate_limits(&mut st, &f).unwrap()), 7.0);
         let _ = fs::remove_file(&f);
@@ -943,7 +1045,8 @@ mod tests {
 
     #[test]
     fn thread_id_from_rollout_name_parses_suffix() {
-        let p = Path::new("/x/rollout-2025-05-07T17-24-21-5973b6c0-94b8-487b-a530-2aeb6098ae0e.jsonl");
+        let p =
+            Path::new("/x/rollout-2025-05-07T17-24-21-5973b6c0-94b8-487b-a530-2aeb6098ae0e.jsonl");
         assert_eq!(
             thread_id_from_rollout_name(p).as_deref(),
             Some("5973b6c0-94b8-487b-a530-2aeb6098ae0e")

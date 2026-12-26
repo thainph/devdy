@@ -714,6 +714,23 @@ pub fn begin(run_id: &str, engine: &str) {
     });
 }
 
+/// A partial-message delta (`stream_event`) of `run_id`: it only moves the
+/// activity stamp, exactly as [`observe`] would fold it in — without needing
+/// the line parsed.
+pub fn observe_delta(run_id: &str) {
+    let now = Utc::now();
+    with_store(|m| match m.get_mut(run_id) {
+        Some(a) => a.last_event_at = Some(now),
+        None => {
+            let a = RunActivity {
+                last_event_at: Some(now),
+                ..RunActivity::default()
+            };
+            m.insert(run_id.to_string(), a);
+        }
+    });
+}
+
 /// Fold one parsed stdout line of `run_id` in.
 pub fn observe(run_id: &str, v: &Value) {
     let now = Utc::now();
@@ -1168,9 +1185,15 @@ mod tests {
     fn model_comes_from_system_init() {
         let mut a = RunActivity::new("claude");
         assert_eq!(a.model, None);
-        a.observe(&json!({"type": "system", "subtype": "init", "model": ""}), at(0, 0));
+        a.observe(
+            &json!({"type": "system", "subtype": "init", "model": ""}),
+            at(0, 0),
+        );
         assert_eq!(a.model, None);
-        a.observe(&json!({"type": "system", "subtype": "init", "model": "claude-opus-4-8"}), at(0, 1));
+        a.observe(
+            &json!({"type": "system", "subtype": "init", "model": "claude-opus-4-8"}),
+            at(0, 1),
+        );
         assert_eq!(a.model.as_deref(), Some("claude-opus-4-8"));
     }
 

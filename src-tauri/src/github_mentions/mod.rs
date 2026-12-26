@@ -372,7 +372,11 @@ async fn accounts(db: &Db) -> Result<Vec<Account>, String> {
     .map_err(|e| e.to_string())?;
     Ok(rows
         .iter()
-        .map(|r| Account { id: r.get("id"), label: r.get("label"), login: r.get("username") })
+        .map(|r| Account {
+            id: r.get("id"),
+            label: r.get("label"),
+            login: r.get("username"),
+        })
         .filter(|a| secrets::has_account_pat(&a.id))
         .collect())
 }
@@ -396,7 +400,11 @@ fn account_items_from_memo(
                 if muted.mutes(thread_key, &item.owner, &item.repo) {
                     return None;
                 }
-                if item.answered_at.as_deref().is_some_and(|a| a < answered_cutoff) {
+                if item
+                    .answered_at
+                    .as_deref()
+                    .is_some_and(|a| a < answered_cutoff)
+                {
                     return None;
                 }
                 if dismissed.contains(&dismiss_key(item)) {
@@ -416,9 +424,18 @@ fn next_link(headers: &reqwest::header::HeaderMap) -> Option<String> {
     // Format: `<url>; rel="next", <url>; rel="last"`
     link.split(',').find_map(|part| {
         let mut it = part.splitn(2, ';');
-        let url = it.next()?.trim().trim_start_matches('<').trim_end_matches('>').to_string();
+        let url = it
+            .next()?
+            .trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .to_string();
         let rel = it.next()?.trim();
-        if rel.contains(r#"rel="next""#) { Some(url) } else { None }
+        if rel.contains(r#"rel="next""#) {
+            Some(url)
+        } else {
+            None
+        }
     })
 }
 
@@ -448,7 +465,12 @@ async fn fetch_notifications_raw(
         .header("User-Agent", "devdy/github-mentions")
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
-        .query(&[("participating", "true"), ("all", "true"), ("since", since), ("per_page", "100")]);
+        .query(&[
+            ("participating", "true"),
+            ("all", "true"),
+            ("since", since),
+            ("per_page", "100"),
+        ]);
     if let Some(lm) = last_modified {
         req = req.header("If-Modified-Since", lm);
     }
@@ -461,8 +483,16 @@ async fn fetch_notifications_raw(
         return Err(format!("GitHub notifications API: {status}"));
     }
     // Capture headers before consuming the body.
-    let new_last_modified = resp.headers().get("Last-Modified").and_then(|v| v.to_str().ok()).map(str::to_string);
-    let poll_interval_secs: Option<u64> = resp.headers().get("X-Poll-Interval").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
+    let new_last_modified = resp
+        .headers()
+        .get("Last-Modified")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let poll_interval_secs: Option<u64> = resp
+        .headers()
+        .get("X-Poll-Interval")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok());
     let mut next_url = next_link(resp.headers());
     let mut all: Vec<Notification> = resp.json().await.map_err(|e| e.to_string())?;
 
@@ -517,8 +547,15 @@ fn now_rfc3339() -> String {
 
 /// What the thread settles on its own: open / closed / merged, who opened it,
 /// and whether the user acknowledged the trigger with a reaction.
-async fn read_signals(client: &octocrab::Octocrab, acct: &Account, item: &mut MentionItem) -> Result<(), String> {
-    let Some(number) = item.number.filter(|_| item.kind == "Issue" || item.kind == "PullRequest") else {
+async fn read_signals(
+    client: &octocrab::Octocrab,
+    acct: &Account,
+    item: &mut MentionItem,
+) -> Result<(), String> {
+    let Some(number) = item
+        .number
+        .filter(|_| item.kind == "Issue" || item.kind == "PullRequest")
+    else {
         return Ok(());
     };
     let base = format!("/repos/{}/{}", item.owner, item.repo);
@@ -526,14 +563,21 @@ async fn read_signals(client: &octocrab::Octocrab, acct: &Account, item: &mut Me
         .get::<GhIssue, _, ()>(format!("{base}/issues/{number}"), None)
         .await
         .map_err(|e| e.to_string())?;
-    item.state = if issue.pull_request.as_ref().is_some_and(|p| p.merged_at.is_some()) {
+    item.state = if issue
+        .pull_request
+        .as_ref()
+        .is_some_and(|p| p.merged_at.is_some())
+    {
         "merged".into()
     } else if issue.state == "closed" {
         "closed".into()
     } else {
         "open".into()
     };
-    item.user_is_author = issue.user.as_ref().is_some_and(|u| u.login.eq_ignore_ascii_case(&acct.login));
+    item.user_is_author = issue
+        .user
+        .as_ref()
+        .is_some_and(|u| u.login.eq_ignore_ascii_case(&acct.login));
     let route = item.trigger.as_ref().and_then(|t| match t.source.as_str() {
         "comment" => Some(format!("{base}/issues/comments/{}/reactions", t.id)),
         "review_comment" => Some(format!("{base}/pulls/comments/{}/reactions", t.id)),
@@ -543,7 +587,10 @@ async fn read_signals(client: &octocrab::Octocrab, acct: &Account, item: &mut Me
     if let (Some(route), "open") = (route, item.state.as_str()) {
         let reactions = get_all::<GhReaction>(client, &route, &[("per_page", "100")]).await?;
         item.reacted = reactions.iter().any(|r| {
-            triage::acknowledges(&r.content) && r.user.as_ref().is_some_and(|u| u.login.eq_ignore_ascii_case(&acct.login))
+            triage::acknowledges(&r.content)
+                && r.user
+                    .as_ref()
+                    .is_some_and(|u| u.login.eq_ignore_ascii_case(&acct.login))
         });
     }
     item.checked_at = now_rfc3339();
@@ -619,7 +666,12 @@ async fn thread_comments(
                     created_at: c.created_at,
                     review_comment,
                     path: c.path,
-                    source: if review_comment { "review_comment" } else { "comment" }.into(),
+                    source: if review_comment {
+                        "review_comment"
+                    } else {
+                        "comment"
+                    }
+                    .into(),
                 }),
             ));
         }
@@ -627,13 +679,20 @@ async fn thread_comments(
     // Submitted reviews: the user's own (often empty) one answers; a review
     // summary by someone else can carry the mention (answered in the PR thread).
     for r in reviews {
-        let (Some(user), Some(at)) = (r.user, r.submitted_at) else { continue };
+        let (Some(user), Some(at)) = (r.user, r.submitted_at) else {
+            continue;
+        };
         if at.as_str() < since {
             continue;
         }
         let body = r.body.unwrap_or_default();
         out.push((
-            Comment { author: user.login.clone(), bot: is_bot(&user), body: body.clone(), created_at: at.clone() },
+            Comment {
+                author: user.login.clone(),
+                bot: is_bot(&user),
+                body: body.clone(),
+                created_at: at.clone(),
+            },
             Some(MentionComment {
                 id: r.id,
                 author_login: user.login,
@@ -664,7 +723,12 @@ async fn build_item(
     let repo = n.repository.name.clone();
     let is_discussion = n.subject.kind == "Discussion";
     // A discussion's number is not an issue number: no AI check there.
-    let number = n.subject.url.as_deref().and_then(number_from_url).filter(|_| !is_discussion);
+    let number = n
+        .subject
+        .url
+        .as_deref()
+        .and_then(number_from_url)
+        .filter(|_| !is_discussion);
     let is_pr = n.subject.kind == "PullRequest";
     let base_item = |html_url: String| MentionItem {
         key: format!("{}:{}", acct.id, n.id),
@@ -725,19 +789,31 @@ async fn build_item(
     let mut description = String::new();
     if found.is_none() && n.reason == "mention" {
         let route = format!("/repos/{owner}/{repo}/issues/{number}");
-        let issue = client.get::<GhIssue, _, ()>(&route, None).await.map_err(|e| e.to_string())?;
+        let issue = client
+            .get::<GhIssue, _, ()>(&route, None)
+            .await
+            .map_err(|e| e.to_string())?;
         let body = issue.body.clone().unwrap_or_default();
         description = body.clone();
         if mentions_login(&body, &acct.login) {
-            if let Some(user) = issue.user.filter(|u| !u.login.eq_ignore_ascii_case(&acct.login)) {
+            if let Some(user) = issue
+                .user
+                .filter(|u| !u.login.eq_ignore_ascii_case(&acct.login))
+            {
                 let mine_after = plain
                     .iter()
-                    .filter(|c| c.author.eq_ignore_ascii_case(&acct.login) && c.created_at > issue.created_at)
+                    .filter(|c| {
+                        c.author.eq_ignore_ascii_case(&acct.login)
+                            && c.created_at > issue.created_at
+                    })
                     .map(|c| c.created_at.clone())
                     .next_back();
                 found = Some(Trigger {
                     index: usize::MAX,
-                    newer_comments: plain.iter().filter(|c| !c.author.eq_ignore_ascii_case(&acct.login)).count() as u32,
+                    newer_comments: plain
+                        .iter()
+                        .filter(|c| !c.author.eq_ignore_ascii_case(&acct.login))
+                        .count() as u32,
                     answered_at: mine_after,
                 });
                 body_trigger = Some(MentionComment {
@@ -759,7 +835,11 @@ async fn build_item(
     let (trigger, trigger_body, after) = if t.index == usize::MAX {
         (body_trigger, description, &plain[..])
     } else {
-        (comments[t.index].1.clone(), plain[t.index].body.clone(), &plain[t.index + 1..])
+        (
+            comments[t.index].1.clone(),
+            plain[t.index].body.clone(),
+            &plain[t.index + 1..],
+        )
     };
     let answered = t.answered_at.is_some();
     let mut item = base_item(html_url);
@@ -769,11 +849,18 @@ async fn build_item(
     item.answered_at = t.answered_at;
     item.audience = triage::handles(&trigger_body).len() as u32;
     item.cc = triage::is_cc(&trigger_body, &acct.login);
-    let others: Vec<&Comment> =
-        after.iter().filter(|c| !c.bot && !c.body.trim().is_empty() && !c.author.eq_ignore_ascii_case(&acct.login)).collect();
+    let others: Vec<&Comment> = after
+        .iter()
+        .filter(|c| {
+            !c.bot && !c.body.trim().is_empty() && !c.author.eq_ignore_ascii_case(&acct.login)
+        })
+        .collect();
     item.later = others[others.len().saturating_sub(LATER_KEPT)..]
         .iter()
-        .map(|c| LaterComment { author_login: c.author.clone(), body: truncate_chars(&c.body, LATER_CHARS) })
+        .map(|c| LaterComment {
+            author_login: c.author.clone(),
+            body: truncate_chars(&c.body, LATER_CHARS),
+        })
         .collect();
     if !answered {
         if let Err(e) = read_signals(client, acct, &mut item).await {
@@ -795,11 +882,11 @@ async fn memo_item(
     answered_cutoff: &str,
 ) -> Option<MentionItem> {
     let memo_key = format!("{}:{}", acct.id, n.id);
-    let hit = state()
-        .threads
-        .lock()
-        .ok()
-        .and_then(|m| m.get(&memo_key).filter(|(at, _)| *at == n.updated_at).map(|(_, item)| item.clone()));
+    let hit = state().threads.lock().ok().and_then(|m| {
+        m.get(&memo_key)
+            .filter(|(at, _)| *at == n.updated_at)
+            .map(|(_, item)| item.clone())
+    });
     let item = match hit {
         Some(Some(mut i)) => {
             i.unread = n.unread;
@@ -834,7 +921,11 @@ async fn memo_item(
             }
         }
     };
-    item.filter(|i| !i.answered_at.as_deref().is_some_and(|a| a < answered_cutoff))
+    item.filter(|i| {
+        !i.answered_at
+            .as_deref()
+            .is_some_and(|a| a < answered_cutoff)
+    })
 }
 
 /// Returned by `fetch_account`: either fresh items (200) or cached items (304).
@@ -852,8 +943,10 @@ async fn fetch_account(
     lookback_days: i64,
 ) -> Result<FetchAccountResult, String> {
     let now = chrono::Utc::now();
-    let since = (now - chrono::Duration::days(lookback_days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let answered_cutoff = (now - chrono::Duration::days(ANSWERED_KEEP_DAYS.min(lookback_days))).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let since = (now - chrono::Duration::days(lookback_days))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let answered_cutoff = (now - chrono::Duration::days(ANSWERED_KEEP_DAYS.min(lookback_days)))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
     let lm_key = format!("{LAST_MODIFIED_KEY_PREFIX}{}", acct.id);
     let last_modified = setting(db, &lm_key).await;
@@ -875,14 +968,18 @@ async fn fetch_account(
             }
         }
     }
-    let fetch_result = fetch_result.ok_or_else(|| last_err.unwrap_or_else(|| "GitHub notifications failed".into()))?;
+    let fetch_result = fetch_result
+        .ok_or_else(|| last_err.unwrap_or_else(|| "GitHub notifications failed".into()))?;
 
     // 304: nothing changed from GitHub — apply the same filters as the 200 path
     // (muted repos, answered cutoff, dismissed) using the in-memory thread memo.
     let Some((mut notifications, new_last_modified, poll_interval_secs)) = fetch_result else {
-        return Ok(FetchAccountResult::NotModified(
-            account_items_from_memo(&acct.id, dismissed, muted, &answered_cutoff),
-        ));
+        return Ok(FetchAccountResult::NotModified(account_items_from_memo(
+            &acct.id,
+            dismissed,
+            muted,
+            &answered_cutoff,
+        )));
     };
 
     // Persist the new Last-Modified and X-Poll-Interval when present.
@@ -897,11 +994,18 @@ async fn fetch_account(
     // Muted threads / repos are dropped before their comments are read.
     notifications.retain(|n| {
         REASONS.contains(&n.reason.as_str())
-            && !muted.mutes(&format!("{}:{}", acct.id, n.id), &n.repository.owner.login, &n.repository.name)
+            && !muted.mutes(
+                &format!("{}:{}", acct.id, n.id),
+                &n.repository.owner.login,
+                &n.repository.name,
+            )
     });
     notifications.truncate(MAX_THREADS);
     // Forget threads of this account that left the window.
-    let live: HashSet<String> = notifications.iter().map(|n| format!("{}:{}", acct.id, n.id)).collect();
+    let live: HashSet<String> = notifications
+        .iter()
+        .map(|n| format!("{}:{}", acct.id, n.id))
+        .collect();
     let prefix = format!("{}:", acct.id);
     if let Ok(mut m) = state().threads.lock() {
         m.retain(|k, _| !k.starts_with(&prefix) || live.contains(k));
@@ -914,14 +1018,21 @@ async fn fetch_account(
         .collect()
         .await;
     Ok(FetchAccountResult::Fresh(
-        items.into_iter().filter(|i| !dismissed.contains(&dismiss_key(i))).collect(),
+        items
+            .into_iter()
+            .filter(|i| !dismissed.contains(&dismiss_key(i)))
+            .collect(),
     ))
 }
 
 /// What "Ignore" remembers: the thread plus the comment waiting for an answer,
 /// so a later mention on the same thread shows up again.
 fn dismiss_key(item: &MentionItem) -> String {
-    let trigger = item.trigger.as_ref().map(|t| t.id.to_string()).unwrap_or_else(|| item.updated_at.clone());
+    let trigger = item
+        .trigger
+        .as_ref()
+        .map(|t| t.id.to_string())
+        .unwrap_or_else(|| item.updated_at.clone());
     format!("{}:{}", item.key, trigger)
 }
 
@@ -931,7 +1042,12 @@ async fn fetch_all(db: &Db) -> Result<MentionsResult, String> {
     let muted = MuteSet::from(&load_muted(db).await);
     restore_threads(db).await;
     let lookback = lookback_days(db).await;
-    let results = futures_util::future::join_all(accounts.iter().map(|a| fetch_account(a, db, &dismissed, &muted, lookback))).await;
+    let results = futures_util::future::join_all(
+        accounts
+            .iter()
+            .map(|a| fetch_account(a, db, &dismissed, &muted, lookback)),
+    )
+    .await;
 
     let mut out = MentionsResult::default();
     let mut seen = HashSet::new();
@@ -941,7 +1057,13 @@ async fn fetch_all(db: &Db) -> Result<MentionsResult, String> {
             Ok(FetchAccountResult::Fresh(items)) => {
                 any_fresh = true;
                 for item in items {
-                    let thread = format!("{}/{}#{:?}:{:?}", item.owner, item.repo, item.number, item.trigger.as_ref().map(|t| t.id));
+                    let thread = format!(
+                        "{}/{}#{:?}:{:?}",
+                        item.owner,
+                        item.repo,
+                        item.number,
+                        item.trigger.as_ref().map(|t| t.id)
+                    );
                     if seen.insert(thread.to_lowercase()) {
                         out.items.push(item);
                     }
@@ -949,7 +1071,13 @@ async fn fetch_all(db: &Db) -> Result<MentionsResult, String> {
             }
             Ok(FetchAccountResult::NotModified(items)) => {
                 for item in items {
-                    let thread = format!("{}/{}#{:?}:{:?}", item.owner, item.repo, item.number, item.trigger.as_ref().map(|t| t.id));
+                    let thread = format!(
+                        "{}/{}#{:?}:{:?}",
+                        item.owner,
+                        item.repo,
+                        item.number,
+                        item.trigger.as_ref().map(|t| t.id)
+                    );
                     if seen.insert(thread.to_lowercase()) {
                         out.items.push(item);
                     }
@@ -969,8 +1097,14 @@ async fn fetch_all(db: &Db) -> Result<MentionsResult, String> {
     }
     enrich(db, &mut out.items).await;
     categorize(db, &mut out.items).await;
-    let at = |i: &MentionItem| i.trigger.as_ref().map(|t| t.created_at.clone()).unwrap_or_else(|| i.updated_at.clone());
-    out.items.sort_by(|a, b| a.answered.cmp(&b.answered).then_with(|| at(b).cmp(&at(a))));
+    let at = |i: &MentionItem| {
+        i.trigger
+            .as_ref()
+            .map(|t| t.created_at.clone())
+            .unwrap_or_else(|| i.updated_at.clone())
+    };
+    out.items
+        .sort_by(|a, b| a.answered.cmp(&b.answered).then_with(|| at(b).cmp(&at(a))));
     Ok(out)
 }
 
@@ -989,8 +1123,15 @@ async fn enrich(db: &Db, items: &mut [MentionItem]) {
     .await
     {
         for row in rows {
-            let key = (row.get::<String, _>("owner").to_lowercase(), row.get::<String, _>("repo").to_lowercase());
-            repos.entry(key).or_insert((row.get("repo_id"), row.get("project_id"), row.get("project_name")));
+            let key = (
+                row.get::<String, _>("owner").to_lowercase(),
+                row.get::<String, _>("repo").to_lowercase(),
+            );
+            repos.entry(key).or_insert((
+                row.get("repo_id"),
+                row.get("project_id"),
+                row.get("project_name"),
+            ));
         }
     }
     let links = load_run_links(db).await;
@@ -1000,12 +1141,16 @@ async fn enrich(db: &Db, items: &mut [MentionItem]) {
         item.project_name = None;
         item.existing_run_id = None;
         item.existing_run_status = None;
-        if let Some((repo_id, project_id, name)) = repos.get(&(item.owner.to_lowercase(), item.repo.to_lowercase())) {
+        if let Some((repo_id, project_id, name)) =
+            repos.get(&(item.owner.to_lowercase(), item.repo.to_lowercase()))
+        {
             item.repo_id = Some(repo_id.clone());
             item.project_id = Some(project_id.clone());
             item.project_name = Some(name.clone());
         }
-        let Some(run_id) = links.get(&item.key) else { continue };
+        let Some(run_id) = links.get(&item.key) else {
+            continue;
+        };
         // A deleted session no longer counts.
         let status = sqlx::query_scalar::<_, String>("SELECT status FROM runs WHERE id = ?")
             .bind(run_id)
@@ -1036,7 +1181,10 @@ struct Verdict {
 }
 
 async fn load_pairs<T: serde::de::DeserializeOwned>(db: &Db, key: &str) -> Vec<(String, T)> {
-    setting(db, key).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    setting(db, key)
+        .await
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
 }
 
 /// Insert / replace entries, dropping the oldest past `max`.
@@ -1061,16 +1209,24 @@ async fn save_pairs<T: Serialize + serde::de::DeserializeOwned>(
 
 /// Sort every item (see the module doc for the order of precedence).
 async fn categorize(db: &Db, items: &mut [MentionItem]) {
-    let overrides: HashMap<String, String> = load_pairs(db, OVERRIDES_KEY).await.into_iter().collect();
+    let overrides: HashMap<String, String> =
+        load_pairs(db, OVERRIDES_KEY).await.into_iter().collect();
     let verdicts: HashMap<String, Verdict> = load_pairs(db, TRIAGE_KEY).await.into_iter().collect();
-    let pending = state().triage_keys.lock().map(|s| s.clone()).unwrap_or_default();
+    let pending = state()
+        .triage_keys
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
     for item in items.iter_mut() {
         let verdict = verdicts.get(&triage_key(item));
         item.summary = verdict.map(|v| v.summary.clone()).filter(|s| !s.is_empty());
         item.triage_pending = pending.contains(&item.key);
         let (category, source, reason): (&str, &str, Option<&str>) = if item.answered {
             (triage::DONE, "rule", Some("answered"))
-        } else if let Some(c) = overrides.get(&dismiss_key(item)).filter(|c| triage::CATEGORIES.contains(&c.as_str())) {
+        } else if let Some(c) = overrides
+            .get(&dismiss_key(item))
+            .filter(|c| triage::CATEGORIES.contains(&c.as_str()))
+        {
             (c.as_str(), "user", None)
         } else if let Some(r) = triage::hard_rule(&item.state, item.reacted) {
             (triage::DONE, "rule", Some(r))
@@ -1099,11 +1255,16 @@ fn needs_ai(item: &MentionItem) -> bool {
         .is_some_and(|at| at.elapsed() < TRIAGE_RETRY_AFTER);
     item.trigger.is_some()
         && !failed
-        && (item.category_source == "auto" || (item.category_source == "rule" && matches!(item.category_reason.as_deref(), Some("cc" | "crowd"))))
+        && (item.category_source == "auto"
+            || (item.category_source == "rule"
+                && matches!(item.category_reason.as_deref(), Some("cc" | "crowd"))))
 }
 
 async fn ai_triage_enabled(db: &Db) -> bool {
-    setting(db, AI_TRIAGE_KEY).await.map(|v| v.trim() != "false").unwrap_or(true)
+    setting(db, AI_TRIAGE_KEY)
+        .await
+        .map(|v| v.trim() != "false")
+        .unwrap_or(true)
 }
 
 /// Its own warm engine (one fresh session per prompt), so sorting never queues
@@ -1111,11 +1272,20 @@ async fn ai_triage_enabled(db: &Db) -> bool {
 fn triage_engine() -> &'static TranslateState {
     static S: std::sync::OnceLock<TranslateState> = std::sync::OnceLock::new();
     S.get_or_init(|| {
-        TranslateState::default().with_recycle_after(1).silent().tracked_as(crate::procs::ProcKind::FocusAi)
+        TranslateState::default()
+            .with_recycle_after(1)
+            .silent()
+            .tracked_as(crate::procs::ProcKind::FocusAi)
     })
 }
 
-async fn complete(app: &AppHandle, db: &Db, prompt: String, engine: &str, model: &str) -> Result<String, String> {
+async fn complete(
+    app: &AppHandle,
+    db: &Db,
+    prompt: String,
+    engine: &str,
+    model: &str,
+) -> Result<String, String> {
     let st = triage_engine();
     let (turn, rx) = submit_prompt_as(app, db, st, prompt, engine, model).await?;
     let mut rx = rx.ok_or("no result channel")?;
@@ -1178,7 +1348,9 @@ pub fn spawn_triage(app: AppHandle, db: Db) {
 }
 
 async fn run_triage(app: &AppHandle, db: &Db) {
-    let todo: Vec<MentionItem> = cached().map(|c| c.result.items.into_iter().filter(needs_ai).collect()).unwrap_or_default();
+    let todo: Vec<MentionItem> = cached()
+        .map(|c| c.result.items.into_iter().filter(needs_ai).collect())
+        .unwrap_or_default();
     if todo.is_empty() {
         return;
     }
@@ -1189,7 +1361,9 @@ async fn run_triage(app: &AppHandle, db: &Db) {
 
     let (engine, model) = crate::commands::settings::resolve_default_engine_model(db).await;
     // Summaries are for reading, like translations: written in the translate target language.
-    let lang = crate::commands::translate::load_default_target(db).await.unwrap_or_else(|_| "vi".into());
+    let lang = crate::commands::translate::load_default_target(db)
+        .await
+        .unwrap_or_else(|_| "vi".into());
     let mut by_login: HashMap<String, Vec<MentionItem>> = HashMap::new();
     for i in todo {
         by_login.entry(i.account_login.clone()).or_default().push(i);
@@ -1205,10 +1379,22 @@ async fn run_triage(app: &AppHandle, db: &Db) {
                     repo: format!("{}/{}", i.owner, i.repo),
                     title: i.title.clone(),
                     user_is_author: i.user_is_author,
-                    trigger_author: i.trigger.as_ref().map(|t| t.author_login.clone()).unwrap_or_default(),
-                    trigger_body: i.trigger.as_ref().map(|t| t.body.clone()).unwrap_or_default(),
+                    trigger_author: i
+                        .trigger
+                        .as_ref()
+                        .map(|t| t.author_login.clone())
+                        .unwrap_or_default(),
+                    trigger_body: i
+                        .trigger
+                        .as_ref()
+                        .map(|t| t.body.clone())
+                        .unwrap_or_default(),
                     file: i.trigger.as_ref().and_then(|t| t.path.clone()),
-                    later: i.later.iter().map(|c| (c.author_login.clone(), c.body.clone())).collect(),
+                    later: i
+                        .later
+                        .iter()
+                        .map(|c| (c.author_login.clone(), c.body.clone()))
+                        .collect(),
                 })
                 .collect();
             let prompt = triage::prompt(&entries, &login, &lang);
@@ -1245,7 +1431,11 @@ async fn run_triage(app: &AppHandle, db: &Db) {
             recategorize(app, db).await;
         }
     }
-    tracing::info!(event = "github_mentions_triaged", items = sorted, ms = started.elapsed().as_millis() as u64);
+    tracing::info!(
+        event = "github_mentions_triaged",
+        items = sorted,
+        ms = started.elapsed().as_millis() as u64
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1272,15 +1462,26 @@ async fn set_setting(db: &Db, key: &str, value: &str) -> Result<(), String> {
 }
 
 async fn load_dismissed(db: &Db) -> Vec<String> {
-    setting(db, DISMISSED_KEY).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    setting(db, DISMISSED_KEY)
+        .await
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
 }
 
 async fn load_muted(db: &Db) -> Vec<MentionMute> {
-    setting(db, MUTED_KEY).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    setting(db, MUTED_KEY)
+        .await
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
 }
 
 async fn save_muted(db: &Db, list: &[MentionMute]) -> Result<(), String> {
-    set_setting(db, MUTED_KEY, &serde_json::to_string(list).unwrap_or_default()).await
+    set_setting(
+        db,
+        MUTED_KEY,
+        &serde_json::to_string(list).unwrap_or_default(),
+    )
+    .await
 }
 
 /// Kept in insertion order so the oldest links drop first past the cap.
@@ -1289,7 +1490,10 @@ pub(crate) async fn load_run_links(db: &Db) -> HashMap<String, String> {
 }
 
 async fn load_run_link_list(db: &Db) -> Vec<(String, String)> {
-    setting(db, RUNS_KEY).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    setting(db, RUNS_KEY)
+        .await
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
 }
 
 type ThreadMemo = HashMap<String, (String, Option<MentionItem>)>;
@@ -1301,9 +1505,15 @@ async fn restore_threads(db: &Db) {
         return;
     }
     for key in OLD_THREADS_KEYS {
-        let _ = sqlx::query("DELETE FROM settings WHERE key = ?").bind(key).execute(db).await;
+        let _ = sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(key)
+            .execute(db)
+            .await;
     }
-    let Some(saved) = setting(db, THREADS_KEY).await.and_then(|v| serde_json::from_str::<ThreadMemo>(&v).ok()) else {
+    let Some(saved) = setting(db, THREADS_KEY)
+        .await
+        .and_then(|v| serde_json::from_str::<ThreadMemo>(&v).ok())
+    else {
         return;
     };
     if let Ok(mut m) = state().threads.lock() {
@@ -1332,7 +1542,10 @@ async fn lookback_days(db: &Db) -> i64 {
 }
 
 async fn poll_minutes(db: &Db) -> u64 {
-    setting(db, POLL_MINUTES_KEY).await.and_then(|v| v.trim().parse().ok()).unwrap_or(DEFAULT_POLL_MINUTES)
+    setting(db, POLL_MINUTES_KEY)
+        .await
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(DEFAULT_POLL_MINUTES)
 }
 
 // ---------------------------------------------------------------------------
@@ -1378,9 +1591,15 @@ pub fn cache_age() -> Option<Duration> {
 }
 
 fn store(app: &AppHandle, result: MentionsResult) {
-    let value = CachedMentions { result, fetched_at: chrono::Utc::now().to_rfc3339() };
+    let value = CachedMentions {
+        result,
+        fetched_at: chrono::Utc::now().to_rfc3339(),
+    };
     if let Ok(mut cache) = state().cache.lock() {
-        *cache = Some(Cached { value: value.clone(), at: Instant::now() });
+        *cache = Some(Cached {
+            value: value.clone(),
+            at: Instant::now(),
+        });
     }
     let _ = app.emit(UPDATED_EVENT, &value);
 }
@@ -1474,11 +1693,9 @@ pub async fn set_github_mentions_lookback_days(db: State<'_, Db>, days: i64) -> 
     // The window changed: Last-Modified headers from the previous window are no
     // longer valid (the `since` param will be different), so clear them to force
     // a fresh 200 on the next fetch rather than a potentially incorrect 304.
-    let _ = sqlx::query(
-        "DELETE FROM settings WHERE key LIKE 'github_mentions.last_modified.%'",
-    )
-    .execute(&*db)
-    .await;
+    let _ = sqlx::query("DELETE FROM settings WHERE key LIKE 'github_mentions.last_modified.%'")
+        .execute(&*db)
+        .await;
     if let Ok(mut m) = state().threads.lock() {
         m.clear();
     }
@@ -1495,7 +1712,10 @@ pub fn get_cached_github_mentions() -> Option<CachedMentions> {
 }
 
 #[tauri::command]
-pub async fn list_github_mentions(app: AppHandle, db: State<'_, Db>) -> Result<MentionsResult, String> {
+pub async fn list_github_mentions(
+    app: AppHandle,
+    db: State<'_, Db>,
+) -> Result<MentionsResult, String> {
     refresh(&app, &db).await
 }
 
@@ -1515,7 +1735,10 @@ async fn mark_thread_read(client: &octocrab::Octocrab, thread_id: &str) -> Resul
         ._patch(format!("/notifications/threads/{thread_id}"), None::<&()>)
         .await
         .map_err(|e| e.to_string())?;
-    octocrab::map_github_error(res).await.map(|_| ()).map_err(|e| e.to_string())
+    octocrab::map_github_error(res)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Mark the thread read on GitHub (the unread stripe goes away).
@@ -1535,7 +1758,11 @@ pub async fn mark_github_mention_read(app: AppHandle, key: String) -> Result<(),
 /// Hide the mention until someone writes on the thread again: remembered
 /// locally, and marked read on GitHub.
 #[tauri::command]
-pub async fn dismiss_github_mention(app: AppHandle, db: State<'_, Db>, key: String) -> Result<(), String> {
+pub async fn dismiss_github_mention(
+    app: AppHandle,
+    db: State<'_, Db>,
+    key: String,
+) -> Result<(), String> {
     let item = cached_item(&key)?;
     let mut list = load_dismissed(&db).await;
     let dk = dismiss_key(&item);
@@ -1545,7 +1772,12 @@ pub async fn dismiss_github_mention(app: AppHandle, db: State<'_, Db>, key: Stri
     if list.len() > MAX_DISMISSED {
         list.drain(..list.len() - MAX_DISMISSED);
     }
-    set_setting(&db, DISMISSED_KEY, &serde_json::to_string(&list).unwrap_or_default()).await?;
+    set_setting(
+        &db,
+        DISMISSED_KEY,
+        &serde_json::to_string(&list).unwrap_or_default(),
+    )
+    .await?;
     if item.unread {
         if let Ok(client) = github::client_for_account(&item.account_id) {
             if let Err(e) = mark_thread_read(&client, &item.thread_id).await {
@@ -1561,7 +1793,12 @@ pub async fn dismiss_github_mention(app: AppHandle, db: State<'_, Db>, key: Stri
 /// from its repository (`scope` "repo") again, until unmuted. Marked read on
 /// GitHub too; the GitHub subscription itself is left alone.
 #[tauri::command]
-pub async fn mute_github_mention(app: AppHandle, db: State<'_, Db>, key: String, scope: String) -> Result<(), String> {
+pub async fn mute_github_mention(
+    app: AppHandle,
+    db: State<'_, Db>,
+    key: String,
+    scope: String,
+) -> Result<(), String> {
     let item = cached_item(&key)?;
     let repo_label = format!("{}/{}", item.owner, item.repo);
     let mute = match scope.as_str() {
@@ -1592,7 +1829,13 @@ pub async fn mute_github_mention(app: AppHandle, db: State<'_, Db>, key: String,
 
     let set = MuteSet::from(std::slice::from_ref(&mute));
     let hit: Vec<MentionItem> = cached()
-        .map(|c| c.result.items.into_iter().filter(|i| set.mutes(&i.key, &i.owner, &i.repo)).collect())
+        .map(|c| {
+            c.result
+                .items
+                .into_iter()
+                .filter(|i| set.mutes(&i.key, &i.owner, &i.repo))
+                .collect()
+        })
         .unwrap_or_default();
     for i in hit.iter().filter(|i| i.unread) {
         if let Ok(client) = github::client_for_account(&i.account_id) {
@@ -1601,7 +1844,9 @@ pub async fn mute_github_mention(app: AppHandle, db: State<'_, Db>, key: String,
             }
         }
     }
-    patch_cache(&app, |items| items.retain(|i| !set.mutes(&i.key, &i.owner, &i.repo)));
+    patch_cache(&app, |items| {
+        items.retain(|i| !set.mutes(&i.key, &i.owner, &i.repo))
+    });
     Ok(())
 }
 
@@ -1615,7 +1860,11 @@ pub async fn list_github_mention_mutes(db: State<'_, Db>) -> Result<Vec<MentionM
 
 /// Unmute; the thread / repo comes back on the next fetch (the caller refreshes).
 #[tauri::command]
-pub async fn unmute_github_mention(db: State<'_, Db>, scope: String, target: String) -> Result<(), String> {
+pub async fn unmute_github_mention(
+    db: State<'_, Db>,
+    scope: String,
+    target: String,
+) -> Result<(), String> {
     let mut list = load_muted(&db).await;
     list.retain(|m| !(m.scope == scope && m.target == target));
     save_muted(&db, &list).await
@@ -1630,11 +1879,20 @@ pub async fn set_github_mention_category(
     key: String,
     category: Option<String>,
 ) -> Result<(), String> {
-    if let Some(c) = category.as_deref().filter(|c| !triage::CATEGORIES.contains(c)) {
+    if let Some(c) = category
+        .as_deref()
+        .filter(|c| !triage::CATEGORIES.contains(c))
+    {
         return Err(format!("Unknown category: {c}"));
     }
     let item = cached_item(&key)?;
-    save_pairs(&db, OVERRIDES_KEY, MAX_OVERRIDES, vec![(dismiss_key(&item), category)]).await?;
+    save_pairs(
+        &db,
+        OVERRIDES_KEY,
+        MAX_OVERRIDES,
+        vec![(dismiss_key(&item), category)],
+    )
+    .await?;
     recategorize(&app, &db).await;
     Ok(())
 }
@@ -1646,7 +1904,11 @@ pub async fn get_github_mentions_ai_triage(db: State<'_, Db>) -> Result<bool, St
 
 /// Turn the background AI sorting on / off (on: sorts the current list now).
 #[tauri::command]
-pub async fn set_github_mentions_ai_triage(app: AppHandle, db: State<'_, Db>, enabled: bool) -> Result<(), String> {
+pub async fn set_github_mentions_ai_triage(
+    app: AppHandle,
+    db: State<'_, Db>,
+    enabled: bool,
+) -> Result<(), String> {
     set_setting(&db, AI_TRIAGE_KEY, if enabled { "true" } else { "false" }).await?;
     if enabled {
         spawn_triage(app, db.inner().clone());
@@ -1657,7 +1919,12 @@ pub async fn set_github_mentions_ai_triage(app: AppHandle, db: State<'_, Db>, en
 /// Remember the "Check with AI" session started for a mention, so the card
 /// shows it and a second click opens it instead of starting another.
 #[tauri::command]
-pub async fn link_github_mention_run(app: AppHandle, db: State<'_, Db>, key: String, run_id: String) -> Result<(), String> {
+pub async fn link_github_mention_run(
+    app: AppHandle,
+    db: State<'_, Db>,
+    key: String,
+    run_id: String,
+) -> Result<(), String> {
     link_run(&app, &db, key, run_id).await
 }
 
@@ -1668,7 +1935,12 @@ pub async fn link_run(app: &AppHandle, db: &Db, key: String, run_id: String) -> 
     if list.len() > MAX_RUN_LINKS {
         list.drain(..list.len() - MAX_RUN_LINKS);
     }
-    set_setting(db, RUNS_KEY, &serde_json::to_string(&list).unwrap_or_default()).await?;
+    set_setting(
+        db,
+        RUNS_KEY,
+        &serde_json::to_string(&list).unwrap_or_default(),
+    )
+    .await?;
     patch_cache(app, |items| {
         if let Some(i) = items.iter_mut().find(|i| i.key == key) {
             i.existing_run_id = Some(run_id);
@@ -1687,18 +1959,43 @@ pub async fn get_github_mentions_check_prompt(db: State<'_, Db>) -> Result<Strin
 }
 
 pub async fn check_prompt(db: &Db) -> Result<String, String> {
-    crate::pr_inbox::resolve_configured_prompt(db, CHECK_PROMPT_KEY, CHECK_PROMPT_ID_KEY, DEFAULT_CHECK_PROMPT).await
+    crate::pr_inbox::resolve_configured_prompt(
+        db,
+        CHECK_PROMPT_KEY,
+        CHECK_PROMPT_ID_KEY,
+        DEFAULT_CHECK_PROMPT,
+    )
+    .await
 }
 
 /// First message of a "Check with AI" session: the instruction, then the
 /// mention itself (names, links, the quoted comment). Same text as the
 /// desktop's `checkGoal` (src/lib/githubMentions.ts).
 pub fn check_goal(instruction: &str, item: &MentionItem) -> String {
-    let kind = if item.kind == "PullRequest" { "PR" } else { "Issue" };
-    let who = item.trigger.as_ref().map_or("?".to_string(), |t| format!("@{}", t.author_login));
-    let link = item.trigger.as_ref().map(|t| t.html_url.as_str()).filter(|u| !u.is_empty()).unwrap_or(&item.html_url);
+    let kind = if item.kind == "PullRequest" {
+        "PR"
+    } else {
+        "Issue"
+    };
+    let who = item
+        .trigger
+        .as_ref()
+        .map_or("?".to_string(), |t| format!("@{}", t.author_login));
+    let link = item
+        .trigger
+        .as_ref()
+        .map(|t| t.html_url.as_str())
+        .filter(|u| !u.is_empty())
+        .unwrap_or(&item.html_url);
     let body = item.trigger.as_ref().map(|t| t.body.trim()).unwrap_or("");
-    let quote = if body.is_empty() { String::new() } else { body.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n") };
+    let quote = if body.is_empty() {
+        String::new()
+    } else {
+        body.lines()
+            .map(|l| format!("> {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     let number = item.number.map_or("null".to_string(), |n| n.to_string());
     let context = format!(
         "GitHub: {}/{} {kind} #{number} — \"{}\"\n{who} → @{}: {link}\n\n{quote}",
@@ -1712,7 +2009,9 @@ pub fn check_title(item: &MentionItem) -> String {
     [
         Some("Mention".to_string()),
         item.number.map(|n| format!("#{n}")),
-        item.trigger.as_ref().map(|t| format!("@{}", t.author_login)),
+        item.trigger
+            .as_ref()
+            .map(|t| format!("@{}", t.author_login)),
         Some(item.title.trim().to_string()),
     ]
     .into_iter()
@@ -1724,19 +2023,31 @@ pub fn check_title(item: &MentionItem) -> String {
 
 /// What the prompt editor shows (same shape as the PR review prompts).
 #[tauri::command]
-pub async fn get_github_mentions_prompt_config(db: State<'_, Db>) -> Result<crate::pr_inbox::PrPromptConfig, String> {
-    crate::pr_inbox::prompt_config(db.inner(), CHECK_PROMPT_KEY, CHECK_PROMPT_ID_KEY, DEFAULT_CHECK_PROMPT).await
+pub async fn get_github_mentions_prompt_config(
+    db: State<'_, Db>,
+) -> Result<crate::pr_inbox::PrPromptConfig, String> {
+    crate::pr_inbox::prompt_config(
+        db.inner(),
+        CHECK_PROMPT_KEY,
+        CHECK_PROMPT_ID_KEY,
+        DEFAULT_CHECK_PROMPT,
+    )
+    .await
 }
 
 /// Save the custom check prompt; blank (or the default) restores the default.
 #[tauri::command]
 pub async fn set_github_mentions_prompt(db: State<'_, Db>, prompt: String) -> Result<(), String> {
-    crate::pr_inbox::save_prompt_text(db.inner(), CHECK_PROMPT_KEY, DEFAULT_CHECK_PROMPT, &prompt).await
+    crate::pr_inbox::save_prompt_text(db.inner(), CHECK_PROMPT_KEY, DEFAULT_CHECK_PROMPT, &prompt)
+        .await
 }
 
 /// Link the check prompt to a saved prompt, or unlink it (`None`).
 #[tauri::command]
-pub async fn set_github_mentions_prompt_id(db: State<'_, Db>, saved_prompt_id: Option<String>) -> Result<(), String> {
+pub async fn set_github_mentions_prompt_id(
+    db: State<'_, Db>,
+    saved_prompt_id: Option<String>,
+) -> Result<(), String> {
     crate::pr_inbox::save_prompt_id(db.inner(), CHECK_PROMPT_ID_KEY, saved_prompt_id).await
 }
 
@@ -1745,7 +2056,12 @@ pub(crate) mod tests {
     use super::*;
 
     fn mute(scope: &str, target: &str) -> MentionMute {
-        MentionMute { scope: scope.into(), target: target.into(), label: String::new(), muted_at: String::new() }
+        MentionMute {
+            scope: scope.into(),
+            target: target.into(),
+            label: String::new(),
+            muted_at: String::new(),
+        }
     }
 
     #[test]
@@ -1784,7 +2100,10 @@ pub(crate) mod tests {
         let t = pr.trigger.as_mut().unwrap();
         t.html_url = "https://c/1".into();
         t.body = String::new();
-        assert_eq!(check_goal("x", &pr), "x\n\n---\nGitHub: org/api PR #7 — \"Fix sync\"\n@lam → @me: https://c/1");
+        assert_eq!(
+            check_goal("x", &pr),
+            "x\n\n---\nGitHub: org/api PR #7 — \"Fix sync\"\n@lam → @me: https://c/1"
+        );
         assert_eq!(check_title(&pr), "Mention · #7 · @lam · Fix sync");
     }
 }

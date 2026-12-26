@@ -33,6 +33,10 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{ChildStderr, ChildStdout};
 use tokio::sync::Mutex as TokioMutex;
 
+// The per-run stdout/stderr drain (`drain_sidecar`) lives in its own module.
+mod drain;
+pub use drain::drain_sidecar;
+
 const CLAUDE_AUTH_OVERRIDE_ENV: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -155,7 +159,8 @@ pub fn engine_error(e: EngineError) -> String {
 pub fn parse_engine_error(err: &str) -> Option<Value> {
     let v: Value = serde_json::from_str(err).ok()?;
     let code = v.get("code")?.as_str()?;
-    ((code.starts_with("engine_") || code.starts_with("codex_")) && v.get("message").is_some()).then_some(v)
+    ((code.starts_with("engine_") || code.starts_with("codex_")) && v.get("message").is_some())
+        .then_some(v)
 }
 
 /// [`engines::resolve`] with the error as [`engine_error`].
@@ -200,7 +205,11 @@ pub fn inherit_lease_fds(cmd: &mut tokio::process::Command, leases: &[&EngineLea
         if fds.is_empty() {
             return;
         }
-        let list = fds.iter().map(|f| f.as_raw_fd().to_string()).collect::<Vec<_>>().join(",");
+        let list = fds
+            .iter()
+            .map(|f| f.as_raw_fd().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
         cmd.env(LEASE_FDS_ENV, list);
         // SAFETY: only `fcntl` runs in the child between fork and exec, which is
         // async-signal-safe; the copies stay open as long as `cmd` holds them.
@@ -248,7 +257,11 @@ pub fn prepend_extra_path(cmd: &mut tokio::process::Command, engine: &EngineLeas
         return;
     };
     let current = command_path(cmd);
-    let joined = if current.is_empty() { extra } else { format!("{extra}:{current}") };
+    let joined = if current.is_empty() {
+        extra
+    } else {
+        format!("{extra}:{current}")
+    };
     cmd.env("PATH", joined);
 }
 
@@ -289,7 +302,11 @@ pub fn resolve_sidecar(
     let script = resolve_sidecar_script(app, sidecar_override, env_var, rel_dir, label)?;
     let node = resolve_engine(Engine::Node)?;
     let engine = resolve_engine(engine)?;
-    Ok(SidecarLaunch { node, engine, script })
+    Ok(SidecarLaunch {
+        node,
+        engine,
+        script,
+    })
 }
 
 /// Best-effort path to the built-in `devdy` MCP server script
@@ -361,7 +378,10 @@ fn sidecar_script_override(setting: &str, env_var: &str) -> Option<PathBuf> {
     if !setting.is_empty() {
         return Some(PathBuf::from(setting));
     }
-    std::env::var(env_var).ok().filter(|p| !p.is_empty()).map(PathBuf::from)
+    std::env::var(env_var)
+        .ok()
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
 }
 
 fn resolve_sidecar_script(
@@ -407,7 +427,10 @@ type ShellEnv = Option<String>;
 /// processes run on the managed node (`engines::resolve`), never the user's.
 static SHELL_ENV: OnceLock<ShellEnv> = OnceLock::new();
 static SHELL_PROBE_STATE: std::sync::Mutex<ShellProbeState> =
-    std::sync::Mutex::new(ShellProbeState { failed_at: None, retrying: false });
+    std::sync::Mutex::new(ShellProbeState {
+        failed_at: None,
+        retrying: false,
+    });
 /// Serializes probes, so concurrent callers share one shell.
 static SHELL_PROBE_RUN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static NO_SHELL_ENV: ShellEnv = None;
@@ -422,7 +445,10 @@ struct RetryDone;
 
 impl Drop for RetryDone {
     fn drop(&mut self) {
-        SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner()).retrying = false;
+        SHELL_PROBE_STATE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retrying = false;
     }
 }
 
@@ -472,7 +498,12 @@ fn run_shell_probe_once(seen_failure: Option<std::time::Instant>) -> &'static Sh
     if let Some(env) = SHELL_ENV.get() {
         return env;
     }
-    if SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner()).failed_at != seen_failure {
+    if SHELL_PROBE_STATE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .failed_at
+        != seen_failure
+    {
         return &NO_SHELL_ENV;
     }
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
@@ -480,8 +511,10 @@ fn run_shell_probe_once(seen_failure: Option<std::time::Instant>) -> &'static Sh
     // are sourced. The marker brackets the value so rc-file noise is ignored.
     let script = "printf '\\n__DEVDY_PATH__:%s\\n' \"$PATH\"";
     let Some(s) = run_shell_probe(&shell, script, SHELL_PROBE_TIMEOUT) else {
-        SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner()).failed_at =
-            Some(std::time::Instant::now());
+        SHELL_PROBE_STATE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .failed_at = Some(std::time::Instant::now());
         return &NO_SHELL_ENV;
     };
     let extract = |marker: &str| -> Option<String> {
@@ -576,7 +609,11 @@ fn apply_login_path(cmd: &mut tokio::process::Command, login: Option<&str>) {
 }
 
 fn merged_path(login: Option<&str>, current: &str) -> Option<String> {
-    let parts: Vec<&str> = login.into_iter().chain([current]).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = login
+        .into_iter()
+        .chain([current])
+        .filter(|p| !p.is_empty())
+        .collect();
     (!parts.is_empty()).then(|| parts.join(":"))
 }
 
@@ -632,25 +669,59 @@ pub fn kill_process_group(pid: u32) -> bool {
 /// sidecar leaves them running, and they must not outlive their leases. Other
 /// members (a dev server a tool started) are left alone, as the background
 /// process view expects.
+#[cfg(test)]
 async fn drop_turn_handles(
     kept: Option<crate::runs::RunHandles>,
     exited: bool,
     leases: &[EngineLease],
 ) {
+    let killed = release_turn_handles(kept, exited, leases).await;
+    wait_killed_gone(&killed).await;
+}
+
+/// The part of [`drop_turn_handles`] that must happen under the run's handover
+/// gate: the kills, and dropping the handles — their guards (broker
+/// registration, per-run SSH dir) are keyed by run id, so they must be gone
+/// before the run's next turn can register its own. Returns the pids signalled,
+/// for [`wait_killed_gone`] to wait out once the gate is released (before the
+/// drain releases its leases). The process lookups (`proc_listpids`,
+/// `proc_pidpath`, `canonicalize`) run on the blocking pool.
+async fn release_turn_handles(
+    kept: Option<crate::runs::RunHandles>,
+    exited: bool,
+    leases: &[EngineLease],
+) -> Vec<u32> {
+    let mut killed = Vec::new();
     if let Some(pgid) = kept.as_ref().and_then(|h| h.pgid) {
         if !exited {
             kill_process_group(pgid);
-        } else if process_group_alive(pgid) {
+        } else {
+            // `kill_group_members_under` also matches the resolved roots.
             let roots: Vec<PathBuf> = leases
                 .iter()
                 .filter(|l| l.is_guarded())
-                .map(|l| l.root.canonicalize().unwrap_or_else(|_| l.root.clone()))
+                .map(|l| l.root.clone())
                 .collect();
-            let killed = kill_group_members_under(pgid, &roots);
-            wait_pids_gone(&killed, std::time::Duration::from_secs(2)).await;
+            killed = tokio::task::spawn_blocking(move || {
+                if process_group_alive(pgid) {
+                    kill_group_members_under(pgid, &roots)
+                } else {
+                    Vec::new()
+                }
+            })
+            .await
+            .unwrap_or_default();
         }
     }
     drop(kept);
+    killed
+}
+
+/// Wait (bounded) for the processes [`release_turn_handles`] killed to be gone.
+async fn wait_killed_gone(killed: &[u32]) {
+    if !killed.is_empty() {
+        wait_pids_gone(killed, std::time::Duration::from_secs(2)).await;
+    }
 }
 
 /// SIGKILL the members of process group `pgid` whose executable lies under one
@@ -669,7 +740,9 @@ fn kill_group_members_under(pgid: u32, roots: &[PathBuf]) -> Vec<u32> {
         .collect();
     let mut killed = Vec::new();
     for pid in process_group_pids(pgid) {
-        let Some(exe) = pid_executable(pid) else { continue };
+        let Some(exe) = pid_executable(pid) else {
+            continue;
+        };
         if roots.iter().any(|r| exe.starts_with(r)) {
             // SAFETY: plain signal delivery to a pid we just listed.
             if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } == 0 {
@@ -683,7 +756,9 @@ fn kill_group_members_under(pgid: u32, roots: &[PathBuf]) -> Vec<u32> {
 /// Wait (bounded) until none of `pids` exists any more.
 async fn wait_pids_gone(pids: &[u32], limit: std::time::Duration) {
     let deadline = tokio::time::Instant::now() + limit;
-    while pids.iter().any(|p| engines::lease::pid_alive(*p)) && tokio::time::Instant::now() < deadline {
+    while pids.iter().any(|p| engines::lease::pid_alive(*p))
+        && tokio::time::Instant::now() < deadline
+    {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
@@ -710,7 +785,10 @@ fn process_group_pids(pgid: u32) -> Vec<u32> {
         )
     };
     buf.truncate(bytes.max(0) as usize / PID);
-    buf.into_iter().filter(|p| *p > 0).map(|p| p as u32).collect()
+    buf.into_iter()
+        .filter(|p| *p > 0)
+        .map(|p| p as u32)
+        .collect()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -724,7 +802,13 @@ fn pid_executable(pid: u32) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: `buf` is valid for its length.
-    let n = unsafe { libc::proc_pidpath(pid as libc::c_int, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    let n = unsafe {
+        libc::proc_pidpath(
+            pid as libc::c_int,
+            buf.as_mut_ptr().cast(),
+            buf.len() as u32,
+        )
+    };
     if n <= 0 {
         return None;
     }
@@ -773,7 +857,11 @@ const LOG_SYNC_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl LogFlusher {
     fn new(path: PathBuf, merge_existing: bool) -> Self {
-        let mut base = if merge_existing { std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) } else { 0 };
+        let mut base = if merge_existing {
+            std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+        } else {
+            0
+        };
         // A log that ends mid-line (its writer was killed) would glue the
         // resumed turn's first line onto the fragment: end that line first
         // (review-3 L2).
@@ -808,7 +896,10 @@ impl LogFlusher {
         if !self.needs_sync() {
             return;
         }
-        if std::fs::File::open(&self.path).and_then(|f| f.sync_data()).is_ok() {
+        if std::fs::File::open(&self.path)
+            .and_then(|f| f.sync_data())
+            .is_ok()
+        {
             self.unsynced = false;
             self.sync_due = false;
             self.last_sync = std::time::Instant::now();
@@ -878,7 +969,11 @@ impl LogFlusher {
     }
 
     fn replace(&self, bytes: &[u8]) -> std::io::Result<()> {
-        let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let tmp = self.path.with_file_name(format!(".{name}.flush-tmp"));
         // Durable from the first write: the temp's data, then the rename.
         let written = (|| -> std::io::Result<()> {
@@ -909,7 +1004,10 @@ impl LogFlusher {
 /// Returns the latest emit stamp as of taking the chunk, read under the
 /// buffer's lock: a writer outside the drain that logs and emits under that
 /// lock (see `input_stall_hook`) is then on both sides of it or on neither.
-async fn flush_log_off_thread(slot: &mut Option<LogFlusher>, log_buf: &Arc<TokioMutex<String>>) -> u64 {
+async fn flush_log_off_thread(
+    slot: &mut Option<LogFlusher>,
+    log_buf: &Arc<TokioMutex<String>>,
+) -> u64 {
     let (chunk, seq) = {
         let mut buf = log_buf.lock().await;
         (std::mem::take(&mut *buf), crate::runs::last_emit_seq())
@@ -918,7 +1016,12 @@ async fn flush_log_off_thread(slot: &mut Option<LogFlusher>, log_buf: &Arc<Tokio
         // Only after a panicked flush; the chunk is lost with it.
         return seq;
     };
-    if chunk.is_empty() && flusher.pending.is_empty() && !flusher.fresh && !flusher.torn && !flusher.needs_sync() {
+    if chunk.is_empty()
+        && flusher.pending.is_empty()
+        && !flusher.fresh
+        && !flusher.torn
+        && !flusher.needs_sync()
+    {
         *slot = Some(flusher);
         return seq;
     }
@@ -972,7 +1075,11 @@ async fn sync_point(
     events.flush(app, run_id);
     let seq = flush_log_off_thread(slot, log_buf).await;
     match slot.as_ref() {
-        Some(f) => f.synced_end().map(|end| crate::runs::SyncPoint { seq, end, path: f.path.clone() }),
+        Some(f) => f.synced_end().map(|end| crate::runs::SyncPoint {
+            seq,
+            end,
+            path: f.path.clone(),
+        }),
         None => Err("log flush failed".to_string()),
     }
 }
@@ -1027,7 +1134,12 @@ struct EventBatch {
 
 impl EventBatch {
     fn new() -> Self {
-        Self { queue: Vec::new(), queued: 0, stderr: Vec::new(), deadline: None }
+        Self {
+            queue: Vec::new(),
+            queued: 0,
+            stderr: Vec::new(),
+            deadline: None,
+        }
     }
 
     /// Count an item in; arms the batch window on the first one.
@@ -1175,1166 +1287,6 @@ fn surface_permission_request(
     let _ = app.emit(&format!("run:permission_request:{}", evt.run_id), evt);
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn drain_sidecar(
-    app: AppHandle,
-    run_id: String,
-    cwd: String,
-    stdout: ChildStdout,
-    stderr: ChildStderr,
-    db_pool: sqlx::SqlitePool,
-    registry: RunRegistry,
-    session_id_arc: Arc<TokioMutex<Option<String>>>,
-    log_buf: Arc<TokioMutex<String>>,
-    log_path: PathBuf,
-    mut merge_existing_log: bool,
-    // This spawn's `RunHandles::generation`: the drain only ever touches its own
-    // handles, never those of a newer turn of the same run.
-    mut generation: u64,
-    // The receiving end of `RunHandles::ctl` (see `runs::RunCtl`).
-    mut ctl_rx: crate::runs::RunCtlRx,
-) {
-    // Raw bytes, decoded lossily per line: one invalid UTF-8 byte must not read
-    // as EOF and end the run.
-    // Options: kept across warm turns, dropped when the process is done with.
-    let mut stdout_reader = Some(BufReader::new(stdout));
-    let mut stdout_buf: Vec<u8> = Vec::new();
-    let mut stderr_reader = Some(CappedLines::new(BufReader::new(stderr), STDERR_LINE_MAX));
-    // stderr reached EOF (or failed): stop polling it, or `select!` would spin
-    // on its instant `None` until stdout closes.
-    let mut stderr_done = false;
-    // Every `RunHandles::ctl` sender is gone (the handles were dropped): stop
-    // polling the channel, as for stderr.
-    let mut ctl_done = false;
-    // The sidecar's process group, kept here: cancel/resume replace the
-    // registry entry, but the notices below are about THIS spawn.
-    let pgid = crate::runs::own_handles(&mut *registry.lock().await, &run_id, generation)
-        .and_then(|h| h.pgid);
-    // Remote Control (C1) event tap: publish each run event onto the in-process
-    // broadcast bus AS WE emit it locally (FR-004 "ưu tiên tap tại nguồn"). When
-    // Remote Control is disabled / no forwarder is subscribed, publish is a
-    // no-op, so there is zero cost on the local path. Cloned once here (cheap:
-    // a broadcast::Sender handle). Absent state → None → never publishes.
-    let remote_bus = app
-        .try_state::<crate::remote::RemoteBus>()
-        .map(|s| s.inner().clone());
-
-    async fn append_log(buf: &Arc<TokioMutex<String>>, line: &str) {
-        buf.lock().await.push_str(line);
-    }
-
-    // Snapshot the run's project + engine once so usage rows are self-contained
-    // (they survive deletion of the run/project). `engine` is already updated to
-    // the effective engine before this task spawns.
-    let (project_id, project_name, engine, claude_account_id, codex_account_id) = {
-        use sqlx::Row;
-        match sqlx::query(
-            "SELECT r.project_id, r.engine, r.claude_account_id, r.codex_account_id, p.name AS project_name
-             FROM runs r JOIN projects p ON p.id = r.project_id
-             WHERE r.id = ?",
-        )
-        .bind(&run_id)
-        .fetch_one(&db_pool)
-        .await
-        {
-            Ok(row) => (
-                row.get::<String, _>("project_id"),
-                row.get::<String, _>("project_name"),
-                row.get::<String, _>("engine"),
-                row.get::<Option<String>, _>("claude_account_id"),
-                row.get::<Option<String>, _>("codex_account_id"),
-            ),
-            Err(_) => (String::new(), String::new(), String::new(), None, None),
-        }
-    };
-    // The account (of this run's engine) the process runs on.
-    let account_id = if engine == "codex" { codex_account_id } else { claude_account_id };
-
-    // Which per-account snapshot key this run's live usage writes to, so
-    // parallel runs on different accounts never overwrite each other's badge.
-    let plan_usage_key = run_plan_usage_key(&engine, account_id.as_deref());
-
-    // Most-recent model id seen on a `system.init` event; attached to usage rows.
-    let mut last_model: Option<String> = None;
-    // CLI version + results seen in this process: decide whether `modelUsage`
-    // continues the previous turn's running totals (see `model_usage`).
-    let mut cli_version: Option<String> = None;
-    let mut results_in_process: usize = 0;
-
-    // How many background tasks (backgrounded Bash, Monitor watchers…) the CLI
-    // currently has alive, taken from the authoritative `background_tasks_changed`
-    // event (its `tasks` array is the full live set, resent on every change).
-    // A `result` can arrive with tasks still running: the CLI keeps the session
-    // alive and WAKES it in-process when a task finishes (a fresh `init` + turn,
-    // no resume). If we close stdin on that result we tear down the permission
-    // channel for the wake-up turn, and every tool needing approval then fails
-    // with "AbortError: Stream closed". So we only close once this reaches 0.
-    let mut live_bg_tasks: usize = 0;
-
-    // Set once the user's own foreground turn has ended (an origin-less `result`)
-    // in THIS sidecar. It distinguishes the two look-alike shapes of an
-    // origin-tagged `task-notification` result, both of which carry
-    // `live_bg_tasks == 0`:
-    //   • BEFORE any user turn — a spurious leftover from a previous session that
-    //     lands on resume; closing stdin here would strand the real turn's
-    //     permission channel (flag false → keep open);
-    //   • AFTER the user turn plus all the background tasks it spawned have
-    //     drained — the genuine end of the session's work (flag true → close).
-    // Without it, a turn that spawns background subagents and finishes via a
-    // task-notification wake-up never closes stdin: the process never exits, so
-    // `run:done`/`status='done'` never fire and the run is stuck "running".
-    let mut user_turn_ended_once = false;
-
-    // The devdy MCP server writes projects / repos straight into the DB, which
-    // tells nobody: the drain announces the project list as changed instead.
-    let mut project_writes = ProjectWrites::default();
-    // `gh pr create` calls, to link the run to the PRs it opens (My PRs).
-    let mut pr_creates = crate::my_prs::links::PrCreateWatch::default();
-
-    // Warm sidecars (see `runs::warm`): the config this process was spawned
-    // with. None (translation and other drains): never kept warm.
-    let warm_key = crate::runs::warm::take_spawn_key(generation);
-    // Engine versions this process runs on: held until the drain returns,
-    // i.e. after the process exited (or was killed) — across warm turns too.
-    let engine_leases = crate::runs::warm::take_spawn_leases(generation);
-    // The sidecar declared (or proved) its heartbeat: carried into warm turns,
-    // whose `_devdy_ready` came long before.
-    let mut heartbeat_declared = false;
-    // This turn runs on a process kept warm from the previous one.
-    let mut warm_turn = false;
-    // Prompts this process's earlier turns took (see `end_turn_input`).
-    let mut consumed_prompts: u64 = 0;
-    // This process's latest `system.init`, tagged `devdy_replayed`, as a line
-    // and as a value: replayed at the start of a warm turn that brings none of
-    // its own (codex sends one per process), so the transcript and the
-    // controllers still see one per turn (model, session, slash commands).
-    let mut replay_init: Option<(String, Value)> = None;
-
-    // Surface a watchdog message as a log line in the run (live + log + remote).
-    async fn watchdog_line(
-        app: &AppHandle,
-        buf: &Arc<TokioMutex<String>>,
-        bus: &Option<crate::remote::RemoteBus>,
-        run_id: &str,
-        level: &str,
-        msg: &str,
-    ) {
-        let is_err = level == "error";
-        let tag = if is_err { "[stderr]".to_string() } else { format!("[log:{}]", level) };
-        append_log(buf, &tagged_lines(&tag, msg)).await;
-        if let Some(bus) = bus {
-            bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
-                run_id: run_id.to_string(),
-                line: msg.to_string(),
-                is_stderr: is_err,
-            });
-        }
-        let _ = app.emit(
-            &format!("run:output:{}", run_id),
-            serde_json::json!({
-                "run_id": run_id, "line": msg, "is_stderr": is_err, "level": level,
-                "seq": crate::runs::next_emit_seq(),
-            }),
-        );
-    }
-
-    // Carry out the liveness decisions: notices go to the UI as a banner with a
-    // stop action (plus a log line); reminders re-alert about an open prompt.
-    async fn apply_liveness(
-        actions: Vec<LivenessAction>,
-        app: &AppHandle,
-        buf: &Arc<TokioMutex<String>>,
-        bus: &Option<crate::remote::RemoteBus>,
-        run_id: &str,
-    ) {
-        for action in actions {
-            match action {
-                LivenessAction::Notice(notice) => {
-                    let msg = notice.message();
-                    watchdog_line(app, buf, bus, run_id, "warn", &format!("⚠ {}", msg)).await;
-                    let _ = app.emit(
-                        &format!("run:attention:{}", run_id),
-                        serde_json::json!({
-                            "run_id": run_id, "key": notice.key(), "kind": notice.kind(),
-                            "message": msg, "params": notice.params(), "active": true,
-                        }),
-                    );
-                    if let Some(b) = bus {
-                        b.publish(crate::remote::RemoteRunEvent::Attention {
-                            run_id: run_id.to_string(),
-                            key: notice.key(),
-                            active: true,
-                            kind: notice.kind().to_string(),
-                            message: msg,
-                            params: notice.params(),
-                        });
-                    }
-                }
-                LivenessAction::Clear { key } => {
-                    let _ = app.emit(
-                        &format!("run:attention:{}", run_id),
-                        serde_json::json!({ "run_id": run_id, "key": key, "active": false }),
-                    );
-                    if let Some(b) = bus {
-                        b.publish(crate::remote::RemoteRunEvent::Attention {
-                            run_id: run_id.to_string(),
-                            key: key.clone(),
-                            active: false,
-                            kind: String::new(),
-                            message: String::new(),
-                            params: serde_json::Value::Null,
-                        });
-                    }
-                }
-                LivenessAction::RemindPermission { request_id } => {
-                    let _ = app.emit(
-                        &format!("run:permission_reminder:{}", run_id),
-                        serde_json::json!({ "run_id": run_id, "request_id": request_id }),
-                    );
-                }
-            }
-        }
-    }
-
-    loop {
-        // A turn of a todo's session is under way (start, resume or follow-up).
-        crate::focus::sync_todo_with_run(&app, &db_pool, &run_id, true).await;
-
-        // Runtime Dashboard: per-run activity (last event, tool, context) for this turn.
-        crate::runs::runtime::begin(&run_id, &engine);
-        // A warm turn may get no `system.init` (codex sends one per process), and
-        // that is what marks a conductor's turn live: mark it here instead.
-        if warm_turn {
-            if let Some(cst) = app.try_state::<crate::conductor::ConductorState>() {
-                cst.turn_started(&run_id);
-            }
-        }
-
-        // Announce this run to the desktop webview so app-wide surfaces (the active-
-        // runs dock, the permission notifier and its native OS notification) attach
-        // their per-run listeners even when the user never opened this run's view —
-        // e.g. a run started/resumed entirely from a remote Controller, or one still
-        // live after an app restart. Without this, `startListening` only ever runs
-        // from RunView, so a remotely-driven run's permission prompts reach the phone
-        // but nothing on the desktop. Keyed globally (not by run id) because the
-        // webview cannot subscribe to a run id it does not yet know. Idempotent on the
-        // JS side, so this is a no-op for runs the desktop already started locally.
-        // On a resume, `history_end` is the log size before this turn (nothing of it
-        // is flushed yet), so a window that first sees the run here can load the
-        // earlier conversation up to that point instead of showing only new turns.
-        if !project_id.is_empty() {
-            let history_end = if merge_existing_log {
-                std::fs::metadata(&log_path).ok().map(|m| m.len())
-            } else {
-                None
-            };
-            let _ = app.emit(
-                "run:activated",
-                serde_json::json!({ "run_id": run_id, "project_id": project_id, "history_end": history_end }),
-            );
-        }
-
-        // Deferred drain-close (fixes "AbortError: Stream closed" on in-process wake
-        // turns). `Some(deadline)` means a background task drained to 0 after the
-        // user's turn and we are inside the grace window before closing stdin — see
-        // the `background_tasks_changed` branch. Disarmed the moment a wake turn shows
-        // activity; fires (closes) only if the session stays idle through the window.
-        let mut drain_close_deadline: Option<tokio::time::Instant> = None;
-
-        // True while a MAIN-thread turn is streaming (main-thread content since the
-        // last `result`). A drain landing mid-turn must not arm the close — see
-        // `drain_should_close_stdin`. Background subagents keep streaming after the
-        // parent's `result`; they must not count (see `is_main_turn_activity`).
-        let mut turn_active = false;
-
-        // Watchdog: nothing may wait forever silently, and nothing is stopped or
-        // answered on suspicion. Policy lives in `runs::liveness` (notices only);
-        // the drain itself only tears down on definitive evidence (process exited,
-        // stdout EOF, `_devdy_closed`).
-        let mut liveness = Liveness::new(tokio::time::Instant::now());
-        if warm_turn {
-            // Up and heartbeating since earlier turns: not "not started".
-            let _ = liveness.on_ready(tokio::time::Instant::now(), heartbeat_declared);
-        }
-        let mut watchdog_tick = tokio::time::interval(WATCHDOG_TICK);
-        watchdog_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // Armed once the session is provably over (`_devdy_closed`, or the sidecar
-        // process exited). If stdout hasn't reached EOF by then, a descendant holds
-        // it: we stop waiting and finish the run (descendants are left running —
-        // they may be legitimate — and reported), instead of waiting forever.
-        let mut exit_deadline: Option<tokio::time::Instant> = None;
-        // The exit code the sidecar reported with `_devdy_closed` (codex: the
-        // app-server's code; claude: whether the session loop failed).
-        let mut closed_code: Option<i64> = None;
-        // …and the signal, when the engine was killed by one (codex: `code` is
-        // then null). Any signal the sidecar reports is a crash: it never reports
-        // the one it sends itself on a normal shutdown.
-        let mut closed_signal: Option<String> = None;
-        // We stopped reading because the session was over but its output pipes were
-        // still held open by descendants.
-        let mut detached = false;
-        // The sidecar reported a fatal `_devdy_error` that no later successful turn
-        // superseded → the run ends `failed`.
-        let mut unresolved_error = false;
-
-        // Incremental persistence: append what the buffer gained to the on-disk
-        // log while the run streams (after the existing log of a resumed run).
-        // This lets the frontend recover partial output after an app restart
-        // mid-run, instead of only seeing the log once the run finishes.
-        let mut log_file = Some(LogFlusher::new(log_path.clone(), merge_existing_log));
-        let mut flush_tick = tokio::time::interval(std::time::Duration::from_millis(500));
-        flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
-        // Stream events headed for the webview, coalesced per ~40ms (see EventBatch).
-        let mut events = EventBatch::new();
-        // The turn ended and its process is kept warm (see `runs::warm`).
-        let mut warm_end = false;
-        // …and its input, held aside meanwhile: no follow-up reaches a process
-        // being parked (a send fails instead), until a resume borrows it.
-        let mut warm_input: Option<crate::runs::stdin_writer::SidecarInput> = None;
-        // A warm turn whose first engine event is still to come (see `replay_init`).
-        let mut init_pending = warm_turn;
-
-        loop {
-            tokio::select! {
-                // The batch window elapsed: hand the buffered events to the webview.
-                // Pends forever while nothing is buffered.
-                _ = async {
-                    match events.deadline {
-                        Some(dl) => tokio::time::sleep_until(dl).await,
-                        None => std::future::pending::<()>().await,
-                    }
-                } => {
-                    events.flush(&app, &run_id);
-                }
-                _ = flush_tick.tick() => {
-                    flush_log_off_thread(&mut log_file, &log_buf).await;
-                }
-                ctl = ctl_rx.recv(), if !ctl_done => match ctl {
-                    Some(crate::runs::RunCtl::Sync(reply)) => {
-                        let point = sync_point(&mut events, &app, &run_id, &mut log_file, &log_buf).await;
-                        let _ = reply.send(point);
-                    }
-                    None => ctl_done = true,
-                },
-                // Watchdog: surface long waits (notices only), and detect the one
-                // definitive hang the drain can see itself — the sidecar process has
-                // exited but stdout never reached EOF (an orphan still holds the pipe).
-                _ = watchdog_tick.tick() => {
-                    let pending: Vec<(String, String)> = crate::runs::permission::pending_for(&run_id)
-                        .into_iter()
-                        .map(|p| (p.event.request_id, p.event.tool_name))
-                        .collect();
-                    // Quiet notices are Claude only: codex emits nothing while a long
-                    // command runs.
-                    let actions = liveness.tick(
-                        tokio::time::Instant::now(),
-                        turn_active,
-                        &pending,
-                        engine == "claude",
-                    );
-                    if !actions.is_empty() {
-                        events.flush(&app, &run_id);
-                    }
-                    apply_liveness(actions, &app, &log_buf, &remote_bus, &run_id).await;
-
-                    if exit_deadline.is_none() {
-                        // No handles of ours any more: cancel_run killed and reaped
-                        // the sidecar, so it has exited too.
-                        let exited = {
-                            let mut reg = registry.lock().await;
-                            crate::runs::own_handles(&mut reg, &run_id, generation)
-                                .map(|h| matches!(h.child.try_wait(), Ok(Some(_))))
-                                .unwrap_or(true)
-                        };
-                        if exited {
-                            exit_deadline = Some(tokio::time::Instant::now() + SIDECAR_EXIT_GRACE);
-                        }
-                    }
-                }
-                // Deferred drain-close safety net: a background task drained to 0 and no
-                // wake turn started within the grace window, so the session is genuinely
-                // idle — close stdin now so the process exits and the run isn't stuck
-                // "running". Pends forever while unarmed so this arm never wins then.
-                _ = async {
-                    match drain_close_deadline {
-                        Some(dl) => tokio::time::sleep_until(dl).await,
-                        None => std::future::pending::<()>().await,
-                    }
-                } => {
-                    drain_close_deadline = None;
-                    if drain_should_close_stdin(live_bg_tasks, user_turn_ended_once, turn_active) {
-                        let mut reg = registry.lock().await;
-                        if let Some(handles) = crate::runs::own_handles(&mut reg, &run_id, generation) {
-                            let warm_ok = can_keep_warm(warm_key.is_some() && usage_safe_warm(&engine, cli_version.as_deref()), unresolved_error, handles);
-                            warm_input = end_turn_input(handles, warm_ok, consumed_prompts);
-                            warm_end = warm_input.is_some();
-                        }
-                    }
-                    if warm_end {
-                        break;
-                    }
-                }
-                // The session is provably over (`_devdy_closed`, or the sidecar process
-                // exited) yet stdout is still open: something it started inherited
-                // the pipe. Nothing more can come from the session, so stop waiting
-                // and finish the run. The descendants are NOT killed (they may be
-                // legitimate, e.g. a dev server); they are reported with their group.
-                _ = async {
-                    match exit_deadline {
-                        Some(dl) => tokio::time::sleep_until(dl).await,
-                        None => std::future::pending::<()>().await,
-                    }
-                } => {
-                    events.flush(&app, &run_id);
-                    watchdog_line(&app, &log_buf, &remote_bus, &run_id, "warn", &detach_notice(pgid)).await;
-                    detached = true;
-                    break;
-                }
-                read = stdout_reader.as_mut().expect("stdout open while draining").read_until(b'\n', &mut stdout_buf) => {
-                    // `read_until` keeps a partial line in `stdout_buf` when another
-                    // branch wins, so nothing is lost across iterations.
-                    let line = match read {
-                        Ok(0) if stdout_buf.is_empty() => Ok(None),
-                        Ok(_) => Ok(Some(take_line(&mut stdout_buf))),
-                        Err(e) => Err(e),
-                    };
-                    match line {
-                        Ok(Some(l)) => {
-                            let parsed = serde_json::from_str::<Value>(&l).ok();
-                            let kind = parsed
-                                .as_ref()
-                                .and_then(|v| v.get("type"))
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            // Engine events and output lines join the batch; other
-                            // control lines emit on their own channels, so release the
-                            // batch first to keep the webview's view in stdout order.
-                            let is_engine_event = parsed.is_some() && !kind.starts_with("_devdy_");
-                            let is_output_line = parsed.is_none()
-                                || matches!(kind, "_devdy_log" | "_devdy_stderr" | "_devdy_error");
-                            if !is_engine_event && !is_output_line {
-                                events.flush(&app, &run_id);
-                            }
-                            let is_result = kind == "result";
-                            // A finished turn is fsynced by the next periodic
-                            // flush (≤500ms), not inline on the hot path.
-                            if is_result {
-                                if let Some(f) = log_file.as_mut() {
-                                    f.request_sync();
-                                }
-                            }
-                            let mut budget_over: Option<crate::commands::stats::BudgetStatus> = None;
-                            let mut queue_event = false;
-                            let mut tap_remote = false;
-                            if is_engine_event && std::mem::take(&mut init_pending) && !is_init_event(parsed.as_ref()) {
-                                if let Some((line, value)) = replay_init.as_ref() {
-                                    append_log(&log_buf, &format!("{}\n", line)).await;
-                                    if let Some(bus) = &remote_bus {
-                                        bus.publish_stream(|| crate::remote::RemoteRunEvent::Event {
-                                            run_id: run_id.clone(),
-                                            event: value.clone(),
-                                        });
-                                    }
-                                    events.push(line.clone());
-                                }
-                            }
-                            if let Some(v) = parsed.as_ref() {
-                                crate::runs::runtime::observe(&run_id, v);
-                            }
-
-                            // Liveness bookkeeping: `_devdy_*` lines prove the sidecar
-                            // alive; anything else is the engine making progress.
-                            let now = tokio::time::Instant::now();
-                            let actions = match (parsed.as_ref(), kind) {
-                                (Some(_), "_devdy_heartbeat") => {
-                                    heartbeat_declared = true;
-                                    liveness.on_heartbeat(now)
-                                }
-                                (Some(v), "_devdy_ready") => {
-                                    let heartbeat = ready_declares_heartbeat(v);
-                                    heartbeat_declared |= heartbeat;
-                                    if !heartbeat {
-                                        watchdog_line(
-                                            &app, &log_buf, &remote_bus, &run_id, "info",
-                                            "This session bridge doesn't report liveness; only long silences during a turn will be flagged.",
-                                        )
-                                        .await;
-                                    }
-                                    liveness.on_ready(now, heartbeat)
-                                }
-                                (Some(_), k) if k.starts_with("_devdy_") => liveness.on_output(now),
-                                (Some(v), _) => liveness.on_engine_event(now, v),
-                                (None, _) => liveness.on_output(now),
-                            };
-                            if !actions.is_empty() {
-                                events.flush(&app, &run_id);
-                            }
-                            apply_liveness(actions, &app, &log_buf, &remote_bus, &run_id).await;
-                            match (parsed.as_ref(), kind) {
-                                (Some(_), "_devdy_error") => unresolved_error = true,
-                                (Some(v), "result") if v.get("subtype").and_then(|x| x.as_str()) == Some("success") => {
-                                    unresolved_error = false;
-                                }
-                                _ => {}
-                            }
-
-                            match (parsed.as_ref(), kind) {
-                                // ---- control: sidecar heartbeat (liveness only) -----
-                                (Some(_), "_devdy_heartbeat") => {}
-                                // ---- control: permission request withdrawn ----------
-                                // The sidecar settled a request itself (the CLI cancelled
-                                // the tool, or its input channel closed so no answer could
-                                // ever arrive). Drop the prompt everywhere.
-                                (Some(v), "_devdy_permission_cancelled") => {
-                                    let request_id = v.get("requestId").and_then(|x| x.as_str()).unwrap_or_default().to_string();
-                                    let was_pending = crate::runs::permission::resolve_pending(&run_id, &request_id);
-                                    // A paired phone holds the prompt too (its Inbox
-                                    // lists every run's): withdraw it there as well.
-                                    if was_pending {
-                                        if let Some(bus) = &remote_bus {
-                                            bus.publish(crate::remote::RemoteRunEvent::PermissionResolved {
-                                                run_id: run_id.clone(),
-                                                request_id: request_id.clone(),
-                                            });
-                                        }
-                                    }
-                                    let _ = app.emit(
-                                        &format!("run:permission_resolved:{}", run_id),
-                                        serde_json::json!({ "request_id": request_id }),
-                                    );
-                                    if let Some(text) = v.get("text").and_then(|x| x.as_str()) {
-                                        let level = v.get("level").and_then(|x| x.as_str()).unwrap_or("info");
-                                        watchdog_line(&app, &log_buf, &remote_bus, &run_id, level, text).await;
-                                    }
-                                }
-                                // ---- control: permission request --------------------
-                                // A request still buffered from a cancelled sidecar is
-                                // dropped: nobody can answer it, and once a newer turn
-                                // is live it must not show up as that turn's prompt.
-                                (Some(_), "_devdy_permission_request")
-                                    if crate::runs::own_handles(&mut *registry.lock().await, &run_id, generation).is_none() => {}
-                                (Some(v), "_devdy_permission_request") => {
-                                    let session_id = session_id_arc.lock().await.clone();
-                                    let evt = PermissionRequestEvent {
-                                        run_id: run_id.clone(),
-                                        request_id: v.get("requestId").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
-                                        tool_name: v.get("tool_name").and_then(|x| x.as_str()).unwrap_or("tool").to_string(),
-                                        tool_input: v.get("tool_input").cloned().unwrap_or(Value::Null),
-                                        session_id,
-                                        cwd: Some(cwd.clone()),
-                                        title: v.get("title").and_then(|x| x.as_str()).map(str::to_string),
-                                        description: v.get("description").and_then(|x| x.as_str()).map(str::to_string),
-                                        display_name: v.get("display_name").and_then(|x| x.as_str()).map(str::to_string),
-                                        once_only: false,
-                                    };
-                                    // Safe built-in devdy tools (todos, notes, Slack
-                                    // threads, read-only lookups) are allowed without a
-                                    // prompt. `remember` lets codex cache it for the
-                                    // session. A failed delivery falls back to the prompt.
-                                    if crate::runs::permission::is_auto_allowed(&evt.tool_name) {
-                                        let line = format!(
-                                            "{}\n",
-                                            serde_json::json!({
-                                                "type": "permission_response",
-                                                "requestId": evt.request_id,
-                                                "decision": "allow",
-                                                "reason": "Auto-allowed Devdy tool",
-                                                "remember": true,
-                                            })
-                                        );
-                                        let (app, registry, remote_bus) = (app.clone(), registry.clone(), remote_bus.clone());
-                                        tauri::async_runtime::spawn(async move {
-                                            if crate::commands::runs::write_run_stdin(&registry, &evt.run_id, &line, "run is not accepting input")
-                                                .await
-                                                .is_err()
-                                            {
-                                                surface_permission_request(&app, &remote_bus, evt);
-                                            }
-                                        });
-                                    } else {
-                                        let request_id = evt.request_id.clone();
-                                        surface_permission_request(&app, &remote_bus, evt);
-                                        // A cancel that slipped in since the check above
-                                        // has already cleared the run's prompts: don't
-                                        // leave this one behind.
-                                        if crate::runs::own_handles(&mut *registry.lock().await, &run_id, generation).is_none() {
-                                            crate::runs::permission::resolve_pending(&run_id, &request_id);
-                                        }
-                                    }
-                                }
-                                // ---- control: diagnostic log (codex tracing / notes) -
-                                // Carries a level so the UI renders it calmly, not as a
-                                // system error. Only `error` level counts as stderr.
-                                (Some(v), "_devdy_log") => {
-                                    let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                                    let level = v.get("level").and_then(|x| x.as_str()).unwrap_or("info").to_string();
-                                    let is_err = level == "error";
-                                    // An error-level line reads back as an error, as it shows live.
-                                    let tag = if is_err { "[stderr]".to_string() } else { format!("[log:{}]", level) };
-                                    append_log(&log_buf, &tagged_lines(&tag, &text)).await;
-                                    if let Some(bus) = &remote_bus {
-                                        bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
-                                            run_id: run_id.clone(),
-                                            line: text.clone(),
-                                            is_stderr: is_err,
-                                        });
-                                    }
-                                    events.push_output(
-                                        serde_json::json!({ "run_id": run_id, "line": text, "is_stderr": is_err, "level": level }),
-                                    );
-                                }
-                                // ---- control: sidecar stderr / errors ---------------
-                                (Some(v), "_devdy_stderr") | (Some(v), "_devdy_error") => {
-                                    let text = v.get("text").or_else(|| v.get("error"))
-                                        .and_then(|x| x.as_str()).unwrap_or("").to_string();
-                                    // A structured failure (`codex_not_logged_in`): the
-                                    // UI keys its banner on `code`.
-                                    let code = error_code(v);
-                                    if code.as_deref() == Some(crate::commands::codex_accounts::ERR_NOT_LOGGED_IN) {
-                                        codex_login_lost(&app, &db_pool, &run_id, account_id.as_deref()).await;
-                                    }
-                                    append_log(&log_buf, &tagged_lines("[stderr]", &text)).await;
-                                    if let Some(bus) = &remote_bus {
-                                        bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
-                                            run_id: run_id.clone(),
-                                            line: text.clone(),
-                                            is_stderr: true,
-                                        });
-                                    }
-                                    let mut payload =
-                                        serde_json::json!({ "run_id": run_id, "line": text, "is_stderr": true, "level": "error" });
-                                    if let Some(code) = code {
-                                        payload["code"] = Value::String(code);
-                                    }
-                                    events.push_output(payload);
-                                }
-                                // ---- control: structured /usage snapshot ------------
-                                // Real claude.ai plan rate-limit utilization + reset
-                                // windows from the live session. Persisted as the
-                                // latest-known plan-usage state and broadcast so the
-                                // budget badge / settings panel refresh.
-                                (Some(v), "_devdy_usage") => {
-                                    persist_usage_snapshot(&app, &db_pool, &plan_usage_key, &run_id, v).await;
-                                }
-                                // ---- control: claude.ai connectors of this session ---
-                                // Their real status on the run's account: refreshes the
-                                // cache and warns about enabled ones it can't use.
-                                (Some(v), "_devdy_connectors") => {
-                                    crate::commands::claude_connectors::on_run_status(&app, &db_pool, &run_id, account_id.as_deref(), v).await;
-                                }
-                                // ---- control: Codex thread now carries its framing ----
-                                // (thread/start developer instructions, or a one-time
-                                // <session-framing> seed on a resumed turn). Persisted so
-                                // later resumes don't seed it again.
-                                (Some(_), "_devdy_framing_seeded") => {
-                                    crate::conductor::commands::mark_framing_seeded(&db_pool, &run_id).await;
-                                }
-                                // ---- control: lifecycle (swallow) -------------------
-                                (Some(_), "_devdy_ready") | (Some(_), "_devdy_done") => {}
-                                // The session is torn down for good (finished, or the
-                                // engine died). Release stdin so the sidecar can exit,
-                                // and make sure it does: a sidecar lingering here would
-                                // keep the run "running" and silently swallow follow-ups.
-                                (Some(v), "_devdy_closed") => {
-                                    closed_code = v.get("code").and_then(|c| c.as_i64());
-                                    closed_signal = v
-                                        .get("signal")
-                                        .and_then(|c| c.as_str())
-                                        .map(str::to_string);
-                                    let mut reg = registry.lock().await;
-                                    if let Some(handles) = crate::runs::own_handles(&mut reg, &run_id, generation) {
-                                        handles.stdin.take();
-                                    }
-                                    drop(reg);
-                                    exit_deadline.get_or_insert(tokio::time::Instant::now() + SIDECAR_EXIT_GRACE);
-                                }
-                                // ---- raw stream-json SDK message --------------------
-                                (Some(v), _) => {
-                                    // Partial-message deltas are UI-only: the complete
-                                    // `assistant` message that follows carries the same
-                                    // text, so persisting (or forwarding) every delta would
-                                    // only bloat the log and the remote stream.
-                                    let is_delta = is_partial_delta(v);
-                                    if !is_delta {
-                                        append_log(&log_buf, &format!("{}\n", l)).await;
-                                    }
-                                    capture_session_id(&session_id_arc, &db_pool, &run_id, v).await;
-                                    // Track the active model from the init event so it
-                                    // can be stamped onto the usage row at turn end.
-                                    if v.get("type").and_then(|x| x.as_str()) == Some("system")
-                                        && v.get("subtype").and_then(|x| x.as_str()) == Some("init")
-                                    {
-                                        if let Some(m) = v.get("model").and_then(|x| x.as_str()) {
-                                            last_model = Some(m.to_string());
-                                        }
-                                        cli_version = v
-                                            .get("claude_code_version")
-                                            .and_then(|x| x.as_str())
-                                            .map(str::to_string);
-                                        replay_init = Some(replayed_init(v));
-                                        results_in_process = 0;
-                                        // A conductor's turn is live: a worker finishing now
-                                        // defers its wake until this turn's `result`.
-                                        if let Some(cst) = app.try_state::<crate::conductor::ConductorState>() {
-                                            cst.turn_started(&run_id);
-                                        }
-                                        // Claude-shaped plan windows (Codex reports via `_devdy_usage`).
-                                        if engine != "codex" && persist_plan_init_rate_limits(&db_pool, &plan_usage_key, v).await {
-                                            let _ = app.emit(
-                                                "plan_usage_updated",
-                                                serde_json::json!({ "run_id": run_id }),
-                                            );
-                                            crate::commands::claude_accounts::request_balance_eval(&app);
-                                        }
-                                    }
-                                    if engine != "codex"
-                                        && v.get("type").and_then(|x| x.as_str()) == Some("rate_limit_event")
-                                        && persist_plan_rate_limit_event(&db_pool, &plan_usage_key, v).await
-                                    {
-                                        let _ = app.emit(
-                                            "plan_usage_updated",
-                                            serde_json::json!({ "run_id": run_id }),
-                                        );
-                                        crate::commands::claude_accounts::request_balance_eval(&app);
-                                    }
-                                    // Keep the live background-task count current: its
-                                    // `tasks` array is the full set the CLI still has
-                                    // running, so we gate the turn-end stdin close on it.
-                                    if v.get("type").and_then(|x| x.as_str()) == Some("system")
-                                        && v.get("subtype").and_then(|x| x.as_str())
-                                            == Some("background_tasks_changed")
-                                    {
-                                        if let Some(tasks) = v.get("tasks").and_then(|t| t.as_array()) {
-                                            live_bg_tasks = count_blocking_bg_tasks(tasks);
-                                        }
-                                        // A `background_tasks_changed` that drains the last
-                                        // task must EVENTUALLY close stdin (otherwise the
-                                        // process never exits and the run is stuck "running"),
-                                        // but it must NOT close it immediately: the CLI reacts
-                                        // to a task finishing by WAKING the session in-process
-                                        // for a fresh turn, and that drain event usually
-                                        // arrives just BEFORE the wake turn starts. Closing on
-                                        // it tears down the permission channel for the wake
-                                        // turn, so every tool needing approval there fails with
-                                        // "AbortError: Stream closed".
-                                        //
-                                        // So we DEFER: arm a short grace deadline instead of
-                                        // closing. If a wake turn starts (any assistant/init/
-                                        // stream activity) we disarm it below and let the wake
-                                        // turn's own `result` close stdin via
-                                        // `result_should_close_stdin`. If nothing comes (the
-                                        // session is genuinely idle — the drain arrived after
-                                        // the wake turn's result), the timer fires and closes.
-                                        if drain_should_close_stdin(live_bg_tasks, user_turn_ended_once, turn_active) {
-                                            drain_close_deadline =
-                                                Some(tokio::time::Instant::now() + DRAIN_CLOSE_GRACE);
-                                        } else {
-                                            // Count went back up (a new task spawned) — cancel
-                                            // any pending deferred close; the new work will
-                                            // re-arm when it drains.
-                                            drain_close_deadline = None;
-                                        }
-                                    }
-                                    // Any wake-turn activity cancels a pending deferred
-                                    // drain-close: the turn is live, so its own `result` will
-                                    // close stdin once its tasks drain. Closing mid-turn here
-                                    // is exactly what caused "AbortError: Stream closed".
-                                    if is_wake_activity(v) {
-                                        drain_close_deadline = None;
-                                    }
-                                    if is_main_turn_activity(v) {
-                                        turn_active = true;
-                                    }
-                                    if project_writes.see(v, kind) {
-                                        crate::commands::projects::emit_projects_changed(&app);
-                                    }
-                                    let created = pr_creates.see(v);
-                                    if !created.is_empty() {
-                                        if crate::my_prs::links::record_created(&db_pool, &run_id, &created).await {
-                                            crate::my_prs::announce(&app, &db_pool).await;
-                                        }
-                                    }
-                                    // End the turn: closing stdin makes the sidecar's
-                                    // input stream close, the query finish, and the
-                                    // process exit so `run:done` can fire. Follow-ups
-                                    // continue via resume_run.
-                                    if v.get("type").and_then(|x| x.as_str()) == Some("result") {
-                                        let usage_recorded = capture_usage(
-                                            &db_pool, &run_id, &project_id, &project_name,
-                                            &engine, last_model.as_deref(), cli_version.as_deref(),
-                                            results_in_process, v,
-                                        )
-                                        .await;
-                                        results_in_process += 1;
-                                        if usage_recorded {
-                                            let _ = app.emit(
-                                                "budget_status_updated",
-                                                serde_json::json!({ "run_id": run_id }),
-                                            );
-                                        }
-                                        // …but ONLY when this result truly ends the
-                                        // session's work. Two cases must NOT close it,
-                                        // or the permission channel dies mid-turn and
-                                        // tools fail with "AbortError: Stream closed":
-                                        //   1. a `result` the user never asked for (a
-                                        //      resumed session's leftover background
-                                        //      task) — see `result_ends_user_turn`;
-                                        //   2. a `result` emitted while background tasks
-                                        //      are still running — the CLI keeps the
-                                        //      session alive and wakes it in-process
-                                        //      when a task finishes.
-                                        // The run stays "running" until the last task
-                                        // drains; follow-ups then go to this same live
-                                        // sidecar rather than a resume.
-                                        turn_active = false;
-                                        if result_ends_user_turn(v) {
-                                            user_turn_ended_once = true;
-                                        }
-                                        if result_should_close_stdin(v, live_bg_tasks, user_turn_ended_once) {
-                                            // The turn is over. Rather than closing stdin
-                                            // (the process then exits), keep the process
-                                            // warm for a follow-up when it can be.
-                                            let mut reg = registry.lock().await;
-                                            if let Some(handles) = crate::runs::own_handles(&mut reg, &run_id, generation) {
-                                                let warm_ok = can_keep_warm(warm_key.is_some() && usage_safe_warm(&engine, cli_version.as_deref()), unresolved_error, handles);
-                                                warm_input = end_turn_input(handles, warm_ok, consumed_prompts);
-                                                warm_end = warm_input.is_some();
-                                            }
-                                        } else if let Some(cst) = app.try_state::<crate::conductor::ConductorState>() {
-                                            // A conductor's turn ended but its sidecar stays
-                                            // alive (e.g. a backgrounded Bash), so `run:done`
-                                            // won't fire. Signal the turn end on the wake
-                                            // channel so a wake a worker deferred meanwhile is
-                                            // delivered to the live sidecar instead of lost.
-                                            // (When stdin closes, `run:done` covers it.)
-                                            if cst.session(&run_id).is_some() {
-                                                cst.notify_run_finished(run_id.clone());
-                                            }
-                                        }
-                                        // This turn's usage is now recorded. Re-check
-                                        // the global budget; if it tipped over, tell
-                                        // the UI to lock the composer so the next turn
-                                        // (resume / follow-up) can't be started.
-                                        if let Ok(status) =
-                                            crate::commands::stats::budget_status_for(&db_pool, &engine, account_id.as_deref()).await
-                                        {
-                                            if status.is_over {
-                                                // Announced below, after the result.
-                                                budget_over = Some(status);
-                                            }
-                                        }
-                                    }
-                                    // Queued (and tapped for remote) below, once `parsed`
-                                    // is no longer borrowed: moved rather than cloned.
-                                    queue_event = true;
-                                    tap_remote = !is_delta;
-                                }
-                                // ---- non-JSON line (rare) ---------------------------
-                                (None, _) => {
-                                    append_log(&log_buf, &format!("{}\n", l)).await;
-                                    if let Some(bus) = &remote_bus {
-                                        bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
-                                            run_id: run_id.clone(),
-                                            line: l.clone(),
-                                            is_stderr: false,
-                                        });
-                                    }
-                                    events.push_output(
-                                        serde_json::json!({ "run_id": run_id, "line": l, "is_stderr": false }),
-                                    );
-                                }
-                            }
-                            if queue_event {
-                                if let (true, Some(bus), Some(v)) = (tap_remote, &remote_bus, parsed) {
-                                    bus.publish_stream(|| crate::remote::RemoteRunEvent::Event {
-                                        run_id: run_id.clone(),
-                                        event: v,
-                                    });
-                                }
-                                // The line parsed as JSON, so it goes to the webview
-                                // as is (see `EventBatch::push`).
-                                events.push(l);
-                                // A turn's end goes out at once: `run:done` and the
-                                // finished state shouldn't wait on the window.
-                                if is_result {
-                                    events.flush(&app, &run_id);
-                                }
-                            }
-                            // The notice that the turn tipped the budget over joins
-                            // the transcript (log and webview) right after its result.
-                            if let Some(status) = budget_over.take() {
-                                let notice = budget_notice(&status.source, status.percent);
-                                append_log(&log_buf, &format!("[stderr] {}\n", notice)).await;
-                                events.push_output(serde_json::json!({
-                                    "run_id": run_id, "line": notice, "is_stderr": true, "level": "error",
-                                }));
-                                events.flush(&app, &run_id);
-                            }
-                            if events.is_full() {
-                                events.flush(&app, &run_id);
-                            }
-                            if warm_end {
-                                break;
-                            }
-                        }
-                        _ => break,
-                    }
-                }
-                line = stderr_reader.as_mut().expect("stderr open while draining").next_line(), if !stderr_done => {
-                    let l = match line {
-                        Ok(Some(l)) => l,
-                        _ => {
-                            stderr_done = true;
-                            continue;
-                        }
-                    };
-                    {
-                        let actions = liveness.on_output(tokio::time::Instant::now());
-                        if !actions.is_empty() {
-                            events.flush(&app, &run_id);
-                        }
-                        apply_liveness(actions, &app, &log_buf, &remote_bus, &run_id).await;
-                        append_log(&log_buf, &format!("[stderr] {}\n", l)).await;
-                        if let Some(bus) = &remote_bus {
-                            bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
-                                run_id: run_id.clone(),
-                                line: l.clone(),
-                                is_stderr: true,
-                            });
-                        }
-                        // Batched rather than emitted (and the batch flushed) per
-                        // line: see `EventBatch` / `STDERR_LINES_PER_FLUSH`.
-                        events.push_stderr(l);
-                        if events.is_full() {
-                            events.flush(&app, &run_id);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Whatever is still batched precedes everything below, `run:done` included.
-        events.flush(&app, &run_id);
-        // A turn that stopped (cancelled, crashed) after such a tool ran but
-        // before its result came back may still have written the project.
-        if project_writes.take_pending() {
-            crate::commands::projects::emit_projects_changed(&app);
-        }
-
-        // Drain any trailing stderr after stdout closed — bounded: a descendant may
-        // hold stderr open long after the session ended. (Skipped when we already
-        // stopped waiting on the pipes.)
-        // (Also skipped for a warm process: it is still running, and keeps its pipes.)
-        let (trailing, stderr_complete) = if detached || warm_end {
-            (Vec::new(), true)
-        } else {
-            drain_trailing_lines(stderr_reader.as_mut().expect("stderr open"), SIDECAR_EXIT_GRACE).await
-        };
-        if !stderr_complete {
-            watchdog_line(
-                &app,
-                &log_buf,
-                &remote_bus,
-                &run_id,
-                "warn",
-                &detach_notice(pgid),
-            )
-            .await;
-        }
-        // Stop reading for good: from here on nothing is emitted for this run except
-        // its `run:done` below.
-        if !warm_end {
-            stdout_reader = None;
-            stderr_reader = None;
-        }
-        for l in trailing {
-            append_log(&log_buf, &format!("[stderr] {}\n", l)).await;
-            if let Some(bus) = &remote_bus {
-                bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
-                    run_id: run_id.clone(),
-                    line: l.clone(),
-                    is_stderr: true,
-                });
-            }
-            events.push_stderr(l);
-        }
-        events.flush(&app, &run_id);
-
-        // Final persist (anything appended since the last periodic flush),
-        // fsynced: the turn is over.
-        if let Some(f) = log_file.as_mut() {
-            f.request_sync();
-        }
-        flush_log_off_thread(&mut log_file, &log_buf).await;
-
-        // How the sidecar process ended. stdout EOF usually lands just before the
-        // exit, so poll briefly — without holding the registry lock across the wait.
-        // A warm process is meant to keep running: nothing to wait for.
-        let mut exit_status: Option<std::process::ExitStatus> = None;
-        let polls = if warm_end { 0 } else { 60 };
-        for _ in 0..polls {
-            let polled = {
-                let mut reg = registry.lock().await;
-                match crate::runs::own_handles(&mut reg, &run_id, generation) {
-                    Some(h) => h.child.try_wait().ok().flatten().map(Some),
-                    None => Some(None), // cancelled (removed by cancel_run) or superseded
-                }
-            };
-            if let Some(status) = polled {
-                exit_status = status;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-
-        // Hold the handover gate until `run:done` is emitted. A resume (e.g. a
-        // conductor `session_send` that sees the DB status flip) needs it to register
-        // the next turn, so its `run:activated` can never overtake this turn's
-        // `run:done` — otherwise the webview applies them out of order and shows the
-        // live worker as finished. The registry lock itself is only held to
-        // unregister: it is not held across the DB write, so a slow write never
-        // stalls input, cancels or permission answers of every other run.
-        let gate = crate::runs::handover_gate().lock().await;
-        let (turn_end, kept) = crate::runs::take_turn(&mut *registry.lock().await, &run_id, generation);
-        // Unregistered: nothing can find this turn's log buffer any more. Persist
-        // what reached it since the final flush (a follow-up or a line appended
-        // meanwhile), and answer the syncs that came in after the loop stopped
-        // polling for them — the run is still live until its `run:done` below.
-        answer_late_syncs(&mut ctl_rx, &mut events, &app, &run_id, &mut log_file, &log_buf).await;
-        // Where this turn's log ends: everything it emitted is before it, and
-        // nothing after it is (a next turn registers only after `run:done`).
-        let log_end = log_file.as_ref().and_then(|f| f.synced_end().ok());
-        // Only a warm end keeps the handles; any other end drops them here, as
-        // before. A kept process is parked right away — under the gate, before
-        // the status write — so a follow-up that sees this turn finished finds it.
-        let parked = match (kept, warm_key.clone()) {
-            (Some(mut handles), Some(key)) if warm_end => {
-                // Its input goes back with it; what it was handed so far
-                // belonged to the turns that are over.
-                handles.stdin = warm_input.take();
-                consumed_prompts = handles.stdin.as_ref().map_or(consumed_prompts, |i| i.prompts());
-                // Idle, it gets no credentials: whatever the turn left running
-                // in the background must not keep reaching the broker as this
-                // run. A borrower registers it again for the next turn.
-                drop(handles.broker_run.take());
-                let (ctl_tx, warm_ctl_rx) = tokio::sync::mpsc::unbounded_channel();
-                let token = crate::runs::warm::park(
-                    &run_id,
-                    crate::runs::warm::ParkInfo {
-                        key,
-                        session_id: session_id_arc.lock().await.clone(),
-                        pgid: handles.pgid,
-                        ctl: ctl_tx,
-                        leases: engine_leases.clone(),
-                    },
-                );
-                Some((handles, token, warm_ctl_rx))
-            }
-            (kept, _) => {
-                drop_turn_handles(kept, exit_status.is_some(), &engine_leases).await;
-                None
-            }
-        };
-        if turn_end == TurnEnd::Superseded {
-            // This turn was cancelled and a newer one already took over the run: its
-            // status, events and pending prompts are no longer this drain's to touch.
-            drop(gate);
-            consume_conductor_cancel(&app, &db_pool, &run_id).await;
-            return;
-        }
-        // The sidecar is gone, so any request it was blocked on can never be answered.
-        crate::runs::permission::clear_pending(&run_id);
-        let final_status = final_run_status(
-            turn_end == TurnEnd::Cancelled,
-            unresolved_error,
-            closed_code,
-            closed_signal.as_deref(),
-            exit_status,
-        );
-        crate::runs::runtime::end(
-            &run_id,
-            final_status,
-            crate::runs::runtime::exit_reason(
-                closed_code,
-                closed_signal.as_deref(),
-                exit_status.map(|s| s.success()),
-            )
-            .as_deref(),
-        );
-        let finished_at = chrono::Utc::now().to_rfc3339();
-        let _ = sqlx::query("UPDATE runs SET output_path = ? WHERE id = ?")
-            .bind(log_path.to_string_lossy().as_ref())
-            .bind(&run_id)
-            .execute(&db_pool)
-            .await;
-        // A turn finishing is not user activity, so it must not float the run in
-        // History. last_activity_at is only pinned to the run's existing sort key
-        // (old row values) so the new finished_at can't take over the COALESCE.
-        // After a cancel, cancel_run has written the status: a row back at
-        // `running` is a resume already under way, which must not be overwritten.
-        let _ = sqlx::query(final_status_sql(turn_end))
-            .bind(final_status)
-            .bind(&finished_at)
-            .bind(&finished_at)
-            .bind(&run_id)
-            .execute(&db_pool)
-            .await;
-
-        if let Some(bus) = &remote_bus {
-            bus.publish(crate::remote::RemoteRunEvent::Done {
-                run_id: run_id.clone(),
-                status: final_status.to_string(),
-            });
-        }
-        let _ = app.emit(
-            &format!("run:done:{}", run_id),
-            serde_json::json!({ "run_id": run_id, "status": final_status, "log_end": log_end }),
-        );
-        drop(gate);
-        // Done, failed or stopped: the outcome waits for the user either way.
-        crate::focus::sync_todo_with_run(&app, &db_pool, &run_id, false).await;
-
-        // Close the conductor control loop: hand this finished run's id to the
-        // conductor wake consumer (a channel send, never a direct resume). If the run
-        // is a worker, the consumer auto-resumes its idle conductor so it reads the
-        // result and continues without the human having to prod it; if the run is
-        // itself a conductor, the consumer frees its auto-wake slot. The channel hop
-        // keeps this drain future independent of `resume_run` (which spawns another
-        // drain), which would otherwise make the drain's auto-traits cyclic.
-        if let Some(cst) = app.try_state::<crate::conductor::ConductorState>() {
-            cst.notify_run_finished(run_id.clone());
-        }
-
-        // The turn is over and reported. A warm process now waits for a follow-up
-        // (a resume with the same config borrows it back for a new turn) and
-        // otherwise ends silently: its exit is not a turn event.
-        let Some((handles, token, warm_ctl_rx)) = parked else {
-            return;
-        };
-        let next = park_warm(
-            &app,
-            &db_pool,
-            &run_id,
-            handles,
-            token,
-            warm_ctl_rx,
-            stdout_reader.as_mut().expect("stdout open"),
-            &mut stdout_buf,
-            stderr_reader.as_mut().expect("stderr open"),
-            &mut stderr_done,
-            &plan_usage_key,
-        )
-        .await;
-        let Some(next) = next else {
-            return;
-        };
-        generation = next;
-        merge_existing_log = true;
-        warm_turn = true;
-    }
-}
-
 /// `text` as log records under `tag` (`[stderr]`, `[log:<level>]`), one per
 /// line (trailing line breaks dropped): a record never spans lines, or its
 /// continuation would read back as junk (and be dropped) rather than as part
@@ -2381,21 +1333,31 @@ impl ProjectWrites {
 /// links / unlinks repos.
 fn calls_project_write_tool(v: &Value) -> bool {
     v.get("type").and_then(|t| t.as_str()) == Some("assistant")
-        && v.pointer("/message/content").and_then(|c| c.as_array()).is_some_and(|blocks| {
-            blocks.iter().any(|b| {
-                b.get("type").and_then(|t| t.as_str()) == Some("tool_use")
-                    && matches!(
-                        b.get("name").and_then(|n| n.as_str()),
-                        Some("mcp__devdy__projects_create" | "mcp__devdy__repos_add" | "mcp__devdy__repos_remove")
-                    )
+        && v.pointer("/message/content")
+            .and_then(|c| c.as_array())
+            .is_some_and(|blocks| {
+                blocks.iter().any(|b| {
+                    b.get("type").and_then(|t| t.as_str()) == Some("tool_use")
+                        && matches!(
+                            b.get("name").and_then(|n| n.as_str()),
+                            Some(
+                                "mcp__devdy__projects_create"
+                                    | "mcp__devdy__repos_add"
+                                    | "mcp__devdy__repos_remove"
+                            )
+                        )
+                })
             })
-        })
 }
 
 /// The transcript line for a turn that tipped the global budget over — the
 /// line the transcript shows right after that turn's result.
 fn budget_notice(source: &str, percent: i64) -> String {
-    let what = if source == "plan" { "subscription plan" } else { "token budget" };
+    let what = if source == "plan" {
+        "subscription plan"
+    } else {
+        "token budget"
+    };
     format!("⚠ Budget reached: {percent}% of the {what} limit. New turns are blocked (override per turn to continue).")
 }
 
@@ -2418,7 +1380,12 @@ async fn persist_usage_snapshot(
     let is_codex = usage.get("provider").and_then(|p| p.as_str()) == Some("codex");
     let persisted = if is_codex {
         if let Some(rl) = usage.get("rate_limits") {
-            crate::commands::codex_sessions::persist_codex_plan_usage_at(db_pool, plan_usage_key, rl).await
+            crate::commands::codex_sessions::persist_codex_plan_usage_at(
+                db_pool,
+                plan_usage_key,
+                rl,
+            )
+            .await
         } else {
             false
         }
@@ -2426,7 +1393,10 @@ async fn persist_usage_snapshot(
         persist_plan_usage(db_pool, plan_usage_key, usage).await
     };
     if persisted {
-        let _ = app.emit("plan_usage_updated", serde_json::json!({ "run_id": run_id }));
+        let _ = app.emit(
+            "plan_usage_updated",
+            serde_json::json!({ "run_id": run_id }),
+        );
         // Fresh plan utilization → re-balance that engine's default account.
         if is_codex {
             crate::commands::codex_accounts::request_codex_balance_eval(app);
@@ -2465,9 +1435,17 @@ fn error_code(v: &Value) -> Option<String> {
 /// The sidecar reported the run's Codex login unusable: flag the account
 /// (`needs_login`, so balancing skips it) and tell the UI which account to
 /// sign in again. `account_id` None = the global `~/.codex` login.
-async fn codex_login_lost(app: &AppHandle, db_pool: &sqlx::SqlitePool, run_id: &str, account_id: Option<&str>) {
+async fn codex_login_lost(
+    app: &AppHandle,
+    db_pool: &sqlx::SqlitePool,
+    run_id: &str,
+    account_id: Option<&str>,
+) {
     flag_codex_login_lost(db_pool, account_id).await;
-    let _ = app.emit("codex_account_needs_login", needs_login_payload(run_id, account_id));
+    let _ = app.emit(
+        "codex_account_needs_login",
+        needs_login_payload(run_id, account_id),
+    );
 }
 
 /// `codex_account_needs_login` payload: the run and its account (`null` = the
@@ -2691,7 +1669,10 @@ async fn parked_line_is_benign(
         }
         ParkedLine::RateLimit => {
             if persist_plan_rate_limit_event(db_pool, plan_usage_key, &v).await {
-                let _ = app.emit("plan_usage_updated", serde_json::json!({ "run_id": run_id }));
+                let _ = app.emit(
+                    "plan_usage_updated",
+                    serde_json::json!({ "run_id": run_id }),
+                );
                 crate::commands::claude_accounts::request_balance_eval(app);
             }
             true
@@ -2731,15 +1712,14 @@ async fn consume_conductor_cancel(app: &AppHandle, db_pool: &sqlx::SqlitePool, r
     let Some(cst) = app.try_state::<crate::conductor::ConductorState>() else {
         return;
     };
-    let conductor: Option<String> = sqlx::query_scalar(
-        "SELECT conductor_run_id FROM runs WHERE id = ? AND role = 'worker'",
-    )
-    .bind(run_id)
-    .fetch_optional(db_pool)
-    .await
-    .ok()
-    .flatten()
-    .flatten();
+    let conductor: Option<String> =
+        sqlx::query_scalar("SELECT conductor_run_id FROM runs WHERE id = ? AND role = 'worker'")
+            .bind(run_id)
+            .fetch_optional(db_pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
     if let Some(conductor) = conductor {
         cst.take_finish_seen(&conductor, run_id, "");
     }
@@ -2791,8 +1771,7 @@ const STDOUT_BUF_KEEP: usize = 1024 * 1024;
 const STDERR_LINE_MAX: usize = 64 * 1024;
 
 fn utf8_lossy_owned(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// Lines of a pipe, each cut to `cap` bytes, decoded lossily (one bad UTF-8
@@ -2808,7 +1787,12 @@ struct CappedLines<R> {
 
 impl<R: tokio::io::AsyncBufRead + Unpin> CappedLines<R> {
     fn new(reader: R, cap: usize) -> Self {
-        Self { reader, buf: Vec::new(), dropped: 0, cap }
+        Self {
+            reader,
+            buf: Vec::new(),
+            dropped: 0,
+            cap,
+        }
     }
 
     /// The next line without its ending, or `None` at EOF.
@@ -2949,6 +1933,30 @@ fn is_main_turn_activity(value: &Value) -> bool {
     }
 }
 
+/// The parts of a stdout line [`partial_delta_head`] reads; everything else is
+/// skipped (still parsed, so a malformed line is not taken for a delta).
+#[derive(serde::Deserialize)]
+struct DeltaHead<'a> {
+    #[serde(rename = "type", borrow, default)]
+    kind: Option<std::borrow::Cow<'a, str>>,
+    #[serde(default)]
+    parent_tool_use_id: Option<serde::de::IgnoredAny>,
+}
+
+/// When `line` is a partial-message delta (a JSON object of type
+/// `stream_event`, see [`is_partial_delta`]): whether it belongs to the main
+/// thread (no `parent_tool_use_id`, as [`is_main_turn_activity`] decides).
+/// None for any other line, which then takes the full parse.
+fn partial_delta_head(line: &str) -> Option<bool> {
+    // Objects only: serde's derived Deserialize also accepts a JSON array for a
+    // struct (fields in order), which would read `["stream_event"]` as a delta.
+    if !line.trim_start().starts_with('{') || !line.contains("stream_event") {
+        return None;
+    }
+    let head: DeltaHead = serde_json::from_str(line).ok()?;
+    (head.kind.as_deref() == Some("stream_event")).then_some(head.parent_tool_use_id.is_none())
+}
+
 /// Is this raw SDK message a partial-message delta (`includePartialMessages`)?
 fn is_partial_delta(value: &Value) -> bool {
     value.get("type").and_then(|t| t.as_str()) == Some("stream_event")
@@ -2962,9 +1970,7 @@ fn is_partial_delta(value: &Value) -> bool {
 fn is_wake_activity(value: &Value) -> bool {
     match value.get("type").and_then(|t| t.as_str()) {
         Some("assistant") | Some("user") | Some("stream_event") => true,
-        Some("system") => {
-            value.get("subtype").and_then(|s| s.as_str()) == Some("init")
-        }
+        Some("system") => value.get("subtype").and_then(|s| s.as_str()) == Some("init"),
         _ => false,
     }
 }
@@ -3223,7 +2229,11 @@ pub(crate) async fn persist_plan_rate_limit_event(
         .unwrap_or_else(empty_plan_usage_snapshot);
 
     snapshot["rate_limits_available"] = serde_json::json!(true);
-    if snapshot.get("windows").and_then(|v| v.as_object()).is_none() {
+    if snapshot
+        .get("windows")
+        .and_then(|v| v.as_object())
+        .is_none()
+    {
         snapshot["windows"] = empty_plan_usage_snapshot()["windows"].clone();
     }
     if let Some(windows) = snapshot.get_mut("windows").and_then(|v| v.as_object_mut()) {
@@ -3265,13 +2275,12 @@ fn empty_plan_usage_snapshot() -> Value {
 
 /// Read the current plan-usage snapshot for `key` from settings, if any.
 async fn load_plan_usage_snapshot(db_pool: &sqlx::SqlitePool, key: &str) -> Option<Value> {
-    let stored: Option<String> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-            .bind(key)
-            .fetch_optional(db_pool)
-            .await
-            .ok()
-            .flatten();
+    let stored: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db_pool)
+        .await
+        .ok()
+        .flatten();
     stored
         .as_deref()
         .and_then(|json| serde_json::from_str::<Value>(json).ok())
@@ -3310,7 +2319,10 @@ fn merge_prior_window_status(snapshot: &mut Value, prior: &Option<Value>) {
 /// Map a raw `rate_limit_event` status string onto our tri-state severity.
 fn plan_status_severity(raw: &str) -> &'static str {
     let s = raw.to_ascii_lowercase();
-    if s.contains("reject") || s.contains("block") || s.contains("exceed") || s.contains("over_limit")
+    if s.contains("reject")
+        || s.contains("block")
+        || s.contains("exceed")
+        || s.contains("over_limit")
     {
         "blocked"
     } else if s.contains("warn") || s.contains("approach") || s.contains("near") {
@@ -3366,15 +2378,30 @@ async fn capture_usage(
     let created_at = chrono::Utc::now().to_rfc3339();
     let Some(cur) = mu::parse_model_usage(value) else {
         return insert_usage_from_result(
-            db_pool, run_id, project_id, project_name, engine, model, value, &created_at,
+            db_pool,
+            run_id,
+            project_id,
+            project_name,
+            engine,
+            model,
+            value,
+            &created_at,
         )
         .await;
     };
-    let per_model = mu::live_turn_usage(db_pool, run_id, &cur, cli_version, results_in_process).await;
+    let per_model =
+        mu::live_turn_usage(db_pool, run_id, &cur, cli_version, results_in_process).await;
     let mut recorded = false;
     if per_model.is_none() {
         recorded = insert_usage_from_result(
-            db_pool, run_id, project_id, project_name, engine, model, value, &created_at,
+            db_pool,
+            run_id,
+            project_id,
+            project_name,
+            engine,
+            model,
+            value,
+            &created_at,
         )
         .await;
     }
@@ -3386,7 +2413,10 @@ async fn capture_usage(
         created_at: &created_at,
         deleted_run: false,
     };
-    let baseline = mu::Baseline { usage: cur, carries_over: mu::carries_over(cli_version) };
+    let baseline = mu::Baseline {
+        usage: cur,
+        carries_over: mu::carries_over(cli_version),
+    };
     match mu::commit_live_turn(db_pool, &meta, per_model.as_ref(), value, &baseline).await {
         Ok(n) => recorded || n > 0,
         Err(e) => {
@@ -3505,7 +2535,10 @@ mod turn_end_input_tests {
         RunHandles {
             generation: crate::runs::next_generation(),
             pgid: None,
-            child: tokio::process::Command::new("true").kill_on_drop(true).spawn().unwrap(),
+            child: tokio::process::Command::new("true")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap(),
             stdin,
             session_id: Arc::new(Mutex::new(None)),
             log_buf: Arc::new(Mutex::new(String::new())),
@@ -3544,14 +2577,22 @@ mod turn_end_input_tests {
         let registry = crate::runs::new_registry();
         let stdin = input();
         stdin.note_prompt(); // the turn's own prompt
-        registry.lock().await.insert("r".into(), handles(Some(stdin)));
+        registry
+            .lock()
+            .await
+            .insert("r".into(), handles(Some(stdin)));
         // The follow-up lands before the drain reaches the turn's `result`.
-        let (_, to) = prompt_input(&registry, "r", WAIT, never_resume).await.unwrap();
+        let (_, to) = prompt_input(&registry, "r", WAIT, never_resume)
+            .await
+            .unwrap();
         to.enqueue("{}\n".into()).unwrap();
         let mut reg = registry.lock().await;
         let h = reg.get_mut("r").unwrap();
         assert!(end_turn_input(h, true, 0).is_none(), "not kept warm");
-        assert!(h.stdin.is_none(), "its input is closed: the process finishes what it holds");
+        assert!(
+            h.stdin.is_none(),
+            "its input is closed: the process finishes what it holds"
+        );
     }
 
     /// The same follow-up a moment later — once the drain decided to keep the
@@ -3562,7 +2603,10 @@ mod turn_end_input_tests {
         let registry = crate::runs::new_registry();
         let stdin = input();
         stdin.note_prompt();
-        registry.lock().await.insert("r".into(), handles(Some(stdin)));
+        registry
+            .lock()
+            .await
+            .insert("r".into(), handles(Some(stdin)));
         let held = {
             let mut reg = registry.lock().await;
             end_turn_input(reg.get_mut("r").unwrap(), true, 0)
@@ -3580,7 +2624,10 @@ mod turn_end_input_tests {
         let resume = move || {
             let (reg, count, next) = (reg3.clone(), count.clone(), next2.clone());
             async move {
-                assert!(!reg.lock().await.contains_key("r"), "only once that turn is over");
+                assert!(
+                    !reg.lock().await.contains_key("r"),
+                    "only once that turn is over"
+                );
                 count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 reg.lock().await.insert("r".into(), handles(Some(next)));
                 Ok(())
@@ -3608,7 +2655,9 @@ mod turn_end_input_tests {
             async move {
                 // Another resume (a conductor wake, the phone) got there first.
                 reg.lock().await.insert("r".into(), handles(Some(other)));
-                Err(format!("{RUN_ALREADY_ACTIVE} (another launch of it is under way)"))
+                Err(format!(
+                    "{RUN_ALREADY_ACTIVE} (another launch of it is under way)"
+                ))
             }
         };
         prompt_input(&registry, "r", WAIT, resume).await.unwrap();
@@ -3628,7 +2677,7 @@ mod turn_end_input_tests {
             // As the drain, while the send waits: take_turn, then the status
             // write and `run:done`, under the gate.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            let gate = crate::runs::handover_gate().lock().await;
+            let gate = crate::runs::handover_gate("r").await;
             reg2.lock().await.remove("r");
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             running2.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -3636,9 +2685,19 @@ mod turn_end_input_tests {
         });
         let next = input();
         let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (reg3, running3, next2, attempts2) = (registry.clone(), db_running.clone(), next.clone(), attempts.clone());
+        let (reg3, running3, next2, attempts2) = (
+            registry.clone(),
+            db_running.clone(),
+            next.clone(),
+            attempts.clone(),
+        );
         let resume = move || {
-            let (reg, running, next, attempts) = (reg3.clone(), running3.clone(), next2.clone(), attempts2.clone());
+            let (reg, running, next, attempts) = (
+                reg3.clone(),
+                running3.clone(),
+                next2.clone(),
+                attempts2.clone(),
+            );
             async move {
                 attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if running.load(std::sync::atomic::Ordering::SeqCst) {
@@ -3650,7 +2709,11 @@ mod turn_end_input_tests {
         };
         prompt_input(&registry, "r", WAIT, resume).await.unwrap();
         drain.await.unwrap();
-        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1, "resumed once, after the turn's end was written");
+        assert_eq!(
+            attempts.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "resumed once, after the turn's end was written"
+        );
         assert_eq!(next.prompts(), 1);
     }
 
@@ -3670,7 +2733,11 @@ mod turn_end_input_tests {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             reg2.lock().await.insert("r".into(), handles(Some(other2)));
         });
-        let resume = || async { Err(format!("{RUN_ALREADY_ACTIVE} (another launch of it is under way)")) };
+        let resume = || async {
+            Err(format!(
+                "{RUN_ALREADY_ACTIVE} (another launch of it is under way)"
+            ))
+        };
         prompt_input(&registry, "r", WAIT, resume).await.unwrap();
         assert_eq!(other.prompts(), 1);
     }
@@ -3679,26 +2746,41 @@ mod turn_end_input_tests {
     async fn a_turn_that_does_not_end_in_time_or_a_run_not_live_fails_loudly() {
         let registry = crate::runs::new_registry();
         assert_eq!(
-            prompt_input(&registry, "r", WAIT, never_resume).await.err().unwrap(),
+            prompt_input(&registry, "r", WAIT, never_resume)
+                .await
+                .err()
+                .unwrap(),
             "run not active",
             "not live at all: as before (the caller resumes it)",
         );
         registry.lock().await.insert("r".into(), handles(None));
-        let err = prompt_input(&registry, "r", std::time::Duration::from_millis(250), never_resume)
-            .await
-            .err()
-            .unwrap();
+        let err = prompt_input(
+            &registry,
+            "r",
+            std::time::Duration::from_millis(250),
+            never_resume,
+        )
+        .await
+        .err()
+        .unwrap();
         assert!(err.starts_with(TURN_ENDED), "{err}");
         // A failed resume says so too.
         let registry = crate::runs::new_registry();
         registry.lock().await.insert("r".into(), handles(None));
         let reg2 = registry.clone();
-        tokio::spawn(async move { reg2.lock().await.remove("r"); });
-        let err = prompt_input(&registry, "r", WAIT, || async { Err("BUDGET_EXCEEDED: no".to_string()) })
-            .await
-            .err()
-            .unwrap();
-        assert!(err.starts_with(TURN_ENDED) && err.contains("BUDGET_EXCEEDED"), "{err}");
+        tokio::spawn(async move {
+            reg2.lock().await.remove("r");
+        });
+        let err = prompt_input(&registry, "r", WAIT, || async {
+            Err("BUDGET_EXCEEDED: no".to_string())
+        })
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            err.starts_with(TURN_ENDED) && err.contains("BUDGET_EXCEEDED"),
+            "{err}"
+        );
     }
 
     #[tokio::test]
@@ -3714,15 +2796,17 @@ mod turn_end_input_tests {
 #[cfg(test)]
 mod log_flusher_tests {
     use super::{
-        answer_late_syncs, budget_notice, tagged_lines, calls_project_write_tool, ends_with_newline, events_payload,
-        flush_log_off_thread, sync_point, with_seq, EventBatch, LogFlusher, ProjectWrites, TranscriptEmitter, LOG_SYNC_EVERY,
+        answer_late_syncs, budget_notice, calls_project_write_tool, ends_with_newline,
+        events_payload, flush_log_off_thread, sync_point, tagged_lines, with_seq, EventBatch,
+        LogFlusher, ProjectWrites, TranscriptEmitter, LOG_SYNC_EVERY,
     };
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex as StdMutex};
     use tokio::sync::Mutex as TokioMutex;
 
     fn tmp(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("devdy-log-flush-{}", uuid::Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("devdy-log-flush-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(name)
     }
@@ -3741,7 +2825,12 @@ mod log_flusher_tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "line 1\n");
         // Unchanged buffer: the file is not touched (mtime/size stay).
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        std::fs::File::options().append(true).open(&p).unwrap().set_modified(old).unwrap();
+        std::fs::File::options()
+            .append(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         let before = stamp(&p);
         f.flush("");
         f.flush("");
@@ -3752,7 +2841,10 @@ mod log_flusher_tests {
         f.flush("line 2\n");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "line 1\nline 2\n");
         #[cfg(unix)]
-        assert_eq!(std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&p).unwrap()), ino);
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&p).unwrap()),
+            ino
+        );
         assert!(!p.with_file_name(".r1.log.flush-tmp").exists());
     }
 
@@ -3795,12 +2887,18 @@ mod log_flusher_tests {
         f.flush("");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "turn 1\n");
         f.flush("--- resumed ---\nturn 2\n");
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "turn 1\n--- resumed ---\nturn 2\n");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "turn 1\n--- resumed ---\nturn 2\n"
+        );
         // A torn append is cut back to what was flushed, then redone.
         f.torn = true;
         std::fs::write(&p, "turn 1\n--- resumed ---\nturn 2\ngarbage").unwrap();
         f.flush("turn 3\n");
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "turn 1\n--- resumed ---\nturn 2\nturn 3\n");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "turn 1\n--- resumed ---\nturn 2\nturn 3\n"
+        );
     }
 
     /// A failed write keeps its bytes: they are written on the next flush,
@@ -3829,11 +2927,17 @@ mod log_flusher_tests {
         std::fs::write(&p, "turn 1\n{\"type\":\"assi").unwrap();
         let mut f = LogFlusher::new(p.clone(), true);
         f.flush("--- resumed ---\n");
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "turn 1\n{\"type\":\"assi\n--- resumed ---\n");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "turn 1\n{\"type\":\"assi\n--- resumed ---\n"
+        );
         // The cut-back of a torn append keeps that newline.
         f.torn = true;
         f.flush("turn 2\n");
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "turn 1\n{\"type\":\"assi\n--- resumed ---\nturn 2\n");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "turn 1\n{\"type\":\"assi\n--- resumed ---\nturn 2\n"
+        );
         // A complete log or an empty / missing one gets nothing added.
         let q = tmp("r4.log");
         std::fs::write(&q, "turn 1\n").unwrap();
@@ -3854,25 +2958,51 @@ mod log_flusher_tests {
     impl TranscriptEmitter for Recorder {
         fn emit_events(&self, _run_id: &str, payload: String) {
             let v: Value = serde_json::from_str(&payload).unwrap();
-            let events = v["events"].as_array().unwrap().iter().map(|e| e.to_string()).collect();
-            self.0.lock().unwrap().push((v["seq"].as_u64().unwrap(), events));
+            let events = v["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e.to_string())
+                .collect();
+            self.0
+                .lock()
+                .unwrap()
+                .push((v["seq"].as_u64().unwrap(), events));
         }
         fn emit_output(&self, _run_id: &str, payload: Value) {
             let line = payload["line"].as_str().unwrap().to_string();
-            self.0.lock().unwrap().push((payload["seq"].as_u64().unwrap(), vec![line]));
+            self.0
+                .lock()
+                .unwrap()
+                .push((payload["seq"].as_u64().unwrap(), vec![line]));
         }
     }
 
     #[test]
     fn transcript_emits_carry_their_seq() {
-        let lines = vec![r#"{"type":"assistant","n":1.50}"#.to_string(), r#"{"type":"result"}"#.to_string()];
+        let lines = vec![
+            r#"{"type":"assistant","n":1.50}"#.to_string(),
+            r#"{"type":"result"}"#.to_string(),
+        ];
         let payload = events_payload(42, &lines);
-        assert_eq!(payload, r#"{"seq":42,"events":[{"type":"assistant","n":1.50},{"type":"result"}]}"#);
+        assert_eq!(
+            payload,
+            r#"{"seq":42,"events":[{"type":"assistant","n":1.50},{"type":"result"}]}"#
+        );
         let v: Value = serde_json::from_str(&payload).unwrap();
-        assert_eq!(v, json!({ "seq": 42, "events": [{ "type": "assistant", "n": 1.5 }, { "type": "result" }] }));
+        assert_eq!(
+            v,
+            json!({ "seq": 42, "events": [{ "type": "assistant", "n": 1.5 }, { "type": "result" }] })
+        );
 
-        let out = with_seq(json!({ "run_id": "r", "line": "x", "is_stderr": false, "level": "info" }), 43);
-        assert_eq!(out, json!({ "run_id": "r", "line": "x", "is_stderr": false, "level": "info", "seq": 43 }));
+        let out = with_seq(
+            json!({ "run_id": "r", "line": "x", "is_stderr": false, "level": "info" }),
+            43,
+        );
+        assert_eq!(
+            out,
+            json!({ "run_id": "r", "line": "x", "is_stderr": false, "level": "info", "seq": 43 })
+        );
 
         // A flush stamps each emit in order, stream events and output lines alike.
         let rec = Recorder::default();
@@ -3887,7 +3017,10 @@ mod log_flusher_tests {
         assert_eq!(got.len(), 4);
         assert_eq!(got[0].1, vec![r#"{"type":"a"}"#, r#"{"type":"b"}"#]);
         assert_eq!(got[3].1, vec!["err"]);
-        assert!(got.windows(2).all(|w| w[0].0 < w[1].0), "stamps increase: {got:?}");
+        assert!(
+            got.windows(2).all(|w| w[0].0 < w[1].0),
+            "stamps increase: {got:?}"
+        );
     }
 
     /// After a sync, every line the webview got stamped `seq` or lower is in
@@ -3902,26 +3035,47 @@ mod log_flusher_tests {
         let mut batch = EventBatch::new();
         // As the drain does: logged first, then queued. Partial deltas are
         // queued only.
-        async fn line(buf: &Arc<TokioMutex<String>>, batch: &mut EventBatch, raw: &str, logged: bool) {
+        async fn line(
+            buf: &Arc<TokioMutex<String>>,
+            batch: &mut EventBatch,
+            raw: &str,
+            logged: bool,
+        ) {
             if logged {
                 buf.lock().await.push_str(&format!("{raw}\n"));
             }
             batch.push(raw.to_string());
         }
-        line(&log_buf, &mut batch, r#"{"type":"system","subtype":"init"}"#, true).await;
-        line(&log_buf, &mut batch, r#"{"type":"stream_event","d":1}"#, false).await;
+        line(
+            &log_buf,
+            &mut batch,
+            r#"{"type":"system","subtype":"init"}"#,
+            true,
+        )
+        .await;
+        line(
+            &log_buf,
+            &mut batch,
+            r#"{"type":"stream_event","d":1}"#,
+            false,
+        )
+        .await;
         batch.flush(&rec, "r");
         flush_log_off_thread(&mut slot, &log_buf).await;
         line(&log_buf, &mut batch, r#"{"type":"assistant","n":1}"#, true).await;
         log_buf.lock().await.push_str("[log:info] note\n");
-        batch.push_output(json!({ "run_id": "r", "line": "note", "is_stderr": false, "level": "info" }));
+        batch.push_output(
+            json!({ "run_id": "r", "line": "note", "is_stderr": false, "level": "info" }),
+        );
         batch.flush(&rec, "r");
         // Still queued (not emitted) and still only in the pending tail.
         line(&log_buf, &mut batch, r#"{"type":"assistant","n":2}"#, true).await;
         log_buf.lock().await.push_str("[stderr] boom\n");
         batch.push_stderr("boom".to_string());
 
-        let point = sync_point(&mut batch, &rec, "r", &mut slot, &log_buf).await.unwrap();
+        let point = sync_point(&mut batch, &rec, "r", &mut slot, &log_buf)
+            .await
+            .unwrap();
         assert_eq!(point.path, p);
         line(&log_buf, &mut batch, r#"{"type":"result"}"#, true).await;
         batch.flush(&rec, "r");
@@ -3932,7 +3086,10 @@ mod log_flusher_tests {
         let (before, after) = disk.split_at(point.end as usize);
         // Stream events by value (the recorder re-serialized them), output lines
         // by text after their `[…]` tag.
-        let same = |x: &str, l: &str| match (serde_json::from_str::<Value>(x), serde_json::from_str::<Value>(l)) {
+        let same = |x: &str, l: &str| match (
+            serde_json::from_str::<Value>(x),
+            serde_json::from_str::<Value>(l),
+        ) {
             (Ok(a), Ok(b)) => a == b,
             _ => x.ends_with(&format!("] {l}")),
         };
@@ -3946,7 +3103,10 @@ mod log_flusher_tests {
                 } else if *seq <= point.seq {
                     assert!(in_log(l, before), "{l} (seq {seq}) is before end");
                 } else {
-                    assert!(!in_log(l, before) && in_log(l, after), "{l} (seq {seq}) is after end");
+                    assert!(
+                        !in_log(l, before) && in_log(l, after),
+                        "{l} (seq {seq}) is after end"
+                    );
                 }
             }
         }
@@ -3963,16 +3123,25 @@ mod log_flusher_tests {
         let mut slot = Some(f);
         let log_buf = Arc::new(TokioMutex::new("b\n".to_string()));
         let mut batch = EventBatch::new();
-        assert!(sync_point(&mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await.is_err());
+        assert!(
+            sync_point(&mut batch, &Recorder::default(), "r", &mut slot, &log_buf)
+                .await
+                .is_err()
+        );
         slot.as_mut().unwrap().path = p.clone();
-        let point = sync_point(&mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await.unwrap();
+        let point = sync_point(&mut batch, &Recorder::default(), "r", &mut slot, &log_buf)
+            .await
+            .unwrap();
         assert_eq!(point.end, 4);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\n");
     }
 
     #[test]
     fn multi_line_text_is_one_tagged_record_per_line() {
-        assert_eq!(tagged_lines("[stderr]", "a\r\nb\n"), "[stderr] a\n[stderr] b\n");
+        assert_eq!(
+            tagged_lines("[stderr]", "a\r\nb\n"),
+            "[stderr] a\n[stderr] b\n"
+        );
         assert_eq!(tagged_lines("[stderr]", ""), "[stderr] \n");
         assert_eq!(tagged_lines("[log:warn]", "one"), "[log:warn] one\n");
     }
@@ -4003,7 +3172,15 @@ mod log_flusher_tests {
         tx.send(crate::runs::RunCtl::Sync(r1)).unwrap();
         tx.send(crate::runs::RunCtl::Sync(r2)).unwrap();
         let mut batch = EventBatch::new();
-        answer_late_syncs(&mut rx, &mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await;
+        answer_late_syncs(
+            &mut rx,
+            &mut batch,
+            &Recorder::default(),
+            "r",
+            &mut slot,
+            &log_buf,
+        )
+        .await;
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\nc\n");
         for a in [a1, a2] {
             let point = a.await.unwrap().unwrap();
@@ -4011,7 +3188,15 @@ mod log_flusher_tests {
         }
         // None left over: nothing blocks, a dropped request is just skipped.
         drop(tx);
-        answer_late_syncs(&mut rx, &mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await;
+        answer_late_syncs(
+            &mut rx,
+            &mut batch,
+            &Recorder::default(),
+            "r",
+            &mut slot,
+            &log_buf,
+        )
+        .await;
     }
 
     #[test]
@@ -4041,11 +3226,17 @@ mod log_flusher_tests {
                 { "type": "text", "text": "x" }, { "type": "tool_use", "id": "t", "name": name, "input": {} },
             ]}})
         };
-        assert!(calls_project_write_tool(&call("mcp__devdy__projects_create")));
+        assert!(calls_project_write_tool(&call(
+            "mcp__devdy__projects_create"
+        )));
         assert!(calls_project_write_tool(&call("mcp__devdy__repos_add")));
         assert!(calls_project_write_tool(&call("mcp__devdy__repos_remove")));
-        assert!(!calls_project_write_tool(&call("mcp__devdy__projects_list")));
-        assert!(!calls_project_write_tool(&json!({ "type": "user", "message": { "content": [] } })));
+        assert!(!calls_project_write_tool(&call(
+            "mcp__devdy__projects_list"
+        )));
+        assert!(!calls_project_write_tool(
+            &json!({ "type": "user", "message": { "content": [] } })
+        ));
     }
 }
 
@@ -4090,7 +3281,10 @@ mod plan_usage_tests {
             "windows": { "five_hour": { "utilization": 5.0, "status": null } }
         });
         merge_prior_window_status(&mut fresh, &None);
-        assert_eq!(fresh["windows"]["five_hour"]["utilization"].as_f64(), Some(5.0));
+        assert_eq!(
+            fresh["windows"]["five_hour"]["utilization"].as_f64(),
+            Some(5.0)
+        );
     }
 }
 
@@ -4175,7 +3369,9 @@ mod turn_end_tests {
             "origin": { "kind": "task-notification" },
         });
         assert!(!result_ends_user_turn(&wake));
-        assert!(result_should_close_stdin(&wake, 0, /* user_turn_ended */ true));
+        assert!(result_should_close_stdin(
+            &wake, 0, /* user_turn_ended */ true
+        ));
     }
 
     // Regression: publishing an Artifact auto-arms an `ambient` monitor_ws that
@@ -4291,7 +3487,9 @@ mod turn_end_tests {
 
         let mut cmd = tokio::process::Command::new("sh");
         cmd.arg("-c")
-            .arg(format!("for f in $(echo ${LEASE_FDS_ENV} | tr , ' '); do stat -L -f %i /dev/fd/$f; done"))
+            .arg(format!(
+                "for f in $(echo ${LEASE_FDS_ENV} | tr , ' '); do stat -L -f %i /dev/fd/$f; done"
+            ))
             .stdout(std::process::Stdio::piped());
         inherit_lease_fds(&mut cmd, &[&held, &unguarded]);
         let out = cmd.output().await.unwrap();
@@ -4305,7 +3503,11 @@ mod turn_end_tests {
             .unwrap()
             .unwrap()
             .path();
-        assert_eq!(inodes, vec![std::fs::metadata(&file).unwrap().ino()], "one fd: the guarded lease's");
+        assert_eq!(
+            inodes,
+            vec![std::fs::metadata(&file).unwrap().ino()],
+            "one fd: the guarded lease's"
+        );
         drop(held);
         std::fs::remove_dir_all(&root).ok();
     }
@@ -4336,10 +3538,14 @@ mod turn_end_tests {
         detach_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let pgid = child.id().unwrap();
-        assert!(!child.wait().await.unwrap().success(), "the sidecar \"crashed\"");
+        assert!(
+            !child.wait().await.unwrap().success(),
+            "the sidecar \"crashed\""
+        );
         let pids = std::fs::read_to_string(&pids_file).unwrap();
         let (engine_pid, other_pid) = pids.trim().split_once(' ').unwrap();
-        let (engine_pid, other_pid): (u32, u32) = (engine_pid.parse().unwrap(), other_pid.parse().unwrap());
+        let (engine_pid, other_pid): (u32, u32) =
+            (engine_pid.parse().unwrap(), other_pid.parse().unwrap());
         assert!(process_group_alive(pgid));
         // `$!` is known at fork time: under load the engine may not have exec'd
         // yet (it still reads as `sh`), so wait until it really is the engine.
@@ -4364,8 +3570,14 @@ mod turn_end_tests {
             ctl: None,
         };
         drop_turn_handles(Some(handles), true, std::slice::from_ref(&lease)).await;
-        assert!(!lease::pid_alive(engine_pid), "the engine process is gone before the leases go");
-        assert!(lease::pid_alive(other_pid), "a non-engine member is left running");
+        assert!(
+            !lease::pid_alive(engine_pid),
+            "the engine process is gone before the leases go"
+        );
+        assert!(
+            lease::pid_alive(other_pid),
+            "a non-engine member is left running"
+        );
         kill_process_group(pgid);
         drop(lease);
         std::fs::remove_dir_all(&root).ok();
@@ -4386,8 +3598,14 @@ mod turn_end_tests {
         detach_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let pgid = child.id();
-        let mut stdout = CappedLines::new(BufReader::new(child.stdout.take().unwrap()), STDERR_LINE_MAX);
-        let mut stderr = CappedLines::new(BufReader::new(child.stderr.take().unwrap()), STDERR_LINE_MAX);
+        let mut stdout = CappedLines::new(
+            BufReader::new(child.stdout.take().unwrap()),
+            STDERR_LINE_MAX,
+        );
+        let mut stderr = CappedLines::new(
+            BufReader::new(child.stderr.take().unwrap()),
+            STDERR_LINE_MAX,
+        );
         assert!(child.wait().await.unwrap().success());
         assert_eq!(child.id(), None, "reaped child has no id any more");
 
@@ -4449,7 +3667,10 @@ mod turn_end_tests {
         detach_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let pgid = child.id();
-        let mut stdout = CappedLines::new(BufReader::new(child.stdout.take().unwrap()), STDERR_LINE_MAX);
+        let mut stdout = CappedLines::new(
+            BufReader::new(child.stdout.take().unwrap()),
+            STDERR_LINE_MAX,
+        );
         assert!(child.wait().await.unwrap().success());
         // Poll rather than sleep a fixed time: perl may not have written its pid
         // yet on a slow CI runner (the file can also exist but still be empty).
@@ -4512,7 +3733,10 @@ mod turn_end_tests {
     fn a_failed_shell_probe_is_retried_later() {
         let now = std::time::Instant::now();
         assert!(shell_probe_due(None, now));
-        assert!(!shell_probe_due(Some(now), now + std::time::Duration::from_secs(1)));
+        assert!(!shell_probe_due(
+            Some(now),
+            now + std::time::Duration::from_secs(1)
+        ));
         assert!(shell_probe_due(Some(now), now + SHELL_PROBE_RETRY));
         assert!(shell_probe_complete(b"a\n__DEVDY_PATH__:/p\n"));
         assert!(!shell_probe_complete(b"__DEVDY_PATH__:/p"));
@@ -4546,7 +3770,10 @@ mod turn_end_tests {
         assert!(launch.node.bin.starts_with("/e/node/26.15.0"));
         assert_eq!(
             cmd.as_std().get_args().collect::<Vec<_>>(),
-            vec![std::ffi::OsStr::new("--max-semi-space-size=1"), std::ffi::OsStr::new("/app/sidecar/index.mjs")]
+            vec![
+                std::ffi::OsStr::new("--max-semi-space-size=1"),
+                std::ffi::OsStr::new("/app/sidecar/index.mjs")
+            ]
         );
         assert_eq!(env_of(&cmd, "DEVDY_NODE_BIN"), Some(launch.node_bin()));
         assert_eq!(env_of(&cmd, "DISABLE_AUTOUPDATER").as_deref(), Some("1"));
@@ -4557,8 +3784,19 @@ mod turn_end_tests {
         assert_eq!(env_of(&cmd, "DEVDY_CODEX_PATH"), None);
         let path = env_of(&cmd, "PATH").unwrap();
         assert!(path.starts_with("/opt/homebrew/bin:/usr/bin"), "{path}");
-        let node_dir = launch.node.bin.parent().unwrap().to_string_lossy().into_owned();
-        assert!(!path.split(':').any(|d| d == node_dir || d.starts_with("/e/")), "{path}");
+        let node_dir = launch
+            .node
+            .bin
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            !path
+                .split(':')
+                .any(|d| d == node_dir || d.starts_with("/e/")),
+            "{path}"
+        );
         assert_eq!(launch.leases().len(), 2);
     }
 
@@ -4566,7 +3804,11 @@ mod turn_end_tests {
     fn a_codex_sidecar_gets_its_binary_and_extra_path() {
         let launch = SidecarLaunch {
             node: fake_lease(Engine::Node, "/e/node/26.15.0", &[]),
-            engine: fake_lease(Engine::Codex, "/e/codex/0.177.4", &["/e/codex/0.177.4/codex-path", "/x"]),
+            engine: fake_lease(
+                Engine::Codex,
+                "/e/codex/0.177.4",
+                &["/e/codex/0.177.4/codex-path", "/x"],
+            ),
             script: PathBuf::from("/app/sidecar-codex/index.mjs"),
         };
         let cmd = launch.command_with_login_path(None);
@@ -4586,7 +3828,9 @@ mod turn_end_tests {
         );
         assert_eq!(env_of(&cmd, "DEVDY_CLAUDE_PATH"), None);
         // `rg` goes to the codex process (sidecar-codex), not the sidecar's PATH.
-        assert!(!env_of(&cmd, "PATH").unwrap_or_default().contains("/e/codex"));
+        assert!(!env_of(&cmd, "PATH")
+            .unwrap_or_default()
+            .contains("/e/codex"));
 
         let mut direct = tokio::process::Command::new(&launch.engine.bin);
         direct.env("PATH", "/usr/bin");
@@ -4599,7 +3843,10 @@ mod turn_end_tests {
 
     #[test]
     fn login_path_merges_without_empty_parts() {
-        assert_eq!(merged_path(Some("/a:/b"), "/usr/bin").as_deref(), Some("/a:/b:/usr/bin"));
+        assert_eq!(
+            merged_path(Some("/a:/b"), "/usr/bin").as_deref(),
+            Some("/a:/b:/usr/bin")
+        );
         assert_eq!(merged_path(None, "/usr/bin").as_deref(), Some("/usr/bin"));
         assert_eq!(merged_path(Some(""), ""), None);
     }
@@ -4607,7 +3854,9 @@ mod turn_end_tests {
     #[test]
     fn a_failed_resolve_is_a_coded_error() {
         let root = std::env::temp_dir().join(format!("devdy-u4-{}", uuid::Uuid::new_v4()));
-        let err = engines::resolve_in(&root, Engine::Claude).map_err(engine_error).unwrap_err();
+        let err = engines::resolve_in(&root, Engine::Claude)
+            .map_err(engine_error)
+            .unwrap_err();
         let v = parse_engine_error(&err).expect("structured");
         assert_eq!(v["code"], "engine_missing");
         assert_eq!(v["engine"], "claude");
@@ -4622,11 +3871,20 @@ mod turn_end_tests {
     fn codex_account_failures_carry_their_code() {
         use crate::commands::codex_accounts::{account_error, ERR_NOT_LOGGED_IN};
         let err = account_error(ERR_NOT_LOGGED_IN, "sign in");
-        assert_eq!(parse_engine_error(&err).expect("structured")["code"], ERR_NOT_LOGGED_IN);
+        assert_eq!(
+            parse_engine_error(&err).expect("structured")["code"],
+            ERR_NOT_LOGGED_IN
+        );
         let line = serde_json::json!({ "type": "_devdy_error", "error": "Not logged in", "code": "codex_not_logged_in" });
         assert_eq!(error_code(&line).as_deref(), Some(ERR_NOT_LOGGED_IN));
-        assert_eq!(error_code(&serde_json::json!({ "type": "_devdy_error", "error": "boom" })), None);
-        assert_eq!(error_code(&serde_json::json!({ "type": "_devdy_error", "code": "" })), None);
+        assert_eq!(
+            error_code(&serde_json::json!({ "type": "_devdy_error", "error": "boom" })),
+            None
+        );
+        assert_eq!(
+            error_code(&serde_json::json!({ "type": "_devdy_error", "code": "" })),
+            None
+        );
     }
 
     /// `codex_not_logged_in` from a run's sidecar flags that run's account
@@ -4647,19 +3905,26 @@ mod turn_end_tests {
         }
         flag_codex_login_lost(&db, Some("c1")).await;
         flag_codex_login_lost(&db, None).await; // global ~/.codex: nothing to flag
-        let statuses: Vec<(String, String)> = sqlx::query_as("SELECT id, status FROM codex_accounts ORDER BY id")
-            .fetch_all(&db)
-            .await
-            .unwrap();
+        let statuses: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, status FROM codex_accounts ORDER BY id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
         assert_eq!(
             statuses,
-            vec![("c1".to_string(), "needs_login".to_string()), ("c2".to_string(), "ready".to_string())]
+            vec![
+                ("c1".to_string(), "needs_login".to_string()),
+                ("c2".to_string(), "ready".to_string())
+            ]
         );
     }
 
     #[test]
     fn live_plan_usage_goes_to_the_runs_own_account_key() {
-        assert_eq!(run_plan_usage_key("codex", Some("c1")), "plan_usage_codex:c1");
+        assert_eq!(
+            run_plan_usage_key("codex", Some("c1")),
+            "plan_usage_codex:c1"
+        );
         assert_eq!(run_plan_usage_key("codex", None), "plan_usage_codex");
         assert_eq!(run_plan_usage_key("claude", Some("a1")), "plan_usage:a1");
         assert_eq!(run_plan_usage_key("claude", None), "plan_usage");
@@ -4682,8 +3947,15 @@ mod turn_end_tests {
             prepend_extra_path(&mut cmd, &lease);
             let out = cmd.output().await.unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success() && text.contains(want), "{engine}: {text}");
-            assert!(text.contains(&lease.version), "{engine}: {text} vs {}", lease.version);
+            assert!(
+                out.status.success() && text.contains(want),
+                "{engine}: {text}"
+            );
+            assert!(
+                text.contains(&lease.version),
+                "{engine}: {text} vs {}",
+                lease.version
+            );
             eprintln!("{engine} {} → {}", lease.bin.display(), text.trim());
         }
     }
@@ -4720,7 +3992,9 @@ mod turn_end_tests {
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), value);
         assert!(is_init_event(Some(&init)));
         assert!(is_init_event(Some(&value)));
-        assert!(!is_init_event(Some(&serde_json::json!({ "type": "system", "subtype": "status" }))));
+        assert!(!is_init_event(Some(
+            &serde_json::json!({ "type": "system", "subtype": "status" })
+        )));
         assert!(!is_init_event(None));
     }
 
@@ -4737,11 +4011,23 @@ mod turn_end_tests {
     fn a_parked_process_is_let_go_on_anything_turn_like() {
         let kind = |v: Value| parked_line_kind(&v);
         use serde_json::json;
-        assert_eq!(kind(json!({ "type": "_devdy_heartbeat" })), ParkedLine::Ignore);
+        assert_eq!(
+            kind(json!({ "type": "_devdy_heartbeat" })),
+            ParkedLine::Ignore
+        );
         assert_eq!(kind(json!({ "type": "_devdy_done" })), ParkedLine::Ignore);
-        assert_eq!(kind(json!({ "type": "_devdy_log", "text": "x" })), ParkedLine::Ignore);
-        assert_eq!(kind(json!({ "type": "_devdy_usage", "usage": {} })), ParkedLine::Usage);
-        assert_eq!(kind(json!({ "type": "rate_limit_event" })), ParkedLine::RateLimit);
+        assert_eq!(
+            kind(json!({ "type": "_devdy_log", "text": "x" })),
+            ParkedLine::Ignore
+        );
+        assert_eq!(
+            kind(json!({ "type": "_devdy_usage", "usage": {} })),
+            ParkedLine::Usage
+        );
+        assert_eq!(
+            kind(json!({ "type": "rate_limit_event" })),
+            ParkedLine::RateLimit
+        );
         assert_eq!(
             kind(json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [] })),
             ParkedLine::Ignore
@@ -4789,9 +4075,15 @@ mod turn_end_tests {
             lines.next_line().await.unwrap().as_deref(),
             Some("xxxxxxxxxx … [90 more bytes]")
         );
-        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("bad \u{fffd} byte … [2 more bytes]"));
+        assert_eq!(
+            lines.next_line().await.unwrap().as_deref(),
+            Some("bad \u{fffd} byte … [2 more bytes]")
+        );
         assert_eq!(lines.next_line().await.unwrap().as_deref(), Some(""));
-        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("no newline … [7 more bytes]"));
+        assert_eq!(
+            lines.next_line().await.unwrap().as_deref(),
+            Some("no newline … [7 more bytes]")
+        );
         assert_eq!(lines.next_line().await.unwrap(), None);
     }
 
@@ -4799,10 +4091,15 @@ mod turn_end_tests {
     async fn a_cancelled_stderr_read_keeps_its_partial_line() {
         let (mut tx, rx) = tokio::io::duplex(64);
         let mut lines = CappedLines::new(BufReader::new(rx), STDERR_LINE_MAX);
-        tokio::io::AsyncWriteExt::write_all(&mut tx, b"par").await.unwrap();
-        let timed_out = tokio::time::timeout(std::time::Duration::from_millis(50), lines.next_line()).await;
+        tokio::io::AsyncWriteExt::write_all(&mut tx, b"par")
+            .await
+            .unwrap();
+        let timed_out =
+            tokio::time::timeout(std::time::Duration::from_millis(50), lines.next_line()).await;
         assert!(timed_out.is_err(), "no full line yet");
-        tokio::io::AsyncWriteExt::write_all(&mut tx, b"tial\nnext\n").await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut tx, b"tial\nnext\n")
+            .await
+            .unwrap();
         assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("partial"));
         assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("next"));
     }
@@ -4810,11 +4107,15 @@ mod turn_end_tests {
     #[test]
     fn raw_event_batch_is_the_array_of_the_parsed_events() {
         let lines = vec![
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hé \"q\"  "}]}}"#.to_string(),
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hé \"q\"  "}]}}"#
+                .to_string(),
             r#"{"z":1,"a":[1.5,-2e3,null,true]}"#.to_string(),
             "  {\"type\":\"result\"}  ".to_string(),
         ];
-        let parsed: Vec<Value> = lines.iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let parsed: Vec<Value> = lines
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
         let batch: Value = serde_json::from_str(&json_array(&lines)).unwrap();
         assert_eq!(batch, Value::Array(parsed));
         assert_eq!(json_array(&[]), "[]");
@@ -4825,14 +4126,22 @@ mod turn_end_tests {
         let few: Vec<String> = (0..3).map(|i| i.to_string()).collect();
         let out = stderr_payloads("r", few);
         assert_eq!(out.len(), 3);
-        assert_eq!(out[0], serde_json::json!({ "run_id": "r", "line": "0", "is_stderr": true }));
+        assert_eq!(
+            out[0],
+            serde_json::json!({ "run_id": "r", "line": "0", "is_stderr": true })
+        );
 
         let many: Vec<String> = (0..100).map(|i| i.to_string()).collect();
         let out = stderr_payloads("r", many);
         assert_eq!(out.len(), STDERR_LINES_PER_FLUSH);
-        assert_eq!(out[STDERR_LINES_PER_FLUSH - 2]["line"], (STDERR_LINES_PER_FLUSH - 2).to_string());
+        assert_eq!(
+            out[STDERR_LINES_PER_FLUSH - 2]["line"],
+            (STDERR_LINES_PER_FLUSH - 2).to_string()
+        );
         let folded = out.last().unwrap()["line"].as_str().unwrap().to_string();
-        let expected: Vec<String> = (STDERR_LINES_PER_FLUSH - 1..100).map(|i| i.to_string()).collect();
+        let expected: Vec<String> = (STDERR_LINES_PER_FLUSH - 1..100)
+            .map(|i| i.to_string())
+            .collect();
         assert_eq!(folded, expected.join("\n"));
     }
 
@@ -4977,17 +4286,54 @@ mod turn_end_tests {
     // signal — it must fire for turn content but NOT for the drain event itself.
     #[test]
     fn only_stream_events_are_partial_deltas() {
-        assert!(is_partial_delta(&serde_json::json!({ "type": "stream_event" })));
-        assert!(!is_partial_delta(&serde_json::json!({ "type": "assistant" })));
+        assert!(is_partial_delta(
+            &serde_json::json!({ "type": "stream_event" })
+        ));
+        assert!(!is_partial_delta(
+            &serde_json::json!({ "type": "assistant" })
+        ));
         assert!(!is_partial_delta(&serde_json::json!({ "type": "result" })));
+    }
+
+    #[test]
+    fn delta_head_reads_kind_and_thread_without_a_full_parse() {
+        let main = r#"{"type":"stream_event","event":{"delta":{"text":"a \"stream_event\""}},"parent_tool_use_id":null}"#;
+        assert_eq!(partial_delta_head(main), Some(true));
+        let sub = r#"{"type":"stream_event","event":{},"parent_tool_use_id":"toolu_1"}"#;
+        assert_eq!(partial_delta_head(sub), Some(false));
+        assert_eq!(
+            partial_delta_head(r#"{"event":{},"type":"stream_event"}"#),
+            Some(true)
+        );
+        // Other kinds (even mentioning it) and malformed lines take the full path.
+        assert_eq!(
+            partial_delta_head(r#"{"type":"assistant","text":"stream_event"}"#),
+            None
+        );
+        assert_eq!(
+            partial_delta_head(r#"{"type":"stream_event","event":"#),
+            None
+        );
+        assert_eq!(partial_delta_head(r#"["stream_event"]"#), None);
+        assert_eq!(partial_delta_head("stream_event"), None);
+        // Agrees with the full-parse predicates.
+        for l in [main, sub] {
+            let v: Value = serde_json::from_str(l).unwrap();
+            assert!(is_partial_delta(&v));
+            assert_eq!(partial_delta_head(l), Some(is_main_turn_activity(&v)));
+        }
     }
 
     #[test]
     fn wake_activity_disarms_but_drain_signal_does_not() {
         // Wake-turn content → disarm.
-        assert!(is_wake_activity(&serde_json::json!({ "type": "assistant" })));
+        assert!(is_wake_activity(
+            &serde_json::json!({ "type": "assistant" })
+        ));
         assert!(is_wake_activity(&serde_json::json!({ "type": "user" })));
-        assert!(is_wake_activity(&serde_json::json!({ "type": "stream_event" })));
+        assert!(is_wake_activity(
+            &serde_json::json!({ "type": "stream_event" })
+        ));
         assert!(is_wake_activity(
             &serde_json::json!({ "type": "system", "subtype": "init" })
         ));

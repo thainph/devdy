@@ -421,7 +421,9 @@ pub enum StreamPayload {
     /// The desktop settings a Controller may edit ([`FEATURE_APP_SETTINGS`]:
     /// run defaults, AI & translation, usage & budget), key → stored value.
     /// Never a path, argument, account or secret.
-    AppSettings { settings: std::collections::BTreeMap<String, String> },
+    AppSettings {
+        settings: std::collections::BTreeMap<String, String>,
+    },
     /// Account lists + run-default settings for the web Settings screen
     /// ([`FEATURE_SETTINGS_MIRROR`]). Contains labels / counts only — no
     /// tokens, PATs or secrets of any kind.
@@ -730,7 +732,11 @@ pub enum StreamPayload {
         run_id: String,
         key: String,
         active: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none", rename = "notice_kind")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "notice_kind"
+        )]
         kind: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
@@ -903,9 +909,7 @@ pub enum StreamPayload {
     /// The muted mention threads / repos ("Not interested"), newest first.
     /// Pushed on `mention_mutes_list` and after `mention_mute` /
     /// `mention_unmute` ([`FEATURE_MENTION_ACTIONS`]).
-    MentionMutes {
-        mutes: Vec<MentionMuteWire>,
-    },
+    MentionMutes { mutes: Vec<MentionMuteWire> },
     // ---- Slack Threads ([`FEATURE_SLACK`]) ----
     /// The Slack threads list; pushed on `slack_threads_list`.
     SlackThreadList {
@@ -920,18 +924,12 @@ pub enum StreamPayload {
     },
     /// A thread's fetch / translate job moved on ([`FEATURE_SLACK_LIVE`]):
     /// pushed as the desktop's `slack-threads://progress` event fires.
-    SlackThreadProgress {
-        progress: SlackProgressWire,
-    },
+    SlackThreadProgress { progress: SlackProgressWire },
     /// A thread was deleted on the Host ([`FEATURE_SLACK_LIVE`]).
-    SlackThreadRemoved {
-        id: String,
-    },
+    SlackThreadRemoved { id: String },
     /// The Slack users marked as customers ([`FEATURE_SLACK_PARITY`]); pushed
     /// on `slack_customers_list` and after every mark / unmark.
-    SlackCustomers {
-        customers: Vec<SlackCustomerWire>,
-    },
+    SlackCustomers { customers: Vec<SlackCustomerWire> },
     /// Whether a Slack token is set up ([`FEATURE_SLACK_PARITY`]): `ok` |
     /// `none` | `multiple`. Pushed on `slack_token_status`; never the token
     /// or where it lives.
@@ -2254,7 +2252,6 @@ pub const FEATURE_MENTIONS: &str = "mentions";
 /// (`slack_*`). Without it those actions are refused.
 pub const FEATURE_SLACK: &str = "slack_threads";
 
-
 /// One slash command exposed to the Controller's composer palette.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SlashCommandInfo {
@@ -2784,7 +2781,7 @@ pub struct CmdPayload {
 pub enum HandshakePayload {
     /// Host → Controller: offer the Host's ephemeral public key + fingerprint.
     HsOffer {
-        host_pub: String,        // hex
+        host_pub: String,         // hex
         host_fingerprint: String, // hex
     },
     /// Controller → Host: answer with the Controller's ephemeral public key.
@@ -2885,8 +2882,15 @@ mod tests {
     #[test]
     fn host_features_has_no_duplicates_and_includes_engines_status() {
         let set: std::collections::HashSet<&str> = HOST_FEATURES.iter().copied().collect();
-        assert_eq!(set.len(), HOST_FEATURES.len(), "HOST_FEATURES has duplicates");
-        assert!(set.contains(FEATURE_ENGINES_STATUS), "engines_status must be advertised");
+        assert_eq!(
+            set.len(),
+            HOST_FEATURES.len(),
+            "HOST_FEATURES has duplicates"
+        );
+        assert!(
+            set.contains(FEATURE_ENGINES_STATUS),
+            "engines_status must be advertised"
+        );
     }
 
     #[test]
@@ -2896,14 +2900,19 @@ mod tests {
             engine: Engine::Claude,
             required_version: "2.0.0".into(),
             installed_version: Some("2.0.0".into()),
-            path: Some(std::path::PathBuf::from("/Users/x/.devdy/engines/claude/2.0.0/claude")),
+            path: Some(std::path::PathBuf::from(
+                "/Users/x/.devdy/engines/claude/2.0.0/claude",
+            )),
             state: EngineState::Ok,
             progress: None,
             error: None,
         };
         let wire = EngineStatusWire::from(full);
         let v = serde_json::to_value(&wire).unwrap();
-        assert!(v.get("path").is_none(), "path must not be forwarded to the web");
+        assert!(
+            v.get("path").is_none(),
+            "path must not be forwarded to the web"
+        );
         assert_eq!(v["engine"], "claude");
         assert_eq!(v["state"], "ok");
     }
@@ -2930,8 +2939,11 @@ mod tests {
             repo_path: Some("o/r".into()),
             last_activity_at: "2026-01-01T00:00:00Z".into(),
         };
-        let v = serde_json::to_value(StreamPayload::RunHistoryPage { command_id: Some("c1".into()), rows: vec![row] })
-            .unwrap();
+        let v = serde_json::to_value(StreamPayload::RunHistoryPage {
+            command_id: Some("c1".into()),
+            rows: vec![row],
+        })
+        .unwrap();
         assert_eq!(v["kind"], "run_history_page");
         assert_eq!(v["command_id"], "c1");
         // The desktop's camelCase row, as the shared History view reads it.
@@ -2939,9 +2951,15 @@ mod tests {
         assert_eq!(v["rows"][0]["lastActivityAt"], "2026-01-01T00:00:00Z");
         assert_eq!(v["rows"][0]["repoPath"], "o/r");
 
-        let v = serde_json::to_value(StreamPayload::RunsMarkedSeen { command_id: None, run_ids: vec!["a".into()] })
-            .unwrap();
-        assert_eq!(v, serde_json::json!({ "kind": "runs_marked_seen", "run_ids": ["a"] }));
+        let v = serde_json::to_value(StreamPayload::RunsMarkedSeen {
+            command_id: None,
+            run_ids: vec!["a".into()],
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "kind": "runs_marked_seen", "run_ids": ["a"] })
+        );
 
         let v = serde_json::to_value(StreamPayload::RunLog {
             command_id: Some("c2".into()),
@@ -2984,9 +3002,14 @@ mod tests {
         assert_eq!(cmd.before_at.as_deref(), Some("2026-01-01"));
         assert_eq!(cmd.before_id.as_deref(), Some("r9"));
         assert_eq!(cmd.limit, Some(40));
-        let cmd: CmdPayload =
-            serde_json::from_value(serde_json::json!({ "action": "runs_mark_unread", "run_ids": ["a", "b"] })).unwrap();
-        assert_eq!(cmd.run_ids.as_deref(), Some(&["a".to_string(), "b".to_string()][..]));
+        let cmd: CmdPayload = serde_json::from_value(
+            serde_json::json!({ "action": "runs_mark_unread", "run_ids": ["a", "b"] }),
+        )
+        .unwrap();
+        assert_eq!(
+            cmd.run_ids.as_deref(),
+            Some(&["a".to_string(), "b".to_string()][..])
+        );
     }
 
     #[test]
@@ -2995,7 +3018,10 @@ mod tests {
             vapid_public_key: "BPk".into(),
             subscribed: true,
             events: Default::default(),
-            device_events: Some(PushEvents { done: false, ..Default::default() }),
+            device_events: Some(PushEvents {
+                done: false,
+                ..Default::default()
+            }),
         })
         .unwrap();
         assert_eq!(
@@ -3049,9 +3075,10 @@ mod tests {
         .unwrap();
         assert_eq!(new["refreshing"], true);
         assert_eq!(new["codex_windows"]["five_hour"]["percent"], 12);
-        let cmd: CmdPayload =
-            serde_json::from_value(serde_json::json!({ "kind": "cmd", "action": "list_plan_usage", "refresh": true }))
-                .unwrap();
+        let cmd: CmdPayload = serde_json::from_value(
+            serde_json::json!({ "kind": "cmd", "action": "list_plan_usage", "refresh": true }),
+        )
+        .unwrap();
         assert_eq!(cmd.refresh, Some(true));
     }
 
@@ -3063,7 +3090,13 @@ mod tests {
         }))
         .unwrap();
         // A Controller that predates Focus reminders (or quota alerts) leaves them on.
-        assert_eq!(cmd.events, Some(PushEvents { done: false, ..Default::default() }));
+        assert_eq!(
+            cmd.events,
+            Some(PushEvents {
+                done: false,
+                ..Default::default()
+            })
+        );
     }
 
     #[test]
@@ -3073,8 +3106,14 @@ mod tests {
             "p256dh": "BCV", "auth": "BTB", "label": "iPhone"
         }))
         .unwrap();
-        assert_eq!(cmd.endpoint.as_deref(), Some("https://fcm.googleapis.com/x"));
-        assert_eq!((cmd.p256dh.as_deref(), cmd.auth.as_deref()), (Some("BCV"), Some("BTB")));
+        assert_eq!(
+            cmd.endpoint.as_deref(),
+            Some("https://fcm.googleapis.com/x")
+        );
+        assert_eq!(
+            (cmd.p256dh.as_deref(), cmd.auth.as_deref()),
+            (Some("BCV"), Some("BTB"))
+        );
         assert_eq!(cmd.label.as_deref(), Some("iPhone"));
     }
 
@@ -3090,7 +3129,10 @@ mod tests {
             conductor_run_id: None,
         };
         assert_eq!(serde_json::to_value(req(true)).unwrap()["once_only"], true);
-        assert!(serde_json::to_value(req(false)).unwrap().get("once_only").is_none());
+        assert!(serde_json::to_value(req(false))
+            .unwrap()
+            .get("once_only")
+            .is_none());
     }
 
     #[test]

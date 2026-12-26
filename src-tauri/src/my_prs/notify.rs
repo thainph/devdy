@@ -71,7 +71,12 @@ pub(super) struct Fetched<'a> {
 /// What happened on `pr` since `prev`, and what to remember.
 fn diff_pr(prev: &SeenPr, pr: &Pr, account: &str) -> (Option<Event>, SeenPr) {
     let item = &pr.item;
-    let latest = |kind: ResponseKind| pr.responses.iter().filter(|r| r.kind == kind).max_by(|a, b| a.at.cmp(&b.at));
+    let latest = |kind: ResponseKind| {
+        pr.responses
+            .iter()
+            .filter(|r| r.kind == kind)
+            .max_by(|a, b| a.at.cmp(&b.at))
+    };
     let changes = latest(ResponseKind::ChangesRequested);
     let commented = latest(ResponseKind::Commented);
     let is_ready = item.group == MyPrGroup::Ready;
@@ -93,7 +98,11 @@ fn diff_pr(prev: &SeenPr, pr: &Pr, account: &str) -> (Option<Event>, SeenPr) {
                 newer(&r, &prev.approved).then_some((Kind::Approved, &r.who))
             }
         })
-        .or_else(|| commented.filter(|r| newer(r, &prev.commented)).map(|r| (Kind::Commented, &r.who)))
+        .or_else(|| {
+            commented
+                .filter(|r| newer(r, &prev.commented))
+                .map(|r| (Kind::Commented, &r.who))
+        })
         .map(|(kind, who)| Event {
             kind,
             key: item.key.clone(),
@@ -102,7 +111,8 @@ fn diff_pr(prev: &SeenPr, pr: &Pr, account: &str) -> (Option<Event>, SeenPr) {
             who: who.clone(),
         });
 
-    let forward = |seen: &Option<String>, r: Option<&Response>| seen.clone().max(r.map(|r| r.at.clone()));
+    let forward =
+        |seen: &Option<String>, r: Option<&Response>| seen.clone().max(r.map(|r| r.at.clone()));
     let next = SeenPr {
         account: account.to_string(),
         changes: forward(&prev.changes, changes),
@@ -122,7 +132,10 @@ pub(super) fn diff_seen(prev: &Seen, fetched: &[Fetched], now: &str) -> (Vec<Eve
     let mut next = Seen::default();
     // The same GitHub user linked twice lists the same PRs twice: an account
     // that was fetched before can tell what is new, so it goes first.
-    let mut read: Vec<(&str, &[Pr])> = fetched.iter().filter_map(|f| Some((f.account, f.prs?))).collect();
+    let mut read: Vec<(&str, &[Pr])> = fetched
+        .iter()
+        .filter_map(|f| Some((f.account, f.prs?)))
+        .collect();
     read.sort_by_key(|(account, _)| !prev.accounts.contains_key(*account));
     for (account, prs) in read {
         let last_fetch = prev.accounts.get(account);
@@ -150,7 +163,9 @@ pub(super) fn diff_seen(prev: &Seen, fetched: &[Fetched], now: &str) -> (Vec<Eve
     // What could not be read stays as it was, unless another account read it.
     for f in fetched.iter().filter(|f| f.prs.is_none() || f.partial) {
         if let Some(at) = prev.accounts.get(f.account) {
-            next.accounts.entry(f.account.to_string()).or_insert_with(|| at.clone());
+            next.accounts
+                .entry(f.account.to_string())
+                .or_insert_with(|| at.clone());
         }
         for (key, pr) in prev.prs.iter().filter(|(_, pr)| pr.account == f.account) {
             next.prs.entry(key.clone()).or_insert_with(|| pr.clone());
@@ -161,7 +176,11 @@ pub(super) fn diff_seen(prev: &Seen, fetched: &[Fetched], now: &str) -> (Vec<Eve
 }
 
 /// The events not reported before; everything fetched is recorded as seen.
-pub(super) async fn take_new(db: &Db, fetched: &[Fetched<'_>], now: &str) -> Result<Vec<Event>, String> {
+pub(super) async fn take_new(
+    db: &Db,
+    fetched: &[Fetched<'_>],
+    now: &str,
+) -> Result<Vec<Event>, String> {
     let prev: Seen = sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
         .bind(SEEN_KEY)
         .fetch_optional(db)
@@ -197,12 +216,23 @@ fn compose(events: &[Event], lang: &str) -> (String, String) {
     }
     const SHOWN: usize = 3;
     let n = events.len();
-    let title = if vi { format!("{n} PR của bạn có phản hồi mới") } else { format!("New responses on {n} of your PRs") };
-    let mut lines: Vec<String> =
-        events.iter().take(SHOWN).map(|e| format!("{}: {}", e.pr, headline(e, vi))).collect();
+    let title = if vi {
+        format!("{n} PR của bạn có phản hồi mới")
+    } else {
+        format!("New responses on {n} of your PRs")
+    };
+    let mut lines: Vec<String> = events
+        .iter()
+        .take(SHOWN)
+        .map(|e| format!("{}: {}", e.pr, headline(e, vi)))
+        .collect();
     if n > SHOWN {
         let more = n - SHOWN;
-        lines.push(if vi { format!("+{more} PR khác") } else { format!("+{more} more") });
+        lines.push(if vi {
+            format!("+{more} PR khác")
+        } else {
+            format!("+{more} more")
+        });
     }
     (title, lines.join("\n"))
 }
@@ -218,7 +248,15 @@ pub(super) async fn show(app: &AppHandle, db: &Db, events: Vec<Event>) {
         body,
         "My PRs notification",
         false,
-        |app| open_at(app, InboxTarget { tab: InboxTab::Mine, key: Some(key) }),
+        |app| {
+            open_at(
+                app,
+                InboxTarget {
+                    tab: InboxTab::Mine,
+                    key: Some(key),
+                },
+            )
+        },
     );
 }
 
@@ -242,7 +280,11 @@ mod tests {
     }
 
     fn did(mut pr: Pr, who: &str, kind: ResponseKind, at: &str) -> Pr {
-        pr.responses.push(Response { kind, who: who.into(), at: at.into() });
+        pr.responses.push(Response {
+            kind,
+            who: who.into(),
+            at: at.into(),
+        });
         pr
     }
 
@@ -261,11 +303,19 @@ mod tests {
     }
 
     fn ok<'a>(account: &'a str, prs: &'a [Pr]) -> Fetched<'a> {
-        Fetched { account, prs: Some(prs), partial: false }
+        Fetched {
+            account,
+            prs: Some(prs),
+            partial: false,
+        }
     }
 
     fn failed(account: &str) -> Fetched<'_> {
-        Fetched { account, prs: None, partial: true }
+        Fetched {
+            account,
+            prs: None,
+            partial: true,
+        }
     }
 
     fn step_all(seen: &mut Seen, fetched: &[Fetched], now: &str) -> Vec<Kind> {
@@ -296,7 +346,10 @@ mod tests {
     #[test]
     fn each_response_notifies_once() {
         for (item, kind) in [
-            (did(pr(1), "ann", ChangesRequested, T1), Kind::ChangesRequested),
+            (
+                did(pr(1), "ann", ChangesRequested, T1),
+                Kind::ChangesRequested,
+            ),
             (did(pr(1), "ann", Approved, T1), Kind::Approved),
             (ready(did(pr(1), "ann", Approved, T1)), Kind::Ready),
             (commented(pr(1), T1), Kind::Commented),
@@ -310,9 +363,17 @@ mod tests {
     #[test]
     fn one_per_pr_the_most_important_first() {
         let mut seen = seeded(&[pr(1), pr(2)]);
-        let busy = did(did(commented(pr(2), T1), "bob", Approved, T1), "ann", ChangesRequested, T1);
+        let busy = did(
+            did(commented(pr(2), T1), "bob", Approved, T1),
+            "ann",
+            ChangesRequested,
+            T1,
+        );
         let items = [commented(pr(1), T1), busy];
-        assert_eq!(step(&mut seen, &items, T2), [Kind::ChangesRequested, Kind::Commented]);
+        assert_eq!(
+            step(&mut seen, &items, T2),
+            [Kind::ChangesRequested, Kind::Commented]
+        );
         // The rest of that PR's news was covered by it.
         assert_eq!(step(&mut seen, &items, T3), []);
     }
@@ -334,7 +395,10 @@ mod tests {
         assert_eq!(step(&mut seen, &[item.clone()], T3), []);
         assert_eq!(step(&mut seen, &[ready(item.clone())], T4), []);
         // One more approval on a ready PR.
-        assert_eq!(step(&mut seen, &[ready(did(item, "bob", Approved, T4))], T4), []);
+        assert_eq!(
+            step(&mut seen, &[ready(did(item, "bob", Approved, T4))], T4),
+            []
+        );
     }
 
     #[test]
@@ -344,7 +408,10 @@ mod tests {
         let item = did(pr(1), "ann", Approved, T1);
         assert_eq!(step(&mut seen, &[item.clone()], T2), [Kind::Approved]);
         assert_eq!(step(&mut seen, &[item], T3), []);
-        assert_eq!(step(&mut seen, &[ready(did(pr(1), "ann", Approved, T3))], T4), [Kind::Ready]);
+        assert_eq!(
+            step(&mut seen, &[ready(did(pr(1), "ann", Approved, T3))], T4),
+            [Kind::Ready]
+        );
     }
 
     #[test]
@@ -356,7 +423,10 @@ mod tests {
         // bob's is dismissed.
         assert_eq!(step(&mut seen, &[ann.clone()], T3), []);
         // bob asks for changes again.
-        assert_eq!(step(&mut seen, &[did(ann, "bob", ChangesRequested, T4)], T4), [Kind::ChangesRequested]);
+        assert_eq!(
+            step(&mut seen, &[did(ann, "bob", ChangesRequested, T4)], T4),
+            [Kind::ChangesRequested]
+        );
     }
 
     #[test]
@@ -364,7 +434,10 @@ mod tests {
         let mut seen = seeded(&[pr(1)]);
         let item = did(pr(1), "ann", Approved, T1);
         assert_eq!(step(&mut seen, &[unknown(ready(item.clone()))], T2), []);
-        assert_eq!(step(&mut seen.clone(), &[ready(item.clone())], T3), [Kind::Ready]);
+        assert_eq!(
+            step(&mut seen.clone(), &[ready(item.clone())], T3),
+            [Kind::Ready]
+        );
         // It turned out to conflict: approved, not ready.
         assert_eq!(step(&mut seen, &[item.clone()], T3), [Kind::Approved]);
         assert_eq!(step(&mut seen, &[ready(item.clone())], T3), [Kind::Ready]);
@@ -388,9 +461,15 @@ mod tests {
         let mut seen = Seen::default();
         step_all(&mut seen, &[ok("a", &[pr(1)]), ok("b", &[pr(1)])], T0);
         let item = [commented(pr(1), T1)];
-        assert_eq!(step_all(&mut seen, &[failed("a"), ok("b", &item)], T2), [Kind::Commented]);
+        assert_eq!(
+            step_all(&mut seen, &[failed("a"), ok("b", &item)], T2),
+            [Kind::Commented]
+        );
         // a is back: nothing is new.
-        assert_eq!(step_all(&mut seen, &[ok("a", &item), ok("b", &item)], T3), []);
+        assert_eq!(
+            step_all(&mut seen, &[ok("a", &item), ok("b", &item)], T3),
+            []
+        );
         assert_eq!(step_all(&mut seen, &[ok("a", &item), failed("b")], T4), []);
     }
 
@@ -399,21 +478,41 @@ mod tests {
         // b lists a PR known from a.
         let seen = seeded(&[commented(pr(1), T0)]);
         let news = [commented(pr(1), T1)];
-        assert_eq!(step_all(&mut seen.clone(), &[failed("a"), ok("b", &[commented(pr(1), T0)])], T2), []);
-        assert_eq!(step_all(&mut seen.clone(), &[failed("a"), ok("b", &news)], T2), [Kind::Commented]);
+        assert_eq!(
+            step_all(
+                &mut seen.clone(),
+                &[failed("a"), ok("b", &[commented(pr(1), T0)])],
+                T2
+            ),
+            []
+        );
+        assert_eq!(
+            step_all(&mut seen.clone(), &[failed("a"), ok("b", &news)], T2),
+            [Kind::Commented]
+        );
         // Listed first, b can't tell what is new on a PR nobody knew; a can.
         let news = [commented(pr(2), T1)];
-        assert_eq!(step_all(&mut seen.clone(), &[ok("b", &news), ok("a", &news)], T2), [Kind::Commented]);
+        assert_eq!(
+            step_all(&mut seen.clone(), &[ok("b", &news), ok("a", &news)], T2),
+            [Kind::Commented]
+        );
     }
 
     #[test]
     fn prs_hidden_for_a_while_keep_their_state() {
         let mut seen = seeded(&[pr(1), commented(pr(2), T0)]);
         let part = [pr(1)];
-        let hidden = Fetched { account: "a", prs: Some(&part), partial: true };
+        let hidden = Fetched {
+            account: "a",
+            prs: Some(&part),
+            partial: true,
+        };
         assert_eq!(step_all(&mut seen, &[hidden], T2), []);
         // Visible again, with a comment made while it was hidden.
-        assert_eq!(step(&mut seen, &[pr(1), commented(pr(2), T1)], T3), [Kind::Commented]);
+        assert_eq!(
+            step(&mut seen, &[pr(1), commented(pr(2), T1)], T3),
+            [Kind::Commented]
+        );
     }
 
     #[test]
@@ -421,7 +520,10 @@ mod tests {
         let mut seen = seeded(&[]);
         step(&mut seen, &[], T2);
         // Back in the list (reopened) with an old comment; new with a fresh one.
-        assert_eq!(step(&mut seen, &[commented(pr(1), T1), commented(pr(2), T3)], T3), [Kind::Commented]);
+        assert_eq!(
+            step(&mut seen, &[commented(pr(1), T1), commented(pr(2), T3)], T3),
+            [Kind::Commented]
+        );
     }
 
     #[test]
@@ -432,8 +534,14 @@ mod tests {
         seen = next;
         // a is back: the old comment stays quiet, the one made meanwhile doesn't.
         assert_eq!(step(&mut seen.clone(), &[commented(pr(1), T0)], T3), []);
-        assert_eq!(step(&mut seen, &[commented(pr(1), T2)], T3), [Kind::Commented]);
-        assert!(!seen.prs.contains_key("org/repo#2"), "b is no longer linked");
+        assert_eq!(
+            step(&mut seen, &[commented(pr(1), T2)], T3),
+            [Kind::Commented]
+        );
+        assert!(
+            !seen.prs.contains_key("org/repo#2"),
+            "b is no longer linked"
+        );
         assert!(!seen.accounts.contains_key("b"));
     }
 
@@ -451,15 +559,30 @@ mod tests {
     }
 
     fn event(n: u64, kind: Kind) -> Event {
-        Event { kind, key: String::new(), pr: format!("Org/Repo#{n}"), title: "Fix login".into(), who: "ann".into() }
+        Event {
+            kind,
+            key: String::new(),
+            pr: format!("Org/Repo#{n}"),
+            title: "Fix login".into(),
+            who: "ann".into(),
+        }
     }
 
     #[test]
     fn one_event_names_who_and_the_pr() {
         let e = [event(7, Kind::ChangesRequested)];
-        assert_eq!(compose(&e, "en"), ("ann requested changes".into(), "Org/Repo#7: Fix login".into()));
+        assert_eq!(
+            compose(&e, "en"),
+            (
+                "ann requested changes".into(),
+                "Org/Repo#7: Fix login".into()
+            )
+        );
         assert_eq!(compose(&e, "vi").0, "ann yêu cầu sửa");
-        assert_eq!(compose(&[event(7, Kind::Ready)], "vi").0, "Đã đủ approve, sẵn sàng merge");
+        assert_eq!(
+            compose(&[event(7, Kind::Ready)], "vi").0,
+            "Đã đủ approve, sẵn sàng merge"
+        );
     }
 
     #[test]
@@ -475,7 +598,10 @@ mod tests {
     #[tokio::test]
     async fn seen_state_is_persisted() {
         let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::query("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)").execute(&db).await.unwrap();
+        sqlx::query("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+            .execute(&db)
+            .await
+            .unwrap();
         let take = |items: Vec<Pr>, now: &'static str| {
             let db = db.clone();
             async move { take_new(&db, &[ok("a", &items)], now).await.unwrap().len() }

@@ -25,12 +25,21 @@ use crate::remote::protocol::CmdPayload;
 pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
     match cmd.action.as_str() {
         "handoff_run" => handle_handoff_run(ctx, cmd).await,
-        _ => reject(ctx, &cmd.action, cmd.run_id.as_deref(), RejectReason::NotAllowed).await,
+        _ => {
+            reject(
+                ctx,
+                &cmd.action,
+                cmd.run_id.as_deref(),
+                RejectReason::NotAllowed,
+            )
+            .await
+        }
     }
 }
 
 /// The seed when the Controller sent none (an older one).
-const DEFAULT_SEED: &str = "Continue the unfinished work from the previous session (engine: {engine}).\n\n\
+const DEFAULT_SEED: &str =
+    "Continue the unfinished work from the previous session (engine: {engine}).\n\n\
 The full prior context/conversation is saved in this file:\n{path}\n\n\
 Read that file first to understand the situation, then continue from exactly where it left off. \
 Do not repeat work that is already done.";
@@ -48,15 +57,20 @@ async fn handle_handoff_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let Some(run_id) = cmd.run_id.as_deref().filter(|r| !r.is_empty()) else {
         return refuse(ctx, cmd, None, RejectReason::Malformed).await;
     };
-    let Some(engine) = cmd.engine.as_deref().filter(|e| *e == "claude" || *e == "codex") else {
+    let Some(engine) = cmd
+        .engine
+        .as_deref()
+        .filter(|e| *e == "claude" || *e == "codex")
+    else {
         return refuse(ctx, cmd, Some(run_id), RejectReason::Malformed).await;
     };
-    let source: Option<(String, String)> = sqlx::query_as("SELECT status, engine FROM runs WHERE id = ?")
-        .bind(run_id)
-        .fetch_optional(&ctx.db)
-        .await
-        .ok()
-        .flatten();
+    let source: Option<(String, String)> =
+        sqlx::query_as("SELECT status, engine FROM runs WHERE id = ?")
+            .bind(run_id)
+            .fetch_optional(&ctx.db)
+            .await
+            .ok()
+            .flatten();
     let Some((status, source_engine)) = source else {
         return refuse(ctx, cmd, Some(run_id), RejectReason::NotFound).await;
     };
@@ -102,8 +116,13 @@ async fn handle_handoff_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
         append_system_prompt: None,
         conductor_token: None,
     };
-    if let Err(e) =
-        crate::commands::runs::start_run_inner(ctx.app.clone(), ctx.db.clone(), ctx.registry.clone(), payload).await
+    if let Err(e) = crate::commands::runs::start_run_inner(
+        ctx.app.clone(),
+        ctx.db.clone(),
+        ctx.registry.clone(),
+        payload,
+    )
+    .await
     {
         // The handed-off run stays (fetched), as on the desktop when its launch fails.
         tracing::debug!(event = "remote_handoff_start_failed", error = %e);
@@ -299,7 +318,10 @@ impl Base64Stripper {
 /// Where a string's base64 payload starts (0, or just past a data URL's
 /// `;base64,`), when the string is one.
 fn base64_payload_start(s: &[u8]) -> Option<usize> {
-    let b64 = |x: &[u8]| x.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='));
+    let b64 = |x: &[u8]| {
+        x.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+    };
     if b64(s) {
         return Some(0);
     }
@@ -437,7 +459,13 @@ fn js_string(v: &J) -> String {
         J::Str(s) => s.clone(),
         J::Arr(items) => items
             .iter()
-            .map(|x| if *x == J::Null { String::new() } else { js_string(x) })
+            .map(|x| {
+                if *x == J::Null {
+                    String::new()
+                } else {
+                    js_string(x)
+                }
+            })
             .collect::<Vec<_>>()
             .join(","),
         J::Obj(_) => "[object Object]".to_string(),
@@ -450,7 +478,14 @@ fn js_number(n: f64) -> String {
         return "0".to_string();
     }
     if !n.is_finite() {
-        return if n.is_nan() { "NaN" } else if n > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+        return if n.is_nan() {
+            "NaN"
+        } else if n > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+        .to_string();
     }
     if n.abs() >= 1e21 || n.abs() < 1e-6 {
         let s = format!("{n:e}");
@@ -551,20 +586,14 @@ fn js_to_fixed(x: f64, digits: usize) -> String {
 fn is_js_ws(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n'
-            | '\u{b}'
-            | '\u{c}'
-            | '\r'
-            | ' '
-            | '\u{a0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200a}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}'
+        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
     )
 }
 
@@ -592,10 +621,14 @@ fn js_slice(s: &str, n: usize) -> String {
 const WS: &str = r"[\t\n\x0B\x0C\r \u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]";
 const DOT: &str = r"[^\n\r\u2028\u2029]";
 
-static IDE_OPENED_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"(?i)opened the file ({DOT}+?) in the IDE")).expect("regex"));
+static IDE_OPENED_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?i)opened the file ({DOT}+?) in the IDE")).expect("regex")
+});
 static IDE_RANGE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"(?i)lines?{WS}+([0-9]+){WS}+to{WS}+([0-9]+){WS}+from{WS}+({DOT}+?){WS}*[:.]")).expect("regex")
+    Regex::new(&format!(
+        r"(?i)lines?{WS}+([0-9]+){WS}+to{WS}+([0-9]+){WS}+from{WS}+({DOT}+?){WS}*[:.]"
+    ))
+    .expect("regex")
 });
 static IDE_FROM_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"(?i)from{WS}+({DOT}+?){WS}*[:.]")).expect("regex"));
@@ -610,18 +643,33 @@ struct IdeItem {
 /// `interpretIdeTag`.
 fn interpret_ide_tag(tag: &str, inner: &str) -> IdeItem {
     let body = js_trim(inner);
-    let cap = |re: &Regex, i: usize| re.captures(body).and_then(|c| c.get(i).map(|m| js_trim(m.as_str()).to_string()));
+    let cap = |re: &Regex, i: usize| {
+        re.captures(body)
+            .and_then(|c| c.get(i).map(|m| js_trim(m.as_str()).to_string()))
+    };
     match tag {
-        "ide_opened_file" => IdeItem { kind: "opened", path: cap(&IDE_OPENED_RE, 1), detail: None },
+        "ide_opened_file" => IdeItem {
+            kind: "opened",
+            path: cap(&IDE_OPENED_RE, 1),
+            detail: None,
+        },
         "ide_selection" => match IDE_RANGE_RE.captures(body) {
             Some(c) => IdeItem {
                 kind: "selection",
                 path: Some(js_trim(&c[3]).to_string()),
                 detail: Some(format!("L{}–{}", &c[1], &c[2])),
             },
-            None => IdeItem { kind: "selection", path: cap(&IDE_FROM_RE, 1), detail: None },
+            None => IdeItem {
+                kind: "selection",
+                path: cap(&IDE_FROM_RE, 1),
+                detail: None,
+            },
         },
-        _ => IdeItem { kind: "other", path: None, detail: Some(js_slice(body, 80)) },
+        _ => IdeItem {
+            kind: "other",
+            path: None,
+            detail: Some(js_slice(body, 80)),
+        },
     }
 }
 
@@ -636,13 +684,25 @@ fn parse_ide_context(text: &str) -> (Vec<IdeItem>, String) {
     let mut from = 0;
     while let Some(off) = text[from..].find("<ide_") {
         let start = from + off;
-        let name_end = start + 5 + text[start + 5..].bytes().take_while(|b| b.is_ascii_lowercase() || *b == b'_').count();
+        let name_end = start
+            + 5
+            + text[start + 5..]
+                .bytes()
+                .take_while(|b| b.is_ascii_lowercase() || *b == b'_')
+                .count();
         let matched = (name_end > start + 5 && text[name_end..].starts_with('>'))
             .then(|| {
                 let tag = &text[start + 1..name_end];
                 let inner_start = name_end + 1;
                 let close = format!("</{tag}>");
-                text[inner_start..].find(&close).map(|i| (tag, inner_start, inner_start + i, inner_start + i + close.len()))
+                text[inner_start..].find(&close).map(|i| {
+                    (
+                        tag,
+                        inner_start,
+                        inner_start + i,
+                        inner_start + i + close.len(),
+                    )
+                })
             })
             .flatten();
         match matched {
@@ -670,7 +730,9 @@ fn tag_span(text: &str, name: &str) -> Option<(usize, usize, usize, usize)> {
 }
 
 fn tag_inner(text: &str, name: &str) -> Option<String> {
-    tag_span(text, name).map(|(_, a, b, _)| js_trim(&text[a..b]).to_string()).filter(|s| !s.is_empty())
+    tag_span(text, name)
+        .map(|(_, a, b, _)| js_trim(&text[a..b]).to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn remove_tag(text: String, name: &str) -> String {
@@ -682,13 +744,19 @@ fn remove_tag(text: String, name: &str) -> String {
 
 /// `classifyInjected`'s skill-body pattern: `^Base directory for this skill:\s*(\S+)`.
 fn skill_name(text: &str) -> Option<String> {
-    let rest = text.strip_prefix("Base directory for this skill:")?.trim_start_matches(is_js_ws);
+    let rest = text
+        .strip_prefix("Base directory for this skill:")?
+        .trim_start_matches(is_js_ws);
     let dir: String = rest.chars().take_while(|c| !is_js_ws(*c)).collect();
     if dir.is_empty() {
         return None;
     }
     let name = dir.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    Some(if name.is_empty() { dir.clone() } else { name.to_string() })
+    Some(if name.is_empty() {
+        dir.clone()
+    } else {
+        name.to_string()
+    })
 }
 
 /// Per-model running totals (`ModelUsageMap`), in the record's key order.
@@ -706,7 +774,10 @@ fn parse_model_usage(e: &J) -> Option<ModelUsageMap> {
             continue;
         }
         let num = |k: &str| m.get(k).and_then(J::num).unwrap_or(0.0);
-        let tokens = num("inputTokens") + num("outputTokens") + num("cacheReadInputTokens") + num("cacheCreationInputTokens");
+        let tokens = num("inputTokens")
+            + num("outputTokens")
+            + num("cacheReadInputTokens")
+            + num("cacheCreationInputTokens");
         let cost = num("costUSD");
         any |= tokens != 0.0 || cost != 0.0;
         out.push((model.clone(), tokens, cost));
@@ -835,7 +906,12 @@ impl Transcript {
 
     /// `pushLogLine`.
     fn push_log_line(&mut self, level: &str, text: &str) {
-        if let Some(Entry::Log { level: l, text: t, lines }) = self.entries.last_mut() {
+        if let Some(Entry::Log {
+            level: l,
+            text: t,
+            lines,
+        }) = self.entries.last_mut()
+        {
             if l == level && *lines < LOG_FOLD_LINES {
                 t.push('\n');
                 t.push_str(text);
@@ -843,7 +919,11 @@ impl Transcript {
                 return;
             }
         }
-        self.entries.push(Entry::Log { level: level.to_string(), text: text.to_string(), lines: 1 });
+        self.entries.push(Entry::Log {
+            level: level.to_string(),
+            text: text.to_string(),
+            lines: 1,
+        });
     }
 
     /// `applyStreamEvent`.
@@ -852,10 +932,12 @@ impl Transcript {
             return;
         }
         match str_field(e, "type") {
-            Some("system") if str_field(e, "subtype") == Some("init") => self.entries.push(Entry::System {
-                model: str_field(e, "model").map(str::to_string),
-                cli_version: str_field(e, "claude_code_version").map(str::to_string),
-            }),
+            Some("system") if str_field(e, "subtype") == Some("init") => {
+                self.entries.push(Entry::System {
+                    model: str_field(e, "model").map(str::to_string),
+                    cli_version: str_field(e, "claude_code_version").map(str::to_string),
+                })
+            }
             Some("stream_event") => self.apply_partial_event(e),
             Some("assistant") => self.apply_assistant(e),
             Some("user") => self.apply_user(e),
@@ -878,10 +960,16 @@ impl Transcript {
                     return;
                 };
                 match str_field(cb, "type") {
-                    Some("text") => self.entries.push(Entry::chat(false, js_string_or(cb.get("text"), ""), true)),
-                    Some("thinking") => {
-                        self.entries.push(Entry::chat(true, js_string_or(cb.get("thinking"), ""), true))
-                    }
+                    Some("text") => self.entries.push(Entry::chat(
+                        false,
+                        js_string_or(cb.get("text"), ""),
+                        true,
+                    )),
+                    Some("thinking") => self.entries.push(Entry::chat(
+                        true,
+                        js_string_or(cb.get("thinking"), ""),
+                        true,
+                    )),
                     _ => {}
                 }
             }
@@ -912,18 +1000,26 @@ impl Transcript {
     /// `streamingIndices`.
     fn streaming_indices(&self) -> Vec<usize> {
         let from = self.entries.len().saturating_sub(PARTIAL_LOOKBACK);
-        (from..self.entries.len()).filter(|&i| self.entries[i].as_chat().is_some_and(|(_, _, s)| s)).collect()
+        (from..self.entries.len())
+            .filter(|&i| self.entries[i].as_chat().is_some_and(|(_, _, s)| s))
+            .collect()
     }
 
     /// `partialSlot`.
     fn partial_slot(&self, thinking: bool) -> Option<usize> {
-        self.streaming_indices().into_iter().find(|&i| self.entries[i].as_chat().is_some_and(|(t, _, _)| t == thinking))
+        self.streaming_indices().into_iter().find(|&i| {
+            self.entries[i]
+                .as_chat()
+                .is_some_and(|(t, _, _)| t == thinking)
+        })
     }
 
     /// `settlePartials`.
     fn settle_partials(&mut self) {
         for i in self.streaming_indices() {
-            if let Entry::Text { streaming, .. } | Entry::Thinking { streaming, .. } = &mut self.entries[i] {
+            if let Entry::Text { streaming, .. } | Entry::Thinking { streaming, .. } =
+                &mut self.entries[i]
+            {
                 *streaming = false;
             }
         }
@@ -935,7 +1031,13 @@ impl Transcript {
             for m in items.iter().filter(|m| m.is_obj()) {
                 let id = str_field(m, "id").unwrap_or("");
                 if !id.is_empty() {
-                    meta.insert(id, (str_field(m, "display_name"), str_field(m, "server_display_name")));
+                    meta.insert(
+                        id,
+                        (
+                            str_field(m, "display_name"),
+                            str_field(m, "server_display_name"),
+                        ),
+                    );
                 }
             }
         }
@@ -956,7 +1058,8 @@ impl Transcript {
                 }
                 Some("tool_use") => {
                     let id = js_string_or(b.get("id"), "");
-                    let (display_name, server_display_name) = meta.get(id.as_str()).copied().unwrap_or_default();
+                    let (display_name, server_display_name) =
+                        meta.get(id.as_str()).copied().unwrap_or_default();
                     let input = match b.get("input") {
                         Some(J::Str(s)) => s.clone(),
                         None | Some(J::Null) => "{}".to_string(),
@@ -987,7 +1090,9 @@ impl Transcript {
         // Compaction summary: a divider, not a user bubble. (The preceding
         // `compact_boundary` system record renders nothing on the desktop.)
         if e.get("isCompactSummary") == Some(&J::Bool(true))
-            || block_text(raw).trim_start_matches(is_js_ws).starts_with(COMPACT_PRELUDE)
+            || block_text(raw)
+                .trim_start_matches(is_js_ws)
+                .starts_with(COMPACT_PRELUDE)
         {
             if !js_trim(&block_text(raw)).is_empty() {
                 self.entries.push(Entry::Compact);
@@ -1072,12 +1177,25 @@ impl Transcript {
             self.entries.push(Entry::Command { name, args, stdout });
         } else if let Some(out) = stdout {
             match self.entries.last_mut() {
-                Some(Entry::Command { stdout: slot @ None, .. }) => *slot = Some(out),
-                _ => self.entries.push(Entry::Command { name: String::new(), args: None, stdout: Some(out) }),
+                Some(Entry::Command {
+                    stdout: slot @ None,
+                    ..
+                }) => *slot = Some(out),
+                _ => self.entries.push(Entry::Command {
+                    name: String::new(),
+                    args: None,
+                    stdout: Some(out),
+                }),
             }
         }
         let mut rest = text.to_string();
-        for tag in ["local-command-caveat", "command-name", "command-message", "command-args", "local-command-stdout"] {
+        for tag in [
+            "local-command-caveat",
+            "command-name",
+            "command-message",
+            "command-args",
+            "local-command-stdout",
+        ] {
             rest = remove_tag(rest, tag);
         }
         Some(js_trim(&rest).to_string())
@@ -1094,7 +1212,10 @@ impl Transcript {
             }
         }
         if !rest.is_empty() || images {
-            self.entries.push(Entry::User { text: rest, ide: merged });
+            self.entries.push(Entry::User {
+                text: rest,
+                ide: merged,
+            });
         } else if !merged.is_empty() {
             self.entries.push(Entry::IdeContext(merged));
         }
@@ -1107,12 +1228,17 @@ impl Transcript {
             Entry::Text { text, .. } => Some(text.as_str()),
             _ => None,
         });
-        let is_duplicate = !result_text.is_empty() && last_text.is_some_and(|t| js_trim(t) == js_trim(&result_text));
+        let is_duplicate = !result_text.is_empty()
+            && last_text.is_some_and(|t| js_trim(t) == js_trim(&result_text));
 
         let usage = e.get("usage");
         let tok = |k: &str| usage.and_then(|u| u.get(k)).and_then(J::num).unwrap_or(0.0);
-        let (input, output, cache_create, cache_read) =
-            (tok("input_tokens"), tok("output_tokens"), tok("cache_creation_input_tokens"), tok("cache_read_input_tokens"));
+        let (input, output, cache_create, cache_read) = (
+            tok("input_tokens"),
+            tok("output_tokens"),
+            tok("cache_creation_input_tokens"),
+            tok("cache_read_input_tokens"),
+        );
         let total_tokens = input + output + cache_create + cache_read;
 
         let mut last_system: Option<&Entry> = None;
@@ -1132,7 +1258,11 @@ impl Transcript {
             _ => None,
         };
         let (prev_usage, prev_cli) = match prev_result {
-            Some(Entry::Result { model_usage, cli_version, .. }) => (model_usage.as_ref(), cli_version.as_deref()),
+            Some(Entry::Result {
+                model_usage,
+                cli_version,
+                ..
+            }) => (model_usage.as_ref(), cli_version.as_deref()),
             _ => (None, None),
         };
         let same_process = prev_result.is_some() && last_system.is_none();
@@ -1158,9 +1288,14 @@ impl Transcript {
             ));
         }
         let model_usage = model_usage.or_else(|| prev_usage.filter(|_| same_process).cloned());
-        let cli_version = cli_version.or_else(|| prev_cli.filter(|_| same_process).map(str::to_string));
+        let cli_version =
+            cli_version.or_else(|| prev_cli.filter(|_| same_process).map(str::to_string));
         self.entries.push(Entry::Result {
-            text: if is_duplicate { String::new() } else { result_text },
+            text: if is_duplicate {
+                String::new()
+            } else {
+                result_text
+            },
             cost_usd,
             model_usage,
             cli_version,
@@ -1186,11 +1321,17 @@ fn log_line(line: &str) -> Option<(&str, &str)> {
 /// `classifyInjected`.
 fn classify_injected(e: &J, text: &str) -> Option<Entry> {
     if text.starts_with("[session] ") {
-        return Some(Entry::Injected { source: "session", label: None });
+        return Some(Entry::Injected {
+            source: "session",
+            label: None,
+        });
     }
     let origin = e.get("origin").and_then(|o| str_field(o, "kind"));
     if crate::remote::prompt_index::is_task_notification(origin, text) {
-        return Some(Entry::Injected { source: "task", label: tag_inner(text, "summary") });
+        return Some(Entry::Injected {
+            source: "task",
+            label: tag_inner(text, "summary"),
+        });
     }
     if e.get("isSynthetic") != Some(&J::Bool(true)) && e.get("isMeta") != Some(&J::Bool(true)) {
         return None;
@@ -1199,19 +1340,30 @@ fn classify_injected(e: &J, text: &str) -> Option<Entry> {
         return None;
     }
     Some(match skill_name(text) {
-        Some(name) => Entry::Injected { source: "skill", label: Some(name) },
-        None => Entry::Injected { source: "system", label: None },
+        Some(name) => Entry::Injected {
+            source: "skill",
+            label: Some(name),
+        },
+        None => Entry::Injected {
+            source: "system",
+            label: None,
+        },
     })
 }
 
 fn is_image_block(c: &J) -> bool {
-    matches!(str_field(c, "type"), Some("image" | "input_image" | "image_url"))
+    matches!(
+        str_field(c, "type"),
+        Some("image" | "input_image" | "image_url")
+    )
 }
 
 /// `parseImageBlock`, reduced to the media type.
 fn parse_image_block(b: &J) -> Option<String> {
     if let Some(source) = b.get("source").filter(|s| s.is_obj()) {
-        if let (Some(J::Str(_)), Some(J::Str(media))) = (source.get("data"), source.get("media_type")) {
+        if let (Some(J::Str(_)), Some(J::Str(media))) =
+            (source.get("data"), source.get("media_type"))
+        {
             return Some(media.clone());
         }
     }
@@ -1257,7 +1409,11 @@ fn ide_context_line(it: &IdeItem) -> String {
         _ => "Context",
     };
     let mut s = format!("⊕ {verb}");
-    for part in [&it.path, &it.detail].into_iter().flatten().filter(|p| !p.is_empty()) {
+    for part in [&it.path, &it.detail]
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.is_empty())
+    {
         s.push(' ');
         s.push_str(part);
     }
@@ -1269,10 +1425,12 @@ fn entries_to_plain_text(entries: &[Entry]) -> String {
     let mut parts: Vec<String> = Vec::new();
     for e in entries {
         match e {
-            Entry::System { model, .. } => parts.push(match model.as_deref().filter(|m| !m.is_empty()) {
-                Some(m) => format!("▸ session started ({m})"),
-                None => "▸ session started".to_string(),
-            }),
+            Entry::System { model, .. } => {
+                parts.push(match model.as_deref().filter(|m| !m.is_empty()) {
+                    Some(m) => format!("▸ session started ({m})"),
+                    None => "▸ session started".to_string(),
+                })
+            }
             Entry::Text { text, .. } => parts.push(text.clone()),
             Entry::User { text, ide } => {
                 let mut lines: Vec<String> = ide.iter().map(ide_context_line).collect();
@@ -1292,12 +1450,20 @@ fn entries_to_plain_text(entries: &[Entry]) -> String {
                     None => head.to_string(),
                 });
             }
-            Entry::Injected { source, label } => parts.push(match label.as_deref().filter(|l| !l.is_empty()) {
-                Some(l) => format!("⋯ {source}: {l}"),
-                None => format!("⋯ {source}"),
-            }),
+            Entry::Injected { source, label } => {
+                parts.push(match label.as_deref().filter(|l| !l.is_empty()) {
+                    Some(l) => format!("⋯ {source}: {l}"),
+                    None => format!("⋯ {source}"),
+                })
+            }
             Entry::Thinking { text, .. } => parts.push(format!("(thinking) {text}")),
-            Entry::Tool { name, input, display_name, server_display_name, result } => {
+            Entry::Tool {
+                name,
+                input,
+                display_name,
+                server_display_name,
+                result,
+            } => {
                 let label = match display_name.as_deref().filter(|d| !d.is_empty()) {
                     Some(d) => format!("{d} ({name})"),
                     None => name.clone(),
@@ -1311,10 +1477,20 @@ fn entries_to_plain_text(entries: &[Entry]) -> String {
                     let lines: Vec<&str> = content.split('\n').collect();
                     let head = lines.iter().take(6).copied().collect::<Vec<_>>().join("\n");
                     let more = if lines.len() > 6 { "\n  …" } else { "" };
-                    parts.push(format!("  {} {head}{more}", if *is_error { '✗' } else { '→' }));
+                    parts.push(format!(
+                        "  {} {head}{more}",
+                        if *is_error { '✗' } else { '→' }
+                    ));
                 }
             }
-            Entry::Result { text, cost_usd, duration_ms, num_turns, is_error, .. } => {
+            Entry::Result {
+                text,
+                cost_usd,
+                duration_ms,
+                num_turns,
+                is_error,
+                ..
+            } => {
                 let truthy = |n: &Option<f64>| n.filter(|v| *v != 0.0 && !v.is_nan());
                 let meta: Vec<String> = [
                     truthy(duration_ms).map(|ms| format!("{}s", js_to_fixed(ms / 1000.0, 1))),
@@ -1325,7 +1501,11 @@ fn entries_to_plain_text(entries: &[Entry]) -> String {
                 .flatten()
                 .collect();
                 let head = if *is_error { "✗ failed" } else { "✓ done" };
-                parts.push(if meta.is_empty() { head.to_string() } else { format!("{head} — {}", meta.join(" · ")) });
+                parts.push(if meta.is_empty() {
+                    head.to_string()
+                } else {
+                    format!("{head} — {}", meta.join(" · "))
+                });
                 if !text.is_empty() {
                     parts.push(text.clone());
                 }
@@ -1342,7 +1522,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("devdy-handoff-{tag}-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("devdy-handoff-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -1398,7 +1579,10 @@ mod tests {
         let t = transcript_from_log(&path);
         assert!(t.starts_with("◆ Write(xxx"));
         assert!(t.ends_with("…)"));
-        assert_eq!(t.chars().count(), "◆ Write(".chars().count() + 200 + "…)".chars().count());
+        assert_eq!(
+            t.chars().count(),
+            "◆ Write(".chars().count() + 200 + "…)".chars().count()
+        );
         assert_eq!(transcript_from_log(&dir.join("none.log")), "");
     }
 
@@ -1414,7 +1598,16 @@ mod tests {
                 r#"{"type":"user","message":{"role":"user","content":"Go on"}}"#,
             ],
         );
-        assert_eq!(t, ["> Start", "— context compacted —", "— context compacted —", "> Go on"].join("\n\n"));
+        assert_eq!(
+            t,
+            [
+                "> Start",
+                "— context compacted —",
+                "— context compacted —",
+                "> Go on"
+            ]
+            .join("\n\n")
+        );
     }
 
     #[test]
@@ -1487,9 +1680,15 @@ mod tests {
             r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{b64}"}}}}]}}}}"#
         );
         // Text that is not base64 survives even in an oversize record.
-        let long_text = format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{}"}}]}}}}"#, "word ".repeat(300_000));
+        let long_text = format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{}"}}]}}}}"#,
+            "word ".repeat(300_000)
+        );
         // Over the stripped bound: skipped, not parsed.
-        let huge = format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{}"}}]}}}}"#, "a b ".repeat(5_000_000));
+        let huge = format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{}"}}]}}}}"#,
+            "a b ".repeat(5_000_000)
+        );
         let t = transcript_of(
             "oversize",
             &[
@@ -1511,7 +1710,12 @@ mod tests {
             "✗ failed".to_string(),
         ]
         .join("\n\n");
-        assert!(t == expected, "transcript differs (len {} vs {})", t.len(), expected.len());
+        assert!(
+            t == expected,
+            "transcript differs (len {} vs {})",
+            t.len(),
+            expected.len()
+        );
     }
 
     #[test]
@@ -1533,7 +1737,15 @@ mod tests {
         );
         assert_eq!(
             t,
-            ["Hello", "cut sh", "[info] one\n two", "[warn] three", "[stderr] oops", "✓ done — $3.0000"].join("\n\n")
+            [
+                "Hello",
+                "cut sh",
+                "[info] one\n two",
+                "[warn] three",
+                "[stderr] oops",
+                "✓ done — $3.0000"
+            ]
+            .join("\n\n")
         );
     }
 

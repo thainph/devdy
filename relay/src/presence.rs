@@ -108,7 +108,11 @@ impl PresenceRegistry {
     /// by alias then device id.
     pub fn list(&self, exclude_device: Option<&str>) -> Vec<HostPresence> {
         let mut newest: HashMap<&str, (ConnId, &HostPresence)> = HashMap::new();
-        for (conn, p) in self.by_conn.iter().filter_map(|(c, e)| Some((c, e.listed.as_ref()?))) {
+        for (conn, p) in self
+            .by_conn
+            .iter()
+            .filter_map(|(c, e)| Some((c, e.listed.as_ref()?)))
+        {
             if exclude_device.is_some_and(|d| d == p.device_id) {
                 continue;
             }
@@ -155,7 +159,10 @@ mod tests {
     /// Register `p` (listed) on `conn` with no instance id; must be accepted.
     fn set(reg: &mut PresenceRegistry, conn: ConnId, p: HostPresence) {
         let device = p.device_id.clone();
-        assert!(matches!(reg.register(conn, &device, None, Some(p)), Registration::Accepted { .. }));
+        assert!(matches!(
+            reg.register(conn, &device, None, Some(p)),
+            Registration::Accepted { .. }
+        ));
     }
 
     #[test]
@@ -191,16 +198,28 @@ mod tests {
     #[test]
     fn another_instance_on_a_live_device_id_is_refused() {
         let mut reg = PresenceRegistry::default();
-        let ok = Registration::Accepted { alias_conflict: None };
-        assert_eq!(reg.register(1, "dev", Some("run-1"), Some(p("dev", "air"))), ok);
+        let ok = Registration::Accepted {
+            alias_conflict: None,
+        };
+        assert_eq!(
+            reg.register(1, "dev", Some("run-1"), Some(p("dev", "air"))),
+            ok
+        );
         // Another machine with a copied device id.
         assert_eq!(
             reg.register(2, "dev", Some("run-2"), Some(p("dev", "air"))),
             Registration::DeviceIdConflict
         );
-        assert_eq!(reg.list(None), vec![p("dev", "air")], "the newcomer is not listed");
+        assert_eq!(
+            reg.list(None),
+            vec![p("dev", "air")],
+            "the newcomer is not listed"
+        );
         // The same app reconnecting while its old socket is half-open.
-        assert_eq!(reg.register(3, "dev", Some("run-1"), Some(p("dev", "air"))), ok);
+        assert_eq!(
+            reg.register(3, "dev", Some("run-1"), Some(p("dev", "air"))),
+            ok
+        );
         // Older Hosts (no instance id) on either side: newest wins, as before.
         assert_eq!(reg.register(4, "dev", None, None), ok);
         let mut old = PresenceRegistry::default();
@@ -211,7 +230,10 @@ mod tests {
         reg.remove(3);
         assert_eq!(reg.register(5, "dev", Some("run-2"), None), ok);
         // Re-registering on the same socket is never a conflict.
-        assert_eq!(reg.register(5, "dev", Some("run-2"), Some(p("dev", "x"))), ok);
+        assert_eq!(
+            reg.register(5, "dev", Some("run-2"), Some(p("dev", "x"))),
+            ok
+        );
     }
 
     #[test]
@@ -220,25 +242,33 @@ mod tests {
         set(&mut reg, 1, p("a", "Mac Mini"));
         assert_eq!(
             reg.register(2, "b", None, Some(p("b", " mac mini "))),
-            Registration::Accepted { alias_conflict: Some(" mac mini ".into()) },
+            Registration::Accepted {
+                alias_conflict: Some(" mac mini ".into())
+            },
             "still accepted, with a warning"
         );
         assert_eq!(reg.list(None).len(), 2);
         // Same device (stale socket), unlisted hosts and empty aliases don't count.
         assert_eq!(
             reg.register(3, "a", None, Some(p("a", "mac mini"))),
-            Registration::Accepted { alias_conflict: Some("mac mini".into()) },
+            Registration::Accepted {
+                alias_conflict: Some("mac mini".into())
+            },
             "b still has it"
         );
         reg.remove(2);
         assert_eq!(
             reg.register(4, "a", None, Some(p("a", "Mac Mini"))),
-            Registration::Accepted { alias_conflict: None }
+            Registration::Accepted {
+                alias_conflict: None
+            }
         );
         reg.register(5, "c", None, None);
         assert_eq!(
             reg.register(6, "d", None, Some(p("d", ""))),
-            Registration::Accepted { alias_conflict: None }
+            Registration::Accepted {
+                alias_conflict: None
+            }
         );
     }
 

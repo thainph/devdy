@@ -143,7 +143,10 @@ fn seals_and_opens_match() {
             .seal_with_nonce(&h(&s.plaintext_hex), &h(&s.nonce_hex))
             .expect("seal");
         assert_eq!(c, s.cipher_b64);
-        assert_eq!(hexs(&sb.open(&s.cipher_b64).expect("open")), s.plaintext_hex);
+        assert_eq!(
+            hexs(&sb.open(&s.cipher_b64).expect("open")),
+            s.plaintext_hex
+        );
     }
     for c in &v.open_cases {
         match (sb.open(&c.cipher_b64), &c.plaintext_hex, &c.error) {

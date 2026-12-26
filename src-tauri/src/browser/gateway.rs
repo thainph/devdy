@@ -79,7 +79,10 @@ pub fn check_request(
     if origin.is_some_and(|o| !o.trim().is_empty()) {
         return Err(Denied::Origin);
     }
-    let token = token.map(str::trim).filter(|t| !t.is_empty()).ok_or(Denied::Token)?;
+    let token = token
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or(Denied::Token)?;
     // Compare against every entry so timing doesn't depend on which matched.
     let mut found: Option<&String> = None;
     for (t, run) in tokens {
@@ -102,7 +105,9 @@ pub fn rewrite_version(mut v: Value, gateway_port: u16) -> Value {
     if let Some(o) = v.as_object_mut() {
         o.insert(
             "webSocketDebuggerUrl".into(),
-            Value::String(format!("ws://127.0.0.1:{gateway_port}/cdp/devtools/browser")),
+            Value::String(format!(
+                "ws://127.0.0.1:{gateway_port}/cdp/devtools/browser"
+            )),
         );
     }
     v
@@ -189,16 +194,23 @@ impl Gateway {
 
     /// Revoke a run's token and close its sockets.
     pub fn revoke_run(&self, run_id: &str) {
-        let Some(inner) = self.inner.get() else { return };
+        let Some(inner) = self.inner.get() else {
+            return;
+        };
         lock(&inner.shared.tokens).retain(|_, r| r != run_id);
-        for c in lock(&inner.shared.conns).values().filter(|c| c.run_id == run_id) {
+        for c in lock(&inner.shared.conns)
+            .values()
+            .filter(|c| c.run_id == run_id)
+        {
             c.cancel.cancel();
         }
     }
 
     /// Revoke every token and close every socket (Devdy Browser disabled).
     pub fn revoke_all(&self) {
-        let Some(inner) = self.inner.get() else { return };
+        let Some(inner) = self.inner.get() else {
+            return;
+        };
         lock(&inner.shared.tokens).clear();
         self.close_all();
     }
@@ -206,7 +218,9 @@ impl Gateway {
     /// Close every socket, keeping tokens (isolation switched: playwright
     /// reconnects under the new mode).
     pub fn close_all(&self) {
-        let Some(inner) = self.inner.get() else { return };
+        let Some(inner) = self.inner.get() else {
+            return;
+        };
         for c in lock(&inner.shared.conns).values() {
             c.cancel.cancel();
         }
@@ -266,7 +280,11 @@ async fn version(State(s): State<Arc<GwShared>>, headers: HeaderMap) -> Response
     }
 }
 
-async fn ws_browser(State(s): State<Arc<GwShared>>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+async fn ws_browser(
+    State(s): State<Arc<GwShared>>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
     let run_id = match authorize(&s, &headers) {
         Ok(r) => r,
         Err(r) => return r.into_response(),
@@ -288,21 +306,35 @@ enum Step {
     Close,
 }
 
-async fn relay(s: Arc<GwShared>, client: WebSocket, upstream_url: String, run_id: String, cfg: Arc<ScopeConfig>) {
+async fn relay(
+    s: Arc<GwShared>,
+    client: WebSocket,
+    upstream_url: String,
+    run_id: String,
+    cfg: Arc<ScopeConfig>,
+) {
     use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message as UpMsg};
     let up_cfg = WebSocketConfig {
         max_message_size: Some(MAX_MESSAGE),
         max_frame_size: Some(MAX_MESSAGE),
         ..Default::default()
     };
-    let upstream = match tokio_tungstenite::connect_async_with_config(&upstream_url, Some(up_cfg), false).await {
+    let upstream = match tokio_tungstenite::connect_async_with_config(
+        &upstream_url,
+        Some(up_cfg),
+        false,
+    )
+    .await
+    {
         Ok((u, _)) => u,
         Err(_) => {
             tracing::warn!(event = "browser_gateway_upstream_failed", run_id = %run_id);
             return;
         }
     };
-    let id = s.next_conn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = s
+        .next_conn
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let cancel = CancellationToken::new();
     lock(&s.conns).insert(
         id,
@@ -400,7 +432,9 @@ mod tests {
         assert_eq!(a, derive_token(b"secret-1", "run-1"));
         assert_ne!(a, derive_token(b"secret-1", "run-2"));
         assert_ne!(a, derive_token(b"secret-2", "run-1"));
-        assert!(a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        assert!(a
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
         // HMAC-SHA256(key="key", "The quick brown fox jumps over the lazy dog")
         // = f7bc83f4…, base64url, first 22 chars.
         let v = derive_token(b"key", "The quick brown fox jumps over the lazy dog");
@@ -420,19 +454,49 @@ mod tests {
         let tokens = HashMap::from([("tok".to_string(), "run-1".to_string())]);
         let ok = check_request(Some("127.0.0.1:4000"), None, Some("tok"), 4000, &tokens);
         assert_eq!(ok, Ok("run-1".to_string()));
-        assert_eq!(check_request(Some("127.0.0.1:4000"), Some(""), Some("tok"), 4000, &tokens), Ok("run-1".into()));
-        assert_eq!(check_request(Some("localhost:4000"), None, Some("tok"), 4000, &tokens), Err(Denied::Host));
-        assert_eq!(check_request(Some("127.0.0.1:4001"), None, Some("tok"), 4000, &tokens), Err(Denied::Host));
-        assert_eq!(check_request(None, None, Some("tok"), 4000, &tokens), Err(Denied::Host));
         assert_eq!(
-            check_request(Some("127.0.0.1:4000"), Some("https://evil.example"), Some("tok"), 4000, &tokens),
+            check_request(Some("127.0.0.1:4000"), Some(""), Some("tok"), 4000, &tokens),
+            Ok("run-1".into())
+        );
+        assert_eq!(
+            check_request(Some("localhost:4000"), None, Some("tok"), 4000, &tokens),
+            Err(Denied::Host)
+        );
+        assert_eq!(
+            check_request(Some("127.0.0.1:4001"), None, Some("tok"), 4000, &tokens),
+            Err(Denied::Host)
+        );
+        assert_eq!(
+            check_request(None, None, Some("tok"), 4000, &tokens),
+            Err(Denied::Host)
+        );
+        assert_eq!(
+            check_request(
+                Some("127.0.0.1:4000"),
+                Some("https://evil.example"),
+                Some("tok"),
+                4000,
+                &tokens
+            ),
             Err(Denied::Origin)
         );
-        assert_eq!(check_request(Some("127.0.0.1:4000"), None, None, 4000, &tokens), Err(Denied::Token));
-        assert_eq!(check_request(Some("127.0.0.1:4000"), None, Some("bad"), 4000, &tokens), Err(Denied::Token));
+        assert_eq!(
+            check_request(Some("127.0.0.1:4000"), None, None, 4000, &tokens),
+            Err(Denied::Token)
+        );
+        assert_eq!(
+            check_request(Some("127.0.0.1:4000"), None, Some("bad"), 4000, &tokens),
+            Err(Denied::Token)
+        );
         // Revoked (removed) token.
         assert_eq!(
-            check_request(Some("127.0.0.1:4000"), None, Some("tok"), 4000, &HashMap::new()),
+            check_request(
+                Some("127.0.0.1:4000"),
+                None,
+                Some("tok"),
+                4000,
+                &HashMap::new()
+            ),
             Err(Denied::Token)
         );
     }
@@ -453,7 +517,10 @@ mod tests {
             "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/browser/abc"
         });
         let r = rewrite_version(v, 5555);
-        assert_eq!(r["webSocketDebuggerUrl"], "ws://127.0.0.1:5555/cdp/devtools/browser");
+        assert_eq!(
+            r["webSocketDebuggerUrl"],
+            "ws://127.0.0.1:5555/cdp/devtools/browser"
+        );
         assert_eq!(r["Browser"], "Chrome/131");
     }
 }

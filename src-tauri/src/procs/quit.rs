@@ -314,8 +314,20 @@ mod tests {
                 assert!(!stop_on_quit(ProcKind::Browser, state, action));
             }
         }
-        assert!(stop_on_quit(ProcKind::Run, ProcState::Active, QuitAction::KeepLeftovers));
-        assert!(!stop_on_quit(ProcKind::Run, ProcState::Orphan, QuitAction::KeepLeftovers));
-        assert!(stop_on_quit(ProcKind::Run, ProcState::Orphan, QuitAction::StopAll));
+        assert!(stop_on_quit(
+            ProcKind::Run,
+            ProcState::Active,
+            QuitAction::KeepLeftovers
+        ));
+        assert!(!stop_on_quit(
+            ProcKind::Run,
+            ProcState::Orphan,
+            QuitAction::KeepLeftovers
+        ));
+        assert!(stop_on_quit(
+            ProcKind::Run,
+            ProcState::Orphan,
+            QuitAction::StopAll
+        ));
     }
 }

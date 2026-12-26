@@ -103,7 +103,10 @@ impl Drop for ProbeClaim {
 /// Claim a probe of `key` on the shared gate, or None when it must not run now.
 /// `forced`: the user asked (a refresh button) rather than an automatic refresh.
 pub fn claim(key: &str, forced: bool) -> Option<ProbeClaim> {
-    with_gate(|g| g.admit(key, Instant::now(), forced)).then(|| ProbeClaim { key: key.to_string(), done: false })
+    with_gate(|g| g.admit(key, Instant::now(), forced)).then(|| ProbeClaim {
+        key: key.to_string(),
+        done: false,
+    })
 }
 
 /// Whether [`claim`] would succeed now, without claiming.
@@ -126,9 +129,15 @@ mod tests {
         let mut g = ProbeGate::default();
         assert!(g.admit("plan_usage:a", t0, true));
         assert!(!g.admit("plan_usage:a", t0, true), "already in flight");
-        assert!(g.admit("plan_usage:b", t0, true), "accounts are independent");
+        assert!(
+            g.admit("plan_usage:b", t0, true),
+            "accounts are independent"
+        );
         g.finish("plan_usage:a", t0, true);
-        assert!(!g.admit("plan_usage:a", t0 + Duration::from_secs(10), true), "just refreshed");
+        assert!(
+            !g.admit("plan_usage:a", t0 + Duration::from_secs(10), true),
+            "just refreshed"
+        );
         assert!(g.admit("plan_usage:a", t0 + MIN_GAP_FORCED, true));
     }
 
@@ -142,8 +151,14 @@ mod tests {
         assert!(g.admit("k", t0 + MIN_GAP_AUTO, false));
         g.finish("k", t0 + MIN_GAP_AUTO, false);
         let failed = t0 + MIN_GAP_AUTO;
-        assert!(!g.admit("k", failed + MIN_GAP_AUTO, false), "backing off after a failure");
-        assert!(g.admit("k", failed + MIN_GAP_FORCED, true), "a tap retries sooner");
+        assert!(
+            !g.admit("k", failed + MIN_GAP_AUTO, false),
+            "backing off after a failure"
+        );
+        assert!(
+            g.admit("k", failed + MIN_GAP_FORCED, true),
+            "a tap retries sooner"
+        );
         g.finish("k", failed + MIN_GAP_FORCED, false);
         assert!(g.admit("k", failed + MIN_GAP_FORCED + FAIL_BACKOFF, false));
     }
@@ -166,7 +181,10 @@ mod tests {
     fn the_shared_gate_refuses_a_second_caller_and_a_dropped_claim_frees_the_key() {
         let key = "plan_usage:test-shared-gate";
         let first = claim(key, true).expect("first caller probes");
-        assert!(claim(key, true).is_none(), "the other caller waits for the probe in flight");
+        assert!(
+            claim(key, true).is_none(),
+            "the other caller waits for the probe in flight"
+        );
         assert!(!would_admit(key, true));
         drop(first);
         // A cancelled probe counts as a failure: no longer in flight, and a tap

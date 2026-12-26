@@ -101,7 +101,10 @@ impl RemoteBus {
     /// Create a bus with a bounded ring buffer.
     pub fn new() -> Self {
         let (tx, _rx) = broadcast::channel(1024);
-        RemoteBus { tx, attention: Arc::default() }
+        RemoteBus {
+            tx,
+            attention: Arc::default(),
+        }
     }
 
     /// Publish an event. No-op when there are no subscribers (remote disabled).
@@ -132,10 +135,22 @@ impl RemoteBus {
     fn track_attention(&self, event: &RemoteRunEvent) {
         let mut map = self.attention.lock().unwrap_or_else(|p| p.into_inner());
         match event {
-            RemoteRunEvent::Attention { run_id, key, active: true, .. } => {
-                map.entry(run_id.clone()).or_default().insert(key.clone(), event.clone());
+            RemoteRunEvent::Attention {
+                run_id,
+                key,
+                active: true,
+                ..
+            } => {
+                map.entry(run_id.clone())
+                    .or_default()
+                    .insert(key.clone(), event.clone());
             }
-            RemoteRunEvent::Attention { run_id, key, active: false, .. } => {
+            RemoteRunEvent::Attention {
+                run_id,
+                key,
+                active: false,
+                ..
+            } => {
                 if let Some(run) = map.get_mut(run_id) {
                     run.remove(key);
                     if run.is_empty() {
@@ -156,7 +171,10 @@ impl RemoteBus {
     pub fn active_attention(&self, run_id: Option<&str>) -> Vec<RemoteRunEvent> {
         let map = self.attention.lock().unwrap_or_else(|p| p.into_inner());
         match run_id {
-            Some(id) => map.get(id).map(|r| r.values().cloned().collect()).unwrap_or_default(),
+            Some(id) => map
+                .get(id)
+                .map(|r| r.values().cloned().collect())
+                .unwrap_or_default(),
             None => map.values().flat_map(|r| r.values().cloned()).collect(),
         }
     }
@@ -182,7 +200,11 @@ mod tests {
             run_id: run.into(),
             key: key.into(),
             active,
-            kind: if active { "quiet".into() } else { String::new() },
+            kind: if active {
+                "quiet".into()
+            } else {
+                String::new()
+            },
             message: String::new(),
             params: Value::Null,
         }
@@ -206,10 +228,16 @@ mod tests {
         bus.publish(notice("r1", "quiet", true));
         bus.publish(notice("r1", "tool", true));
         bus.publish(notice("r2", "quiet", true));
-        assert_eq!(keys(&bus.active_attention(Some("r1"))), ["r1/quiet", "r1/tool"]);
+        assert_eq!(
+            keys(&bus.active_attention(Some("r1"))),
+            ["r1/quiet", "r1/tool"]
+        );
         bus.publish(notice("r1", "quiet", false));
         assert_eq!(keys(&bus.active_attention(Some("r1"))), ["r1/tool"]);
-        bus.publish(RemoteRunEvent::Done { run_id: "r1".into(), status: "done".into() });
+        bus.publish(RemoteRunEvent::Done {
+            run_id: "r1".into(),
+            status: "done".into(),
+        });
         assert!(bus.active_attention(Some("r1")).is_empty());
         assert_eq!(keys(&bus.active_attention(None)), ["r2/quiet"]);
     }
@@ -220,7 +248,11 @@ mod tests {
         let built = std::cell::Cell::new(0);
         let output = || {
             built.set(built.get() + 1);
-            RemoteRunEvent::Output { run_id: "r".into(), line: "x".into(), is_stderr: false }
+            RemoteRunEvent::Output {
+                run_id: "r".into(),
+                line: "x".into(),
+                is_stderr: false,
+            }
         };
         bus.publish_stream(output);
         assert_eq!(built.get(), 0);

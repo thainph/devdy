@@ -1,7 +1,9 @@
 use crate::commands::account_balance::{self, BalanceConfig, BalanceRecommendation};
 use crate::db::Db;
 use crate::engines::{Engine, EngineLease};
-use crate::runs::sidecar::{apply_claude_config_dir, augment_command_path, inherit_lease_fds, resolve_engine};
+use crate::runs::sidecar::{
+    apply_claude_config_dir, augment_command_path, inherit_lease_fds, resolve_engine,
+};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::Row;
@@ -224,11 +226,12 @@ pub async fn delete_claude_account_inner(db: &Db, id: &str) -> Result<(), String
         .map_err(|e| e.to_string())?;
 
     if was_default != 0 {
-        if let Some(next_id) =
-            sqlx::query_scalar::<_, String>("SELECT id FROM claude_accounts ORDER BY created_at LIMIT 1")
-                .fetch_optional(db)
-                .await
-                .map_err(|e| e.to_string())?
+        if let Some(next_id) = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM claude_accounts ORDER BY created_at LIMIT 1",
+        )
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?
         {
             let _ = sqlx::query("UPDATE claude_accounts SET is_default = 1 WHERE id = ?")
                 .bind(next_id)
@@ -485,10 +488,7 @@ pub async fn validate_claude_account(
     validate_claude_account_inner(db.inner(), &id).await
 }
 
-pub async fn validate_claude_account_inner(
-    db: &Db,
-    id: &str,
-) -> Result<ClaudeValidation, String> {
+pub async fn validate_claude_account_inner(db: &Db, id: &str) -> Result<ClaudeValidation, String> {
     let account = fetch_account(db, id).await?;
     std::fs::create_dir_all(&account.config_dir).map_err(|e| e.to_string())?;
     let claude = resolve_engine(Engine::Claude)?;
@@ -844,18 +844,38 @@ mod switch_default_tests {
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let run_id = format!("switch-default-{}", uuid::Uuid::new_v4());
-        warm::park(&run_id, ParkInfo { key: WarmKey::new(), session_id: Some("s".into()), pgid: None, ctl: tx, leases: Vec::new() });
+        warm::park(
+            &run_id,
+            ParkInfo {
+                key: WarmKey::new(),
+                session_id: Some("s".into()),
+                pgid: None,
+                ctl: tx,
+                leases: Vec::new(),
+            },
+        );
 
-        super::switch_default_claude_account(&db, "a2").await.unwrap();
-        assert!(matches!(rx.try_recv(), Ok(Ctl::Release(None))), "the warm process is released");
-        assert!(!warm::release(&run_id), "nothing is left parked");
-        let default: String = sqlx::query_scalar("SELECT id FROM claude_accounts WHERE is_default = 1")
-            .fetch_one(&db)
+        super::switch_default_claude_account(&db, "a2")
             .await
             .unwrap();
+        assert!(
+            matches!(rx.try_recv(), Ok(Ctl::Release(None))),
+            "the warm process is released"
+        );
+        assert!(!warm::release(&run_id), "nothing is left parked");
+        let default: String =
+            sqlx::query_scalar("SELECT id FROM claude_accounts WHERE is_default = 1")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(default, "a2");
 
-        let missing = super::switch_default_claude_account(&db, "nope").await.unwrap_err();
-        assert!(missing.contains("not found"), "the remote handler maps this to `not_found`: {missing}");
+        let missing = super::switch_default_claude_account(&db, "nope")
+            .await
+            .unwrap_err();
+        assert!(
+            missing.contains("not found"),
+            "the remote handler maps this to `not_found`: {missing}"
+        );
     }
 }

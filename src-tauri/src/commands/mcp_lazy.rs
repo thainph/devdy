@@ -11,8 +11,10 @@
 //! binary would cost more than it saves: by default only runtimes that are
 //! heavy to start (node / npx / bun / deno / python / uv / docker, or a bin
 //! installed under `mcp-packages/`) are wrapped. A per-server override
-//! (`mcp_servers.lazy`: NULL auto, 1 on, 0 off) wins. Built-in servers and HTTP
-//! / SSE servers are never wrapped.
+//! (`mcp_servers.lazy`: NULL auto, 1 on, 0 off) wins. HTTP / SSE servers are
+//! never wrapped. Of the built-ins, `devdy` (sidecar-mcp, ~60 MB, injected into
+//! every run) is always wrapped, its cache keyed by a hash of its own source
+//! ([`builtin_cache_file`]).
 //!
 //! The cache file is named after the server id plus a hash of everything that
 //! shapes the server's answers — command, args (Devdy Browser's per-run endpoint
@@ -43,8 +45,21 @@ fn is_runtime_command(command: &str) -> bool {
         .unwrap_or("");
     matches!(
         file,
-        "node" | "nodejs" | "npx" | "npm" | "pnpm" | "pnpx" | "yarn" | "bun" | "bunx" | "deno"
-            | "uv" | "uvx" | "pipx" | "docker" | "podman"
+        "node"
+            | "nodejs"
+            | "npx"
+            | "npm"
+            | "pnpm"
+            | "pnpx"
+            | "yarn"
+            | "bun"
+            | "bunx"
+            | "deno"
+            | "uv"
+            | "uvx"
+            | "pipx"
+            | "docker"
+            | "podman"
     ) || file.starts_with("python")
 }
 
@@ -114,12 +129,74 @@ impl CacheKey<'_> {
 /// File-name-safe form of a server id (ids are UUIDs; be defensive anyway).
 fn safe_id(id: &str) -> String {
     id.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
 pub fn cache_file(root: &Path, key: &CacheKey<'_>) -> PathBuf {
     root.join(format!("{}-{}.json", safe_id(key.server_id), key.digest()))
+}
+
+/// Hash of a bundled server's source: every `.mjs` under `dir` (tests, test
+/// fixtures and `node_modules` skipped), by relative path + content. A Devdy
+/// update or a dev edit of the server changes it, so its cached `tools/list`
+/// can never outlive the code that produced it. None when `dir` is unreadable.
+pub fn source_fingerprint(dir: &Path) -> Option<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = e.path();
+            if e.file_type()?.is_dir() {
+                if name != "node_modules" && name != "test-fixtures" && !name.starts_with('.') {
+                    walk(base, &path, out)?;
+                }
+            } else if name.ends_with(".mjs") && !name.starts_with("test-") {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .into_owned();
+                out.push((rel, path));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(dir, dir, &mut files).ok()?;
+    if files.is_empty() {
+        return None;
+    }
+    files.sort();
+    let mut h = Sha256::new();
+    for (rel, path) in files {
+        let body = std::fs::read(&path).ok()?;
+        h.update(rel.as_bytes());
+        h.update([0u8]);
+        h.update((body.len() as u64).to_le_bytes());
+        h.update(&body);
+    }
+    Some(hex::encode(&h.finalize()[..12]))
+}
+
+/// Cache file of a built-in server (`name` = "devdy"…) whose code is `script`:
+/// keyed by [`source_fingerprint`] of the script's directory. Cache files of
+/// older versions of that server are removed when a new one is first used.
+/// None (= don't wrap) when the source can't be fingerprinted.
+pub fn builtin_cache_file(root: &Path, name: &str, script: &Path) -> Option<PathBuf> {
+    let fp = source_fingerprint(script.parent()?)?;
+    let prefix = format!("builtin_{}", safe_id(name));
+    let file = root.join(format!("{prefix}-{fp}.json"));
+    if !file.exists() {
+        clear_cache_in(root, &prefix);
+    }
+    Some(file)
 }
 
 /// Remove every cache file of a server (edited, reinstalled, deleted).
@@ -131,7 +208,9 @@ pub fn clear_cache(server_id: &str) {
 
 fn clear_cache_in(root: &Path, server_id: &str) {
     let prefix = format!("{}-", safe_id(server_id));
-    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
     for e in entries.flatten() {
         if e.file_name().to_string_lossy().starts_with(&prefix) {
             let _ = std::fs::remove_file(e.path());
@@ -141,7 +220,12 @@ fn clear_cache_in(root: &Path, server_id: &str) {
 
 /// Wrap a resolved stdio config (`{type, command, args?, env?}`) in the lazy
 /// wrapper. Env is kept as is (the wrapper passes it to the child unchanged).
-pub fn wrap(cfg: serde_json::Value, node_bin: &str, script: &Path, cache: &Path) -> serde_json::Value {
+pub fn wrap(
+    cfg: serde_json::Value,
+    node_bin: &str,
+    script: &Path,
+    cache: &Path,
+) -> serde_json::Value {
     let Some(command) = cfg.get("command").and_then(|c| c.as_str()) else {
         return cfg;
     };
@@ -176,10 +260,23 @@ mod tests {
 
     #[test]
     fn runtimes_are_lazy_by_default_native_binaries_are_not() {
-        for c in ["npx", "/usr/local/bin/node", "bunx", "uvx", "python3", "python3.12", "docker", "deno"] {
+        for c in [
+            "npx",
+            "/usr/local/bin/node",
+            "bunx",
+            "uvx",
+            "python3",
+            "python3.12",
+            "docker",
+            "deno",
+        ] {
             assert!(auto_eligible(c, c, "/opt/node"), "{c}");
         }
-        for c in ["devbox-mcp", "/usr/local/bin/github-mcp-server", "./target/release/srv"] {
+        for c in [
+            "devbox-mcp",
+            "/usr/local/bin/github-mcp-server",
+            "./target/release/srv",
+        ] {
             assert!(!auto_eligible(c, c, "/opt/node"), "{c}");
         }
         // An npx package Devdy launches as a node script on the managed node.
@@ -209,20 +306,39 @@ mod tests {
 
     #[test]
     fn cache_key_tracks_config_but_not_per_run_secrets() {
-        let a = s(&["@playwright/mcp", "--cdp-endpoint", "http://127.0.0.1:5000/cdp", "--cdp-header=X-Devdy-Browser: tok1"]);
-        let b = s(&["@playwright/mcp", "--cdp-endpoint", "http://127.0.0.1:6000/cdp", "--cdp-header=X-Devdy-Browser: tok2"]);
+        let a = s(&[
+            "@playwright/mcp",
+            "--cdp-endpoint",
+            "http://127.0.0.1:5000/cdp",
+            "--cdp-header=X-Devdy-Browser: tok1",
+        ]);
+        let b = s(&[
+            "@playwright/mcp",
+            "--cdp-endpoint",
+            "http://127.0.0.1:6000/cdp",
+            "--cdp-header=X-Devdy-Browser: tok2",
+        ]);
         let env = s(&["API_KEY"]);
         let ka = key(&a, &env, &["http://127.0.0.1:5000/cdp", "tok1"]).digest();
         let kb = key(&b, &env, &["http://127.0.0.1:6000/cdp", "tok2"]).digest();
         assert_eq!(ka, kb, "the per-run endpoint/token don't split the cache");
 
         let other_args = s(&["@playwright/mcp", "--headless"]);
-        assert_ne!(key(&other_args, &env, &[]).digest(), key(&a, &env, &[]).digest());
+        assert_ne!(
+            key(&other_args, &env, &[]).digest(),
+            key(&a, &env, &[]).digest()
+        );
         let other_env = s(&["API_KEY", "OTHER"]);
-        assert_ne!(key(&a, &other_env, &[]).digest(), key(&a, &env, &[]).digest());
+        assert_ne!(
+            key(&a, &other_env, &[]).digest(),
+            key(&a, &env, &[]).digest()
+        );
         // Env order / duplicates don't matter.
         let shuffled = s(&["OTHER", "API_KEY", "OTHER"]);
-        assert_eq!(key(&a, &shuffled, &[]).digest(), key(&a, &other_env, &[]).digest());
+        assert_eq!(
+            key(&a, &shuffled, &[]).digest(),
+            key(&a, &other_env, &[]).digest()
+        );
     }
 
     #[test]
@@ -231,13 +347,48 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let args = s(&["x"]);
         let f = cache_file(&root, &key(&args, &[], &[]));
-        assert!(f.file_name().unwrap().to_string_lossy().starts_with("abc-123-"));
+        assert!(f
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("abc-123-"));
         std::fs::write(&f, "{}").unwrap();
         std::fs::write(root.join("other-1.json"), "{}").unwrap();
         clear_cache_in(&root, "abc-123");
         assert!(!f.exists());
         assert!(root.join("other-1.json").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn builtin_cache_follows_the_server_source() {
+        let base = std::env::temp_dir().join(format!("devdy-lazy-builtin-{}", std::process::id()));
+        let src = base.join("sidecar-mcp");
+        let root = base.join("cache");
+        std::fs::create_dir_all(src.join("lib")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let script = src.join("main.mjs");
+        std::fs::write(&script, "a").unwrap();
+        std::fs::write(src.join("lib/x.mjs"), "x").unwrap();
+        std::fs::write(src.join("test-y.mjs"), "t").unwrap();
+
+        let f1 = builtin_cache_file(&root, "devdy", &script).unwrap();
+        assert!(f1
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("builtin_devdy-"));
+        std::fs::write(&f1, "{}").unwrap();
+        // Tests don't shape the answers; a stable source keeps the cache.
+        std::fs::write(src.join("test-y.mjs"), "changed").unwrap();
+        assert_eq!(builtin_cache_file(&root, "devdy", &script).unwrap(), f1);
+        assert!(f1.exists());
+        // Any source change (here a lib file) → new file, the old one removed.
+        std::fs::write(src.join("lib/x.mjs"), "y").unwrap();
+        let f2 = builtin_cache_file(&root, "devdy", &script).unwrap();
+        assert_ne!(f1, f2);
+        assert!(!f1.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -248,15 +399,41 @@ mod tests {
             "args": ["/launch.mjs", "env", "srv", "--", "npx", "-y", "pkg"],
             "env": {"DEVDY_BROKER_SOCK": "/tmp/b.sock"},
         });
-        let w = wrap(cfg, "/opt/node", Path::new("/res/lazy.mjs"), Path::new("/cache/srv-1.json"));
+        let w = wrap(
+            cfg,
+            "/opt/node",
+            Path::new("/res/lazy.mjs"),
+            Path::new("/cache/srv-1.json"),
+        );
         assert_eq!(w["command"], "/opt/node");
         assert_eq!(
             w["args"],
-            serde_json::json!(["/res/lazy.mjs", "--cache", "/cache/srv-1.json", "--", "/opt/node", "/launch.mjs", "env", "srv", "--", "npx", "-y", "pkg"])
+            serde_json::json!([
+                "/res/lazy.mjs",
+                "--cache",
+                "/cache/srv-1.json",
+                "--",
+                "/opt/node",
+                "/launch.mjs",
+                "env",
+                "srv",
+                "--",
+                "npx",
+                "-y",
+                "pkg"
+            ])
         );
         assert_eq!(w["env"]["DEVDY_BROKER_SOCK"], "/tmp/b.sock");
-        let bare = wrap(serde_json::json!({"type": "stdio", "command": "uvx"}), "/opt/node", Path::new("/l.mjs"), Path::new("/c.json"));
-        assert_eq!(bare["args"], serde_json::json!(["/l.mjs", "--cache", "/c.json", "--", "uvx"]));
+        let bare = wrap(
+            serde_json::json!({"type": "stdio", "command": "uvx"}),
+            "/opt/node",
+            Path::new("/l.mjs"),
+            Path::new("/c.json"),
+        );
+        assert_eq!(
+            bare["args"],
+            serde_json::json!(["/l.mjs", "--cache", "/c.json", "--", "uvx"])
+        );
         assert!(bare.get("env").is_none());
     }
 }

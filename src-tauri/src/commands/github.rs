@@ -176,9 +176,9 @@ async fn gitlab_client_for(
         .await
         .map_err(|e| e.to_string())?;
     let account_id: Option<String> = row.get("gitlab_account_id");
-    let account_id = account_id
-        .filter(|s| !s.is_empty())
-        .ok_or("Chưa cấu hình GitLab account cho project. Hãy link account trong cài đặt project.")?;
+    let account_id = account_id.filter(|s| !s.is_empty()).ok_or(
+        "Chưa cấu hình GitLab account cho project. Hãy link account trong cài đặt project.",
+    )?;
 
     let acc_row = sqlx::query("SELECT host FROM gitlab_accounts WHERE id = ?")
         .bind(&account_id)
@@ -247,9 +247,16 @@ fn review_state_label(state: Option<octocrab::models::pulls::ReviewState>) -> &'
 pub(crate) fn github_error(e: octocrab::Error) -> String {
     match &e {
         octocrab::Error::GitHub { source, .. } => {
-            format!("GitHub API {}: {}", source.status_code.as_u16(), source.message)
+            format!(
+                "GitHub API {}: {}",
+                source.status_code.as_u16(),
+                source.message
+            )
         }
-        _ => format!("GitHub request failed: {}", e.to_string().lines().next().unwrap_or_default()),
+        _ => format!(
+            "GitHub request failed: {}",
+            e.to_string().lines().next().unwrap_or_default()
+        ),
     }
 }
 
@@ -313,7 +320,14 @@ pub async fn fetch_issue(
     issue_number: u64,
     github_account_id: Option<String>,
 ) -> Result<RunRecord, String> {
-    fetch_issue_inner(db.inner(), project_id, repo_id, issue_number, github_account_id).await
+    fetch_issue_inner(
+        db.inner(),
+        project_id,
+        repo_id,
+        issue_number,
+        github_account_id,
+    )
+    .await
 }
 
 /// [`fetch_issue`] for callers holding the pool (Remote Control's `run_fetch`).
@@ -463,9 +477,11 @@ async fn detect_linked_issue(
         "variables": { "owner": owner, "repo": repo, "number": pr_number as i64 }
     });
     let resp: serde_json::Value = client.graphql(&payload).await.ok()?;
-    let nodes = resp.pointer("/data/repository/pullRequest/closingIssuesReferences/nodes")?
+    let nodes = resp
+        .pointer("/data/repository/pullRequest/closingIssuesReferences/nodes")?
         .as_array()?;
-    nodes.iter()
+    nodes
+        .iter()
         .filter_map(|n| n.get("number").and_then(|v| v.as_u64()))
         .min()
 }
@@ -540,20 +556,13 @@ async fn build_pr_markdown(
     );
 
     // Fetch files changed
-    match client
-        .pulls(owner, repo)
-        .list_files(pr_number)
-        .await
-    {
+    match client.pulls(owner, repo).list_files(pr_number).await {
         Ok(files) => {
             md.push_str("## Files Changed\n\n");
             for file in &files.items {
                 md.push_str(&format!(
                     "- `{}` (+{} -{}) [{:?}]\n",
-                    file.filename,
-                    file.additions,
-                    file.deletions,
-                    file.status,
+                    file.filename, file.additions, file.deletions, file.status,
                 ));
             }
             md.push('\n');
@@ -561,12 +570,18 @@ async fn build_pr_markdown(
             md.push_str("## Diffs\n\n");
             for file in &files.items {
                 if let Some(patch) = &file.patch {
-                    md.push_str(&format!("### `{}`\n\n```diff\n{}\n```\n\n", file.filename, patch));
+                    md.push_str(&format!(
+                        "### `{}`\n\n```diff\n{}\n```\n\n",
+                        file.filename, patch
+                    ));
                 }
             }
         }
         Err(e) => {
-            md.push_str(&format!("## Files Changed\n\n(Error fetching files: {})\n\n", e));
+            md.push_str(&format!(
+                "## Files Changed\n\n(Error fetching files: {})\n\n",
+                e
+            ));
         }
     }
 
@@ -604,12 +619,20 @@ async fn build_pr_markdown(
 
     // Fetch PR reviews (the "pullrequestreview-*" entries: summary body +
     // APPROVE / REQUEST_CHANGES state) — paginated.
-    if let Ok(first_page) = client.pulls(owner, repo).list_reviews(pr_number).per_page(100).send().await {
+    if let Ok(first_page) = client
+        .pulls(owner, repo)
+        .list_reviews(pr_number)
+        .per_page(100)
+        .send()
+        .await
+    {
         let reviews = client.all_pages(first_page).await.unwrap_or_default();
         let mut rendered = String::new();
         for review in &reviews {
             // user is Option<Author>; skip bots and accounts we can't resolve.
-            let Some(user) = review.user.as_ref() else { continue };
+            let Some(user) = review.user.as_ref() else {
+                continue;
+            };
             if is_bot_user(user.login.as_str(), user.r#type.as_str()) {
                 continue;
             }
@@ -648,12 +671,26 @@ async fn build_pr_markdown(
 
     // Fetch inline review comments (comments anchored to specific lines of the
     // diff) — paginated.
-    if let Ok(first_page) = client.pulls(owner, repo).list_comments(Some(pr_number)).per_page(100).send().await {
+    if let Ok(first_page) = client
+        .pulls(owner, repo)
+        .list_comments(Some(pr_number))
+        .per_page(100)
+        .send()
+        .await
+    {
         let comments = client.all_pages(first_page).await.unwrap_or_default();
         let mut rendered = String::new();
         for comment in &comments {
-            let login = comment.user.as_ref().map(|u| u.login.as_str()).unwrap_or("unknown");
-            let user_type = comment.user.as_ref().map(|u| u.r#type.as_str()).unwrap_or("");
+            let login = comment
+                .user
+                .as_ref()
+                .map(|u| u.login.as_str())
+                .unwrap_or("unknown");
+            let user_type = comment
+                .user
+                .as_ref()
+                .map(|u| u.r#type.as_str())
+                .unwrap_or("");
             if is_bot_user(login, user_type) {
                 continue;
             }
@@ -716,7 +753,18 @@ pub async fn fetch_pr_inner(
     title: Option<String>,
     github_account_id: Option<String>,
 ) -> Result<RunRecord, String> {
-    fetch_pr_run(db, PR_REVIEW_RUN, project_id, repo_id, pr_number, linked_issue, allow_missing_issue, title, github_account_id).await
+    fetch_pr_run(
+        db,
+        PR_REVIEW_RUN,
+        project_id,
+        repo_id,
+        pr_number,
+        linked_issue,
+        allow_missing_issue,
+        title,
+        github_account_id,
+    )
+    .await
 }
 
 /// Run type of a PR review (the PR Inbox's "AI review").
@@ -915,7 +963,9 @@ pub async fn refetch_run_inner(db: &Db, run_id: String) -> Result<RunRecord, Str
 
     let repo_id_val = repo_id.clone().ok_or("Run has no repository configured")?;
     let ref_num = ref_number.ok_or("Run has no issue/PR number")? as u64;
-    let input_path_val = input_path.clone().ok_or("Run has no input file to refresh")?;
+    let input_path_val = input_path
+        .clone()
+        .ok_or("Run has no input file to refresh")?;
 
     if !matches!(run_type.as_str(), "analyze_issue" | "review_pr" | "pr_fix") {
         return Err(format!("Cannot re-fetch a run of type '{}'", run_type));
@@ -1115,10 +1165,7 @@ async fn backfill_ref_meta(db: &Db, project_id: &str) {
 }
 
 #[tauri::command]
-pub async fn list_runs(
-    db: State<'_, Db>,
-    project_id: String,
-) -> Result<Vec<RunRecord>, String> {
+pub async fn list_runs(db: State<'_, Db>, project_id: String) -> Result<Vec<RunRecord>, String> {
     list_runs_inner(db.inner(), project_id).await
 }
 
@@ -1146,38 +1193,45 @@ pub async fn list_runs_inner(db: &Db, project_id: String) -> Result<Vec<RunRecor
     .await
     .map_err(|e| e.to_string())?;
 
-    Ok(rows.iter().map(|row| RunRecord {
-        id: row.get("id"),
-        project_id: row.get("project_id"),
-        repo_id: row.get("repo_id"),
-        run_type: row.get("type"),
-        ref_number: row.get("ref_number"),
-        status: row.get("status"),
-        engine: row.get("engine"),
-        model: row.get("model"),
-        model_pin: row.get("model_pin"),
-        input_path: row.get("input_path"),
-        output_path: row.get("output_path"),
-        session_id: row.get("session_id"),
-        claude_account_id: row.get("claude_account_id"),
-        codex_account_id: row.get("codex_account_id"),
-        codex_account_origin: row.get("codex_account_origin"),
-        started_at: row.get("started_at"),
-        finished_at: row.get("finished_at"),
-        created_at: row.get("created_at"),
-        last_activity_at: row.get("last_activity_at"),
-        title: row.get("title"),
-        pinned: row.get::<i64, _>("pinned") != 0,
-        pin_order: row.get("pin_order"),
-        protected: row.get::<i64, _>("protected") != 0,
-        role: row.get("role"),
-        conductor_run_id: row.get("conductor_run_id"),
-        worktree_branch: row.get("worktree_branch"),
-        // '' marks a backfill that found no task file.
-        ref_title: row.get::<Option<String>, _>("ref_title").filter(|s| !s.is_empty()),
-        ref_author: row.get::<Option<String>, _>("ref_author").filter(|s| !s.is_empty()),
-        unread: row.get::<i64, _>("unread") != 0,
-    }).collect())
+    Ok(rows
+        .iter()
+        .map(|row| RunRecord {
+            id: row.get("id"),
+            project_id: row.get("project_id"),
+            repo_id: row.get("repo_id"),
+            run_type: row.get("type"),
+            ref_number: row.get("ref_number"),
+            status: row.get("status"),
+            engine: row.get("engine"),
+            model: row.get("model"),
+            model_pin: row.get("model_pin"),
+            input_path: row.get("input_path"),
+            output_path: row.get("output_path"),
+            session_id: row.get("session_id"),
+            claude_account_id: row.get("claude_account_id"),
+            codex_account_id: row.get("codex_account_id"),
+            codex_account_origin: row.get("codex_account_origin"),
+            started_at: row.get("started_at"),
+            finished_at: row.get("finished_at"),
+            created_at: row.get("created_at"),
+            last_activity_at: row.get("last_activity_at"),
+            title: row.get("title"),
+            pinned: row.get::<i64, _>("pinned") != 0,
+            pin_order: row.get("pin_order"),
+            protected: row.get::<i64, _>("protected") != 0,
+            role: row.get("role"),
+            conductor_run_id: row.get("conductor_run_id"),
+            worktree_branch: row.get("worktree_branch"),
+            // '' marks a backfill that found no task file.
+            ref_title: row
+                .get::<Option<String>, _>("ref_title")
+                .filter(|s| !s.is_empty()),
+            ref_author: row
+                .get::<Option<String>, _>("ref_author")
+                .filter(|s| !s.is_empty()),
+            unread: row.get::<i64, _>("unread") != 0,
+        })
+        .collect())
 }
 
 /// A pull request awaiting the current user's review, aggregated across every
@@ -1333,7 +1387,12 @@ fn frontmatter_head_sha(md: &str) -> Option<String> {
 
 /// `owner/repo#number`, lowercased — joins GraphQL results onto search hits.
 fn pr_map_key(owner: &str, repo: &str, number: u64) -> String {
-    format!("{}/{}#{}", owner.to_lowercase(), repo.to_lowercase(), number)
+    format!(
+        "{}/{}#{}",
+        owner.to_lowercase(),
+        repo.to_lowercase(),
+        number
+    )
 }
 
 /// What the GraphQL search adds to a search hit: the other pending reviewers
@@ -1364,16 +1423,35 @@ fn parse_review_requests_page(
         return Err(msg.to_string());
     };
     let mut map = std::collections::HashMap::new();
-    for node in search.pointer("/nodes").and_then(|n| n.as_array()).into_iter().flatten() {
+    for node in search
+        .pointer("/nodes")
+        .and_then(|n| n.as_array())
+        .into_iter()
+        .flatten()
+    {
         let number = node.get("number").and_then(|n| n.as_u64());
-        let name_with_owner = node.pointer("/repository/nameWithOwner").and_then(|s| s.as_str());
-        let (Some(number), Some((owner, repo))) = (number, name_with_owner.and_then(|s| s.split_once('/'))) else {
+        let name_with_owner = node
+            .pointer("/repository/nameWithOwner")
+            .and_then(|s| s.as_str());
+        let (Some(number), Some((owner, repo))) =
+            (number, name_with_owner.and_then(|s| s.split_once('/')))
+        else {
             continue;
         };
         let mut reviewers = Vec::new();
-        for req in node.pointer("/reviewRequests/nodes").and_then(|n| n.as_array()).into_iter().flatten() {
-            let Some(r) = req.get("requestedReviewer").filter(|v| v.is_object()) else { continue };
-            let avatar = r.get("avatarUrl").and_then(|s| s.as_str()).map(str::to_string);
+        for req in node
+            .pointer("/reviewRequests/nodes")
+            .and_then(|n| n.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let Some(r) = req.get("requestedReviewer").filter(|v| v.is_object()) else {
+                continue;
+            };
+            let avatar = r
+                .get("avatarUrl")
+                .and_then(|s| s.as_str())
+                .map(str::to_string);
             let reviewer = match r.get("__typename").and_then(|t| t.as_str()) {
                 // Org teams and enterprise teams; prefer `org/slug` for display.
                 Some("Team") | Some("EnterpriseTeam") => r
@@ -1401,8 +1479,17 @@ fn parse_review_requests_page(
             }
         }
         let reviewed_elsewhere_by = reviewed_elsewhere(node, exclude_logins);
-        let head_sha = node.get("headRefOid").and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
-        let text = |ptr: &str| node.pointer(ptr).and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+        let head_sha = node
+            .get("headRefOid")
+            .and_then(|s| s.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let text = |ptr: &str| {
+            node.pointer(ptr)
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
         // Latest request addressed to one of the user's own accounts.
         let review_requested_at = node
             .pointer("/timelineItems/nodes")
@@ -1428,9 +1515,19 @@ fn parse_review_requests_page(
             reviewers_known: true,
             reviewed_elsewhere_by,
         };
-        map.insert(pr_map_key(owner, repo, number), PrGraphInfo { reviewers, head_sha, stats });
+        map.insert(
+            pr_map_key(owner, repo, number),
+            PrGraphInfo {
+                reviewers,
+                head_sha,
+                stats,
+            },
+        );
     }
-    let has_next = search.pointer("/pageInfo/hasNextPage").and_then(|b| b.as_bool()) == Some(true);
+    let has_next = search
+        .pointer("/pageInfo/hasNextPage")
+        .and_then(|b| b.as_bool())
+        == Some(true);
     let cursor = search
         .pointer("/pageInfo/endCursor")
         .and_then(|c| c.as_str())
@@ -1447,7 +1544,10 @@ fn parse_review_requests_page(
 /// request made after it (a new round) means the PR is waiting again. When
 /// that request's time is unknown (older than the timeline window), the
 /// review counts. Returns the latest such reviewer.
-fn reviewed_elsewhere(node: &serde_json::Value, own_logins: &std::collections::HashSet<String>) -> Option<String> {
+fn reviewed_elsewhere(
+    node: &serde_json::Value,
+    own_logins: &std::collections::HashSet<String>,
+) -> Option<String> {
     let lower = |v: &serde_json::Value| v.as_str().map(str::to_lowercase);
     let requested: std::collections::HashSet<String> = node
         .pointer("/reviewRequests/nodes")
@@ -1465,14 +1565,22 @@ fn reviewed_elsewhere(node: &serde_json::Value, own_logins: &std::collections::H
         .and_then(|n| n.as_array())
         .into_iter()
         .flatten()
-        .filter(|ev| ev.pointer("/requestedReviewer/login").and_then(lower).is_some_and(|l| requested.contains(&l)))
+        .filter(|ev| {
+            ev.pointer("/requestedReviewer/login")
+                .and_then(lower)
+                .is_some_and(|l| requested.contains(&l))
+        })
         .filter_map(|ev| ev.get("createdAt").and_then(|s| s.as_str()))
         .max();
     node.pointer("/latestReviews/nodes")
         .and_then(|n| n.as_array())
         .into_iter()
         .flatten()
-        .filter(|r| r.get("state").and_then(|s| s.as_str()).is_some_and(|s| s != "PENDING"))
+        .filter(|r| {
+            r.get("state")
+                .and_then(|s| s.as_str())
+                .is_some_and(|s| s != "PENDING")
+        })
         .filter_map(|r| {
             let login = r.pointer("/author/login").and_then(|s| s.as_str())?;
             let at = r.get("submittedAt").and_then(|s| s.as_str())?;
@@ -1496,7 +1604,8 @@ async fn fetch_requested_reviewers(
     let mut map = std::collections::HashMap::new();
     let mut cursor: Option<String> = None;
     for _ in 0..5 {
-        let payload = serde_json::json!({ "query": GQL, "variables": { "q": query, "cursor": cursor } });
+        let payload =
+            serde_json::json!({ "query": GQL, "variables": { "q": query, "cursor": cursor } });
         let resp: serde_json::Value = match client.graphql(&payload).await {
             Ok(v) => v,
             Err(e) => {
@@ -1534,10 +1643,7 @@ pub async fn list_review_requested_prs(
 
 /// One account's share of the inbox: its search hits plus the other pending
 /// reviewers of those PRs, or why the fetch failed.
-type AccountHits = Result<
-    (Vec<SearchPrItem>, PrGraphMap),
-    String,
->;
+type AccountHits = Result<(Vec<SearchPrItem>, PrGraphMap), String>;
 
 /// Fetch one account's review requests: the REST search (for the PR fields)
 /// and the GraphQL reviewers lookup run concurrently.
@@ -1622,7 +1728,12 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
     // already reviewed with (`reviewed_elsewhere_by`).
     let label_by_login: std::collections::HashMap<String, String> = account_rows
         .iter()
-        .map(|r| (r.get::<String, _>("username").to_lowercase(), r.get::<String, _>("label")))
+        .map(|r| {
+            (
+                r.get::<String, _>("username").to_lowercase(),
+                r.get::<String, _>("label"),
+            )
+        })
         .collect();
     let accounts: Vec<(String, String)> = account_rows
         .iter()
@@ -1633,7 +1744,9 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
     // All accounts at once; `join_all` keeps account order, which decides the
     // account a PR shared by several accounts is reviewed as.
     let fetched = futures_util::future::join_all(
-        accounts.iter().map(|(id, _)| fetch_account_review_requests(id, &own_logins)),
+        accounts
+            .iter()
+            .map(|(id, _)| fetch_account_review_requests(id, &own_logins)),
     )
     .await;
 
@@ -1707,7 +1820,8 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
 
     // Dedup a PR that multiple accounts are asked to review onto its first hit,
     // recording the later accounts in `reviewer_accounts` (key -> items index).
-    let mut seen: std::collections::HashMap<(String, String, u64), usize> = std::collections::HashMap::new();
+    let mut seen: std::collections::HashMap<(String, String, u64), usize> =
+        std::collections::HashMap::new();
     // pr_map_key -> other pending reviewers + head commit, merged across accounts.
     let mut graph_by_pr: PrGraphMap = std::collections::HashMap::new();
     // Index into `items` -> the linked run's input file, read once at the end.
@@ -1724,7 +1838,11 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
             Err(message) => {
                 // Give up on this account but keep the others; record why so the
                 // UI can warn instead of silently dropping this account's PRs.
-                errors.push(PrInboxAccountError { account_id, account_label, message });
+                errors.push(PrInboxAccountError {
+                    account_id,
+                    account_label,
+                    message,
+                });
                 continue;
             }
         };
@@ -1753,7 +1871,9 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
             seen.insert(key, items.len());
 
             // Map to a devdy project via a tracked repo row (case-insensitive).
-            let mapping = repo_map.get(&(owner.to_lowercase(), repo.to_lowercase())).cloned();
+            let mapping = repo_map
+                .get(&(owner.to_lowercase(), repo.to_lowercase()))
+                .cloned();
             let mapped = mapping.is_some();
             let (repo_id, project_id, project_name) = match mapping {
                 Some((r, p, n)) => (Some(r), Some(p), Some(n)),
@@ -1765,10 +1885,17 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
             let (existing_run_id, existing_run_status, run_input) = project_id
                 .as_ref()
                 .and_then(|pid| {
-                    let key = (pid.clone(), owner.to_lowercase(), repo.to_lowercase(), number as i64);
+                    let key = (
+                        pid.clone(),
+                        owner.to_lowercase(),
+                        repo.to_lowercase(),
+                        number as i64,
+                    );
                     latest_runs.get(&key).cloned()
                 })
-                .map_or((None, None, None), |(id, status, input)| (Some(id), Some(status), input));
+                .map_or((None, None, None), |(id, status, input)| {
+                    (Some(id), Some(status), input)
+                });
             if let Some(input) = run_input {
                 run_inputs.push((items.len(), input));
             }
@@ -1809,7 +1936,9 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
         let head = graph_by_pr
             .get(&pr_map_key(&item.owner, &item.repo, item.number))
             .and_then(|info| info.head_sha.as_deref());
-        let reviewed = fs::read_to_string(&input).ok().and_then(|md| frontmatter_head_sha(&md));
+        let reviewed = fs::read_to_string(&input)
+            .ok()
+            .and_then(|md| frontmatter_head_sha(&md));
         item.updated_since_review = matches!((head, reviewed), (Some(h), Some(r)) if h != r);
     }
     for item in &mut items {
@@ -1817,7 +1946,10 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
             item.requested_reviewers = info.reviewers;
             item.stats = info.stats;
             if let Some(login) = item.stats.reviewed_elsewhere_by.take() {
-                let label = label_by_login.get(&login.to_lowercase()).cloned().unwrap_or(login);
+                let label = label_by_login
+                    .get(&login.to_lowercase())
+                    .cloned()
+                    .unwrap_or(login);
                 item.stats.reviewed_elsewhere_by = Some(label);
             }
         }
@@ -1825,7 +1957,11 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
 
     // Most recently updated first.
     items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    Ok(PrInboxResult { items, errors, fetched_accounts })
+    Ok(PrInboxResult {
+        items,
+        errors,
+        fetched_accounts,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1909,7 +2045,12 @@ impl ParentRef {
 
 /// `owner/repo#number`, lowercased — the key of `fetch_board_item_map`.
 fn issue_key(owner: &str, repo: &str, number: u64) -> String {
-    format!("{}/{}#{}", owner.to_lowercase(), repo.to_lowercase(), number)
+    format!(
+        "{}/{}#{}",
+        owner.to_lowercase(),
+        repo.to_lowercase(),
+        number
+    )
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -1972,7 +2113,10 @@ fn parse_board_url(url: &str) -> Result<(String, String, i64), String> {
     let parts: Vec<&str> = path.split('/').collect();
     // Expect: [orgs|users], <owner>, projects, <number>
     if parts.len() < 4 || parts[2] != "projects" {
-        return Err("Invalid board URL. Expected: https://github.com/orgs/<owner>/projects/<number>".to_string());
+        return Err(
+            "Invalid board URL. Expected: https://github.com/orgs/<owner>/projects/<number>"
+                .to_string(),
+        );
     }
     let owner_type = match parts[0] {
         "orgs" => "org",
@@ -2024,22 +2168,32 @@ pub async fn resolve_github_board(
     check_project_scope(db.inner(), &account_id).await?;
     let client = github::client_for_account(&account_id).map_err(|e| e.to_string())?;
 
-    let root = if owner_type == "org" { "organization" } else { "user" };
+    let root = if owner_type == "org" {
+        "organization"
+    } else {
+        "user"
+    };
     let query = format!(
         "query($login:String!,$number:Int!){{ {root}(login:$login){{ projectV2(number:$number){{ id title url fields(first:50){{ nodes{{ ... on ProjectV2FieldCommon{{ id name dataType }} }} }} }} }} }}"
     );
-    let payload = serde_json::json!({ "query": query, "variables": { "login": owner, "number": number } });
+    let payload =
+        serde_json::json!({ "query": query, "variables": { "login": owner, "number": number } });
     let resp: serde_json::Value = client.graphql(&payload).await.map_err(|e| e.to_string())?;
     if let Some(errors) = resp.get("errors").and_then(|e| e.as_array()) {
         if !errors.is_empty() {
-            let msg = errors[0].get("message").and_then(|m| m.as_str()).unwrap_or("GraphQL error");
+            let msg = errors[0]
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("GraphQL error");
             return Err(format!("Failed to read board: {msg}"));
         }
     }
     let board = resp
         .pointer(&format!("/data/{root}/projectV2"))
         .filter(|v| !v.is_null())
-        .ok_or_else(|| "Project V2 board not found (check the URL and access permissions).".to_string())?;
+        .ok_or_else(|| {
+            "Project V2 board not found (check the URL and access permissions).".to_string()
+        })?;
 
     let fields = board
         .pointer("/fields/nodes")
@@ -2055,16 +2209,32 @@ pub async fn resolve_github_board(
                         .and_then(|d| d.as_str())
                         .unwrap_or("")
                         .to_string();
-                    Some(BoardField { id, name, data_type })
+                    Some(BoardField {
+                        id,
+                        name,
+                        data_type,
+                    })
                 })
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
 
     Ok(BoardInfo {
-        id: board.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        title: board.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        url: board.get("url").and_then(|v| v.as_str()).unwrap_or(&url).to_string(),
+        id: board
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        title: board
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        url: board
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&url)
+            .to_string(),
         number,
         owner,
         owner_type,
@@ -2103,7 +2273,11 @@ pub(crate) struct BoardItemFields {
 /// Add `days` to a `YYYY-MM-DD` date, returning the ISO date string.
 fn add_days(date: &str, days: i64) -> Option<String> {
     let d = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
-    Some((d + chrono::Duration::days(days)).format("%Y-%m-%d").to_string())
+    Some(
+        (d + chrono::Duration::days(days))
+            .format("%Y-%m-%d")
+            .to_string(),
+    )
 }
 
 /// Fetch the status single-select field's options: their colours (lowercased
@@ -2122,19 +2296,30 @@ async fn fetch_status_options(
         Ok(v) => v,
         Err(_) => return (map, names),
     };
-    if let Some(nodes) = resp.pointer("/data/node/fields/nodes").and_then(|n| n.as_array()) {
+    if let Some(nodes) = resp
+        .pointer("/data/node/fields/nodes")
+        .and_then(|n| n.as_array())
+    {
         for f in nodes {
             if f.get("id").and_then(|v| v.as_str()) != Some(status_field_id) {
                 continue;
             }
             if let Some(options) = f.get("options").and_then(|o| o.as_array()) {
                 for opt in options {
-                    let Some(name) = opt.get("name").and_then(|v| v.as_str()) else { continue };
-                    let color = opt.get("color").and_then(|v| v.as_str()).map(|c| c.to_string());
+                    let Some(name) = opt.get("name").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let color = opt
+                        .get("color")
+                        .and_then(|v| v.as_str())
+                        .map(|c| c.to_string());
                     if let Some(color) = &color {
                         map.insert(name.to_lowercase(), color.clone());
                     }
-                    names.push(StatusOption { name: name.to_string(), color });
+                    names.push(StatusOption {
+                        name: name.to_string(),
+                        color,
+                    });
                 }
             }
         }
@@ -2150,7 +2335,10 @@ pub(crate) fn board_item_fields(
     status_colors: &std::collections::HashMap<String, String>,
 ) -> BoardItemFields {
     let mut fields = BoardItemFields::default();
-    if let Some(fv_nodes) = item.pointer("/fieldValues/nodes").and_then(|n| n.as_array()) {
+    if let Some(fv_nodes) = item
+        .pointer("/fieldValues/nodes")
+        .and_then(|n| n.as_array())
+    {
         for fv in fv_nodes {
             let field_id = fv.pointer("/field/id").and_then(|v| v.as_str());
             let Some(field_id) = field_id else { continue };
@@ -2170,7 +2358,10 @@ pub(crate) fn board_item_fields(
                 }
                 "ProjectV2ItemFieldSingleSelectValue" => {
                     if Some(field_id) == m.status_field_id.as_deref() {
-                        let name = fv.get("name").and_then(|n| n.as_str()).map(|s| s.to_string());
+                        let name = fv
+                            .get("name")
+                            .and_then(|n| n.as_str())
+                            .map(|s| s.to_string());
                         fields.status_color = name
                             .as_ref()
                             .and_then(|n| status_colors.get(&n.to_lowercase()).cloned());
@@ -2205,7 +2396,9 @@ async fn fetch_board_item_map(
     status_colors: &std::collections::HashMap<String, String>,
 ) -> std::collections::HashMap<String, BoardItemFields> {
     let mut map = std::collections::HashMap::new();
-    let Some(board_id) = &m.board_id else { return map };
+    let Some(board_id) = &m.board_id else {
+        return map;
+    };
     let mut cursor: Option<String> = None;
     for _ in 0..20 {
         let query = "query($id:ID!,$cursor:String){ node(id:$id){ ... on ProjectV2{ items(first:100, after:$cursor){ pageInfo{ hasNextPage endCursor } nodes{ content{ __typename ... on Issue{ number repository{ name owner{ login } } } } fieldValues(first:30){ nodes{ __typename ... on ProjectV2ItemFieldDateValue{ date field{ ... on ProjectV2FieldCommon{ id } } } ... on ProjectV2ItemFieldSingleSelectValue{ name field{ ... on ProjectV2FieldCommon{ id } } } ... on ProjectV2ItemFieldIterationValue{ startDate duration field{ ... on ProjectV2FieldCommon{ id } } } } } } } } } }";
@@ -2226,14 +2419,18 @@ async fn fetch_board_item_map(
                 if !is_issue {
                     continue;
                 }
-                let number = content.and_then(|c| c.get("number")).and_then(|n| n.as_u64());
+                let number = content
+                    .and_then(|c| c.get("number"))
+                    .and_then(|n| n.as_u64());
                 let repo = content
                     .and_then(|c| c.pointer("/repository/name"))
                     .and_then(|s| s.as_str());
                 let owner = content
                     .and_then(|c| c.pointer("/repository/owner/login"))
                     .and_then(|s| s.as_str());
-                let (Some(number), Some(repo), Some(owner)) = (number, repo, owner) else { continue };
+                let (Some(number), Some(repo), Some(owner)) = (number, repo, owner) else {
+                    continue;
+                };
                 let key = issue_key(owner, repo, number);
                 let fields = board_item_fields(item, m, status_colors);
                 map.insert(key, fields);
@@ -2266,7 +2463,11 @@ fn parse_issue_node(issue: &serde_json::Value, repo_name: &str) -> IssueRow {
         .and_then(|n| n.as_array())
         .map(|a| {
             a.iter()
-                .filter_map(|x| x.get("login").and_then(|l| l.as_str()).map(|s| s.to_string()))
+                .filter_map(|x| {
+                    x.get("login")
+                        .and_then(|l| l.as_str())
+                        .map(|s| s.to_string())
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -2278,7 +2479,11 @@ fn parse_issue_node(issue: &serde_json::Value, repo_name: &str) -> IssueRow {
                 .filter_map(|x| {
                     Some(LabelRow {
                         name: x.get("name")?.as_str()?.to_string(),
-                        color: x.get("color").and_then(|c| c.as_str()).unwrap_or("").to_string(),
+                        color: x
+                            .get("color")
+                            .and_then(|c| c.as_str())
+                            .unwrap_or("")
+                            .to_string(),
                     })
                 })
                 .collect()
@@ -2287,21 +2492,52 @@ fn parse_issue_node(issue: &serde_json::Value, repo_name: &str) -> IssueRow {
     IssueRow {
         repo: repo_name.to_string(),
         number,
-        title: issue.get("title").and_then(|t| t.as_str()).unwrap_or("").to_string(),
-        html_url: issue.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string(),
-        created_at: issue.get("createdAt").and_then(|t| t.as_str()).unwrap_or("").to_string(),
-        updated_at: issue.get("updatedAt").and_then(|t| t.as_str()).unwrap_or("").to_string(),
-        comments: issue.pointer("/comments/totalCount").and_then(|v| v.as_u64()).unwrap_or(0),
+        title: issue
+            .get("title")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string(),
+        html_url: issue
+            .get("url")
+            .and_then(|u| u.as_str())
+            .unwrap_or("")
+            .to_string(),
+        created_at: issue
+            .get("createdAt")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string(),
+        updated_at: issue
+            .get("updatedAt")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string(),
+        comments: issue
+            .pointer("/comments/totalCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
         assignees,
         labels,
-        milestone_title: issue.pointer("/milestone/title").and_then(|t| t.as_str()).map(|s| s.to_string()),
-        milestone_due_on: issue.pointer("/milestone/dueOn").and_then(|d| d.as_str()).map(|s| s.to_string()),
+        milestone_title: issue
+            .pointer("/milestone/title")
+            .and_then(|t| t.as_str())
+            .map(|s| s.to_string()),
+        milestone_due_on: issue
+            .pointer("/milestone/dueOn")
+            .and_then(|d| d.as_str())
+            .map(|s| s.to_string()),
         start_date: None,
         deadline: None,
         status: None,
         status_color: None,
-        state: issue.get("state").and_then(|s| s.as_str()).map(|s| s.to_string()),
-        closed_at: issue.get("closedAt").and_then(|s| s.as_str()).map(|s| s.to_string()),
+        state: issue
+            .get("state")
+            .and_then(|s| s.as_str())
+            .map(|s| s.to_string()),
+        closed_at: issue
+            .get("closedAt")
+            .and_then(|s| s.as_str())
+            .map(|s| s.to_string()),
         parent: issue.get("parent").and_then(parse_parent_ref),
         deadline_inherited: false,
     }
@@ -2312,8 +2548,16 @@ fn parse_parent_ref(p: &serde_json::Value) -> Option<ParentRef> {
         owner: p.pointer("/repository/owner/login")?.as_str()?.to_string(),
         repo: p.pointer("/repository/name")?.as_str()?.to_string(),
         number: p.get("number")?.as_u64()?,
-        title: p.get("title").and_then(|t| t.as_str()).unwrap_or("").to_string(),
-        html_url: p.get("url").and_then(|u| u.as_str()).unwrap_or("").to_string(),
+        title: p
+            .get("title")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string(),
+        html_url: p
+            .get("url")
+            .and_then(|u| u.as_str())
+            .unwrap_or("")
+            .to_string(),
     })
 }
 
@@ -2327,7 +2571,12 @@ fn inherit_parent_deadlines(
 ) {
     let by_key: std::collections::HashMap<String, (Option<String>, Option<String>)> = issues
         .iter()
-        .map(|(k, i)| (k.clone(), (i.deadline.clone(), i.parent.as_ref().map(|p| p.key()))))
+        .map(|(k, i)| {
+            (
+                k.clone(),
+                (i.deadline.clone(), i.parent.as_ref().map(|p| p.key())),
+            )
+        })
         .collect();
     for (_, issue) in issues.iter_mut() {
         if issue.deadline.is_some() {
@@ -2379,14 +2628,32 @@ fn parse_milestone_page(
         return (Vec::new(), None);
     };
     let mut out = Vec::new();
-    for ms in conn.pointer("/nodes").and_then(|n| n.as_array()).into_iter().flatten() {
-        let title = ms.get("title").and_then(|t| t.as_str()).unwrap_or("").to_string();
+    for ms in conn
+        .pointer("/nodes")
+        .and_then(|n| n.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let title = ms
+            .get("title")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string();
         if title.is_empty() {
             continue;
         }
-        let open = ms.pointer("/open/totalCount").and_then(|v| v.as_u64()).unwrap_or(0);
-        let closed = ms.pointer("/closed/totalCount").and_then(|v| v.as_u64()).unwrap_or(0);
-        let due = ms.get("dueOn").and_then(|d| d.as_str()).map(|s| s.to_string());
+        let open = ms
+            .pointer("/open/totalCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let closed = ms
+            .pointer("/closed/totalCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let due = ms
+            .get("dueOn")
+            .and_then(|d| d.as_str())
+            .map(|s| s.to_string());
         let str_of = |k: &str| ms.get(k).and_then(|v| v.as_str()).map(str::to_string);
         out.push(MilestoneSummary {
             title,
@@ -2399,9 +2666,16 @@ fn parse_milestone_page(
             closed_at: str_of("closedAt"),
         });
     }
-    let next = (conn.pointer("/pageInfo/hasNextPage").and_then(|b| b.as_bool()) == Some(true))
-        .then(|| conn.pointer("/pageInfo/endCursor").and_then(|c| c.as_str()).map(str::to_string))
-        .flatten();
+    let next = (conn
+        .pointer("/pageInfo/hasNextPage")
+        .and_then(|b| b.as_bool())
+        == Some(true))
+    .then(|| {
+        conn.pointer("/pageInfo/endCursor")
+            .and_then(|c| c.as_str())
+            .map(str::to_string)
+    })
+    .flatten();
     (out, next)
 }
 
@@ -2416,7 +2690,9 @@ async fn fetch_more_milestones(
 ) -> Result<bool, String> {
     const QUERY: &str = "query($owner:String!,$repo:String!,$cursor:String,$n:Int!){ repository(owner:$owner,name:$repo){ milestones(first:$n, after:$cursor, states:[OPEN,CLOSED]){ pageInfo{ hasNextPage endCursor } nodes{ title number url state closedAt dueOn open:issues(states:OPEN){ totalCount } closed:issues(states:CLOSED){ totalCount } } } } }";
     for _ in 1..MILESTONE_MAX_PAGES {
-        let Some(after) = cursor.take() else { return Ok(false) };
+        let Some(after) = cursor.take() else {
+            return Ok(false);
+        };
         let payload = serde_json::json!({
             "query": QUERY,
             "variables": { "owner": owner, "repo": name, "cursor": after, "n": MILESTONE_PAGE }
@@ -2470,7 +2746,10 @@ async fn fetch_repo_board(
             .map_err(|e| format!("Failed to load issues for {owner}/{name}: {e}"))?;
         if let Some(errors) = resp.get("errors").and_then(|e| e.as_array()) {
             if !errors.is_empty() {
-                let msg = errors[0].get("message").and_then(|m| m.as_str()).unwrap_or("GraphQL error");
+                let msg = errors[0]
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("GraphQL error");
                 return Err(format!("GraphQL error for {owner}/{name}: {msg}"));
             }
         }
@@ -2485,7 +2764,10 @@ async fn fetch_repo_board(
             ms_cursor = next;
         }
 
-        if let Some(nodes) = repository.pointer("/issues/nodes").and_then(|n| n.as_array()) {
+        if let Some(nodes) = repository
+            .pointer("/issues/nodes")
+            .and_then(|n| n.as_array())
+        {
             for issue in nodes {
                 issues.push(parse_issue_node(issue, name));
             }
@@ -2514,11 +2796,19 @@ async fn fetch_repo_board(
 
     // A repo with more than one page of milestones: fetch the rest, so no
     // milestone falls back to a group without GitHub's counts.
-    if ms_cursor.is_some() && fetch_more_milestones(client, owner, name, ms_cursor, &mut milestones).await? {
+    if ms_cursor.is_some()
+        && fetch_more_milestones(client, owner, name, ms_cursor, &mut milestones).await?
+    {
         truncated = true;
     }
 
-    Ok(RepoFetch { owner: owner.to_string(), name: name.to_string(), issues, milestones, truncated })
+    Ok(RepoFetch {
+        owner: owner.to_string(),
+        name: name.to_string(),
+        issues,
+        milestones,
+        truncated,
+    })
 }
 
 /// Aggregate open issues across all GitHub repos of a project, grouped by
@@ -2551,7 +2841,9 @@ pub async fn load_milestone_board(db: &Db, project_id: &str) -> Result<Milestone
 
     // 2) Load board config (if any).
     let board = crate::commands::github_boards::project_board(db, project_id).await?;
-    let mappings = board.as_ref().map(|b| parse_board_mappings(&b.field_mappings));
+    let mappings = board
+        .as_ref()
+        .map(|b| parse_board_mappings(&b.field_mappings));
     let board_linked = mappings
         .as_ref()
         .map(|m| m.board_id.is_some())
@@ -2572,14 +2864,18 @@ pub async fn load_milestone_board(db: &Db, project_id: &str) -> Result<Milestone
     let mut skipped_non_github = false;
     for repo in &repo_rows {
         let provider: Option<String> = repo.get("provider");
-        let provider = provider.filter(|p| !p.is_empty()).unwrap_or_else(|| "github".to_string());
+        let provider = provider
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "github".to_string());
         if provider != "github" {
             skipped_non_github = true;
             continue;
         }
         let owner: Option<String> = repo.get("github_owner");
         let name: Option<String> = repo.get("github_repo");
-        let (Some(owner), Some(name)) = (owner, name) else { continue };
+        let (Some(owner), Some(name)) = (owner, name) else {
+            continue;
+        };
         if owner.is_empty() || name.is_empty() {
             continue;
         }
@@ -2593,7 +2889,10 @@ pub async fn load_milestone_board(db: &Db, project_id: &str) -> Result<Milestone
                 (Some(bid), Some(sfid)) => fetch_status_options(&board_client, bid, sfid).await,
                 _ => Default::default(),
             };
-            (fetch_board_item_map(&board_client, m, &status_colors).await, status_options)
+            (
+                fetch_board_item_map(&board_client, m, &status_colors).await,
+                status_options,
+            )
         } else {
             Default::default()
         }
@@ -2652,7 +2951,11 @@ pub async fn load_milestone_board(db: &Db, project_id: &str) -> Result<Milestone
                 entry.closed_at = ms.closed_at;
             }
             if !ms.html_url.is_empty() {
-                entry.links.push(MilestoneLink { repo: fetch.name.clone(), number: ms.number, html_url: ms.html_url });
+                entry.links.push(MilestoneLink {
+                    repo: fetch.name.clone(),
+                    number: ms.number,
+                    html_url: ms.html_url,
+                });
             }
         }
         let owner_l = fetch.owner.to_lowercase();
@@ -2680,13 +2983,18 @@ pub async fn load_milestone_board(db: &Db, project_id: &str) -> Result<Milestone
         issues: Vec::new(),
         no_milestone: false,
         links: acc.links.clone(),
-        closed_at: if acc.all_closed { acc.closed_at.clone() } else { None },
+        closed_at: if acc.all_closed {
+            acc.closed_at.clone()
+        } else {
+            None
+        },
     };
 
     // 6) Group issues by milestone title.
     const NO_MS: &str = "__no_milestone__";
     let mut order: Vec<String> = Vec::new();
-    let mut groups: std::collections::HashMap<String, MilestoneGroup> = std::collections::HashMap::new();
+    let mut groups: std::collections::HashMap<String, MilestoneGroup> =
+        std::collections::HashMap::new();
     for (_, issue) in all_issues {
         let key = issue
             .milestone_title
@@ -2753,15 +3061,21 @@ pub async fn load_milestone_board(db: &Db, project_id: &str) -> Result<Milestone
             continue;
         }
         let acc = &ms_summary[&key];
-        let keep = !acc.all_closed || acc.closed_at.as_deref().is_some_and(|c| c >= recent_cutoff.as_str());
+        let keep = !acc.all_closed
+            || acc
+                .closed_at
+                .as_deref()
+                .is_some_and(|c| c >= recent_cutoff.as_str());
         if keep && !acc.links.is_empty() {
             order.push(key.clone());
             groups.insert(key, summary_group(acc));
         }
     }
 
-    let milestones: Vec<MilestoneGroup> =
-        order.into_iter().filter_map(|k| groups.remove(&k)).collect();
+    let milestones: Vec<MilestoneGroup> = order
+        .into_iter()
+        .filter_map(|k| groups.remove(&k))
+        .collect();
 
     Ok(MilestoneBoard {
         milestones,
@@ -2776,11 +3090,15 @@ pub async fn load_milestone_board(db: &Db, project_id: &str) -> Result<Milestone
 #[cfg(test)]
 mod tests {
     use super::{
-        frontmatter_head_sha, ref_meta, inherit_parent_deadlines, is_bot_author, parse_issue_node, parse_review_requests_page, pr_map_key,
-        BoardItemFields, SearchPrItem,
+        frontmatter_head_sha, inherit_parent_deadlines, is_bot_author, parse_issue_node,
+        parse_review_requests_page, pr_map_key, ref_meta, BoardItemFields, SearchPrItem,
     };
 
-    fn sub_issue(number: u64, deadline: Option<&str>, parent: Option<u64>) -> (String, super::IssueRow) {
+    fn sub_issue(
+        number: u64,
+        deadline: Option<&str>,
+        parent: Option<u64>,
+    ) -> (String, super::IssueRow) {
         let mut node = serde_json::json!({ "number": number, "title": format!("Issue {number}") });
         if let Some(p) = parent {
             node["parent"] = serde_json::json!({
@@ -2796,7 +3114,10 @@ mod tests {
     #[test]
     fn ref_meta_reads_only_the_frontmatter() {
         let md = "---\npr: 7\ntitle: Fix: login: redirect\nauthor: octo\n---\n\n# Fix\n\ntitle: body text\n";
-        assert_eq!(ref_meta(md), (Some("Fix: login: redirect".into()), Some("octo".into())));
+        assert_eq!(
+            ref_meta(md),
+            (Some("Fix: login: redirect".into()), Some("octo".into()))
+        );
         let anon = "---\nissue: 3\ntitle: \nauthor: unknown\n---\n";
         assert_eq!(ref_meta(anon), (None, None));
         assert_eq!(ref_meta("title: no frontmatter\nauthor: x\n"), (None, None));
@@ -2809,17 +3130,22 @@ mod tests {
             sub_issue(2, None, Some(1)),            // story, no deadline
             sub_issue(3, None, Some(2)),            // task under the story
             sub_issue(4, Some("2026-11-20"), Some(1)),
-            sub_issue(5, None, Some(9)),            // parent closed: only on the board
-            sub_issue(6, None, Some(42)),           // parent unknown
+            sub_issue(5, None, Some(9)), // parent closed: only on the board
+            sub_issue(6, None, Some(42)), // parent unknown
         ];
         let mut board = std::collections::HashMap::new();
         board.insert(
             "acme/web#9".to_string(),
-            BoardItemFields { deadline: Some("2026-11-15".into()), ..Default::default() },
+            BoardItemFields {
+                deadline: Some("2026-11-15".into()),
+                ..Default::default()
+            },
         );
         inherit_parent_deadlines(&mut issues, &board);
-        let got: Vec<(Option<&str>, bool)> =
-            issues.iter().map(|(_, i)| (i.deadline.as_deref(), i.deadline_inherited)).collect();
+        let got: Vec<(Option<&str>, bool)> = issues
+            .iter()
+            .map(|(_, i)| (i.deadline.as_deref(), i.deadline_inherited))
+            .collect();
         assert_eq!(
             got,
             vec![
@@ -2913,21 +3239,44 @@ mod tests {
         assert_eq!(map.len(), 1);
         let info = &map[&pr_map_key("acme", "web", 7)];
         assert_eq!(info.head_sha.as_deref(), Some("abc123"));
-        assert_eq!(info.stats.created_at.as_deref(), Some("2026-01-01T00:00:00Z"));
-        assert_eq!((info.stats.additions, info.stats.deletions, info.stats.changed_files), (Some(120), Some(30), Some(4)));
-        assert_eq!(info.stats.review_decision.as_deref(), Some("REVIEW_REQUIRED"));
+        assert_eq!(
+            info.stats.created_at.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+        assert_eq!(
+            (
+                info.stats.additions,
+                info.stats.deletions,
+                info.stats.changed_files
+            ),
+            (Some(120), Some(30), Some(4))
+        );
+        assert_eq!(
+            info.stats.review_decision.as_deref(),
+            Some("REVIEW_REQUIRED")
+        );
         assert_eq!(info.stats.ci_state.as_deref(), Some("SUCCESS"));
         // Only requests to the user's own logins count; the latest one wins.
-        assert_eq!(info.stats.review_requested_at.as_deref(), Some("2026-01-03T00:00:00Z"));
+        assert_eq!(
+            info.stats.review_requested_at.as_deref(),
+            Some("2026-01-03T00:00:00Z")
+        );
         assert!(info.stats.reviewers_known);
         // A PR the lookup never answered for keeps the default: reviewers unknown.
         assert!(!super::PrStats::default().reviewers_known);
         let reviewers = &info.reviewers;
-        let names: Vec<(&str, &str)> =
-            reviewers.iter().map(|r| (r.login_or_slug.as_str(), r.kind.as_str())).collect();
+        let names: Vec<(&str, &str)> = reviewers
+            .iter()
+            .map(|r| (r.login_or_slug.as_str(), r.kind.as_str()))
+            .collect();
         assert_eq!(
             names,
-            vec![("bob", "user"), ("acme/core", "team"), ("ent/sec", "team"), ("legacy", "team")]
+            vec![
+                ("bob", "user"),
+                ("acme/core", "team"),
+                ("ent/sec", "team"),
+                ("legacy", "team")
+            ]
         );
         assert_eq!(reviewers[0].avatar_url.as_deref(), Some("https://a/bob"));
         assert_eq!(reviewers[1].avatar_url, None);
@@ -2946,8 +3295,25 @@ mod tests {
             ]
         });
         let (page, next) = super::parse_milestone_page(Some(&conn));
-        let brief: Vec<_> = page.iter().map(|m| (m.title.as_str(), m.open, m.closed, m.due.as_deref(), m.number)).collect();
-        assert_eq!(brief, vec![("v1", 3, 7, Some("2026-11-01T00:00:00Z"), 4), ("v2", 0, 1, None, 5)]);
+        let brief: Vec<_> = page
+            .iter()
+            .map(|m| {
+                (
+                    m.title.as_str(),
+                    m.open,
+                    m.closed,
+                    m.due.as_deref(),
+                    m.number,
+                )
+            })
+            .collect();
+        assert_eq!(
+            brief,
+            vec![
+                ("v1", 3, 7, Some("2026-11-01T00:00:00Z"), 4),
+                ("v2", 0, 1, None, 5)
+            ]
+        );
         assert_eq!(page[0].html_url, "https://github.com/o/r/milestone/4");
         assert!(!page[0].closed_state && page[0].closed_at.is_none());
         assert!(page[1].closed_state);
@@ -2958,7 +3324,10 @@ mod tests {
         assert_eq!(super::parse_milestone_page(Some(&last)), (Vec::new(), None));
         // `@include(if: false)` pages and nulls carry no milestones.
         assert_eq!(super::parse_milestone_page(None), (Vec::new(), None));
-        assert_eq!(super::parse_milestone_page(Some(&serde_json::Value::Null)), (Vec::new(), None));
+        assert_eq!(
+            super::parse_milestone_page(Some(&serde_json::Value::Null)),
+            (Vec::new(), None)
+        );
     }
 
     #[test]
@@ -2966,12 +3335,17 @@ mod tests {
         let md = "---\npr: 7\nhead: feat/x\nhead_sha: abc123\ncreated: x\n---\n\n# T\n\nhead_sha: nope\n";
         assert_eq!(frontmatter_head_sha(md).as_deref(), Some("abc123"));
         assert_eq!(frontmatter_head_sha("---\npr: 7\nhead_sha: \n---\n"), None);
-        assert_eq!(frontmatter_head_sha("# no frontmatter\nhead_sha: abc\n"), None);
+        assert_eq!(
+            frontmatter_head_sha("# no frontmatter\nhead_sha: abc\n"),
+            None
+        );
     }
 
     #[test]
     fn reviewed_elsewhere_spots_a_review_by_another_own_account() {
-        let own: std::collections::HashSet<String> = ["me".to_string(), "me-work".to_string()].into_iter().collect();
+        let own: std::collections::HashSet<String> = ["me".to_string(), "me-work".to_string()]
+            .into_iter()
+            .collect();
         let node = |requested_at: &str, reviewed_at: &str, state: &str| {
             serde_json::json!({
                 "reviewRequests": { "nodes": [
@@ -2997,7 +3371,11 @@ mod tests {
         let n = node("2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z", "PENDING");
         assert_eq!(super::reviewed_elsewhere(&n, &own), None);
         // Request time unknown (outside the timeline window): the review counts.
-        let mut n = node("2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z", "CHANGES_REQUESTED");
+        let mut n = node(
+            "2026-01-02T00:00:00Z",
+            "2026-01-03T00:00:00Z",
+            "CHANGES_REQUESTED",
+        );
         n["timelineItems"]["nodes"] = serde_json::json!([]);
         assert_eq!(super::reviewed_elsewhere(&n, &own).as_deref(), Some("Me"));
         // Only other people reviewed: still waiting on the user.
@@ -3019,7 +3397,10 @@ mod tests {
         assert_eq!(cursor, None);
 
         let failed = serde_json::json!({ "data": null, "errors": [{ "message": "rate limited" }] });
-        assert_eq!(parse_review_requests_page(&failed, &own).unwrap_err(), "rate limited");
+        assert_eq!(
+            parse_review_requests_page(&failed, &own).unwrap_err(),
+            "rate limited"
+        );
     }
 }
 
@@ -3047,9 +3428,18 @@ mod run_record_tests {
         let runs = super::list_runs_inner(&db, "p".into()).await.unwrap();
         let got: Vec<_> = runs
             .iter()
-            .map(|r| (r.id.as_str(), r.codex_account_id.as_deref(), r.codex_account_origin.as_deref()))
+            .map(|r| {
+                (
+                    r.id.as_str(),
+                    r.codex_account_id.as_deref(),
+                    r.codex_account_origin.as_deref(),
+                )
+            })
             .collect();
-        assert_eq!(got, vec![("r1", Some("cx"), Some("cx")), ("r2", None, Some("gone"))]);
+        assert_eq!(
+            got,
+            vec![("r1", Some("cx"), Some("cx")), ("r2", None, Some("gone"))]
+        );
         let json = serde_json::to_value(&runs[0]).unwrap();
         assert_eq!(json["codex_account_id"], "cx");
         assert_eq!(json["codex_account_origin"], "cx");

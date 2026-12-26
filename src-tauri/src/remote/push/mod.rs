@@ -41,8 +41,8 @@ pub mod store;
 use crate::db::Db;
 use crate::remote::{RemoteBus, RemoteRunEvent};
 use coalesce::{
-    compose, compose_focus, kind_of_done, suppressed, BurstCounts, Coalescer, DeskGate, Holder, PushEvents,
-    PushKind, PushMessage, COALESCE_WINDOW,
+    compose, compose_focus, kind_of_done, suppressed, BurstCounts, Coalescer, DeskGate, Holder,
+    PushEvents, PushKind, PushMessage, COALESCE_WINDOW,
 };
 use p256::SecretKey;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -135,8 +135,16 @@ impl PushHub {
 
     /// Whether pushes are held back right now (a phone is open on screen).
     pub fn is_suppressed(&self) -> bool {
-        let since = self.last_heard.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
-        suppressed(self.phone_connected.load(Ordering::SeqCst), self.visible.load(Ordering::SeqCst), since)
+        let since = self
+            .last_heard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed();
+        suppressed(
+            self.phone_connected.load(Ordering::SeqCst),
+            self.visible.load(Ordering::SeqCst),
+            since,
+        )
     }
 
     pub fn set_away_only(&self, on: bool) {
@@ -246,7 +254,8 @@ async fn sleep_until(at: Option<Instant>) {
 /// never make this receiver lag (and lose prompts / finished runs).
 async fn dispatch(hub: PushHub, db: Db, bus: RemoteBus) {
     let mut rx = bus.subscribe();
-    hub.away_only.store(store::away_only(&db).await, Ordering::SeqCst);
+    hub.away_only
+        .store(store::away_only(&db).await, Ordering::SeqCst);
     let (tx, work) = mpsc::unbounded_channel::<(BurstCounts, Option<String>)>();
     // Ends by itself once `tx` is dropped with this task.
     tokio::spawn(flush_worker(hub.clone(), db.clone(), work));
@@ -344,13 +353,17 @@ async fn dispatch(hub: PushHub, db: Db, bus: RemoteBus) {
             }
         };
         // A prompt answered at the desktop no longer waits for the user to leave.
-        if desk.is_waiting() && (look_at_desk || ready.is_some()) && crate::runs::permission::all_pending().is_empty()
+        if desk.is_waiting()
+            && (look_at_desk || ready.is_some())
+            && crate::runs::permission::all_pending().is_empty()
         {
             desk.forget();
         }
         let ready = match ready {
             Some((counts, run)) => pass_desk(&mut desk, counts, run, hub.desktop_in_use()),
-            None if look_at_desk && desk.is_waiting() && !hub.is_suppressed() => desk.release(hub.desktop_in_use()).map(|c| (c, None)),
+            None if look_at_desk && desk.is_waiting() && !hub.is_suppressed() => {
+                desk.release(hub.desktop_in_use()).map(|c| (c, None))
+            }
             None => None,
         };
         if let Some((counts, run)) = ready {
@@ -369,7 +382,9 @@ fn close_burst(
     suppressed: bool,
 ) -> Option<(BurstCounts, Option<String>)> {
     let mixed = holder.is_holding();
-    holder.on_due(counts, suppressed).map(|c| (c, if mixed { None } else { run }))
+    holder
+        .on_due(counts, suppressed)
+        .map(|c| (c, if mixed { None } else { run }))
 }
 
 /// A ready burst through the [`DeskGate`]: a prompt remembered from an
@@ -381,10 +396,15 @@ fn pass_desk(
     in_use: bool,
 ) -> Option<(BurstCounts, Option<String>)> {
     let mixed = desk.is_waiting();
-    desk.pass(counts, in_use).map(|c| (c, if mixed { None } else { run }))
+    desk.pass(counts, in_use)
+        .map(|c| (c, if mixed { None } else { run }))
 }
 
-async fn flush_worker(hub: PushHub, db: Db, mut work: mpsc::UnboundedReceiver<(BurstCounts, Option<String>)>) {
+async fn flush_worker(
+    hub: PushHub,
+    db: Db,
+    mut work: mpsc::UnboundedReceiver<(BurstCounts, Option<String>)>,
+) {
     while let Some((counts, run_id)) = work.recv().await {
         flush(&hub, &db, counts, run_id.as_deref()).await;
     }
@@ -393,13 +413,18 @@ async fn flush_worker(hub: PushHub, db: Db, mut work: mpsc::UnboundedReceiver<(B
 /// Send one burst to every device that opted into what happened, all at once.
 async fn flush(hub: &PushHub, db: &Db, counts: BurstCounts, single_run_id: Option<&str>) {
     let open_pending = crate::runs::permission::all_pending().len() as u32;
-    send_all(hub, db, |events| compose(counts, open_pending, events, single_run_id)).await;
+    send_all(hub, db, |events| {
+        compose(counts, open_pending, events, single_run_id)
+    })
+    .await;
 }
 
 /// Send to every device what `pick` gives for its switches (combined with the
 /// desktop's), all at once.
 async fn send_all(hub: &PushHub, db: &Db, pick: impl Fn(PushEvents) -> Option<PushMessage>) {
-    let Some(vapid) = existing_vapid_key() else { return };
+    let Some(vapid) = existing_vapid_key() else {
+        return;
+    };
     // A row subscribed with another key can never verify: drop, not retry.
     store::remove_other_keys(db, &vapid_public_key(&vapid)).await;
     let subs = match store::list(db).await {
@@ -419,12 +444,20 @@ async fn send_all(hub: &PushHub, db: &Db, pick: impl Fn(PushEvents) -> Option<Pu
 /// Deliver a Focus reminder the scheduler just showed on the desktop (see the
 /// module doc). Returns at once; the sends run on their own task so a slow
 /// push service never delays the scheduler.
-pub fn focus_reminder(app: &tauri::AppHandle, db: &Db, title: &str, body: &str, todo_id: Option<&str>) {
+pub fn focus_reminder(
+    app: &tauri::AppHandle,
+    db: &Db,
+    title: &str,
+    body: &str,
+    todo_id: Option<&str>,
+) {
     use tauri::Manager;
     let msg = PushMessage::focus(title, body, todo_id);
     let (app, db) = (app.clone(), db.clone());
     tauri::async_runtime::spawn(async move {
-        let Some(state) = app.try_state::<crate::remote::RemoteState>() else { return };
+        let Some(state) = app.try_state::<crate::remote::RemoteState>() else {
+            return;
+        };
         // Like run notifications: only while Remote Control is on.
         if !state.is_running().await {
             return;
@@ -444,7 +477,15 @@ pub async fn send_test(hub: &PushHub, db: &Db, sub: &store::Subscription) -> sen
         Err(e) => return send::Outcome::Failed(e),
     };
     let subject = subject(db).await;
-    send::deliver(db, hub.client(), &vapid, &subject, sub, &PushMessage::test()).await
+    send::deliver(
+        db,
+        hub.client(),
+        &vapid,
+        &subject,
+        sub,
+        &PushMessage::test(),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -470,12 +511,22 @@ mod tests {
         hub.controller_attached();
         hub.set_visible(false);
         // A stored permit: the dispatcher sees it even if it was busy.
-        tokio::time::timeout(Duration::from_millis(100), hub.release.notified()).await.unwrap();
-        assert!(hub.take_left_screen(), "the phone said so: drop what it saw");
+        tokio::time::timeout(Duration::from_millis(100), hub.release.notified())
+            .await
+            .unwrap();
+        assert!(
+            hub.take_left_screen(),
+            "the phone said so: drop what it saw"
+        );
         assert!(!hub.take_left_screen(), "consumed once");
         hub.controller_detached();
-        tokio::time::timeout(Duration::from_millis(100), hub.release.notified()).await.unwrap();
-        assert!(!hub.take_left_screen(), "a lost room is not proof it saw anything");
+        tokio::time::timeout(Duration::from_millis(100), hub.release.notified())
+            .await
+            .unwrap();
+        assert!(
+            !hub.take_left_screen(),
+            "a lost room is not proof it saw anything"
+        );
     }
 
     #[test]
@@ -484,24 +535,63 @@ mod tests {
         let run = || Some("run-a".to_string());
         // Nothing held, nothing waiting: the burst's own run.
         let mut h = Holder::default();
-        assert_eq!(close_burst(&mut h, one(PushKind::Done), run(), false), Some((one(PushKind::Done), run())));
+        assert_eq!(
+            close_burst(&mut h, one(PushKind::Done), run(), false),
+            Some((one(PushKind::Done), run()))
+        );
         // Still on screen: held, nothing sent.
         assert_eq!(close_burst(&mut h, one(PushKind::Done), run(), true), None);
         // Held counts (of whatever run) ride along: no single run any more.
         let sent = close_burst(&mut h, one(PushKind::Failed), run(), false).unwrap();
-        assert_eq!(sent, (BurstCounts { new_pending: 0, done: 1, failed: 1 }, None));
+        assert_eq!(
+            sent,
+            (
+                BurstCounts {
+                    new_pending: 0,
+                    done: 1,
+                    failed: 1
+                },
+                None
+            )
+        );
         // An event held while the phone looked, then a burst of another run.
         h.hold(PushKind::Pending);
-        assert_eq!(close_burst(&mut h, one(PushKind::Done), run(), false).unwrap().1, None);
+        assert_eq!(
+            close_burst(&mut h, one(PushKind::Done), run(), false)
+                .unwrap()
+                .1,
+            None
+        );
 
         let mut d = DeskGate::default();
-        assert_eq!(pass_desk(&mut d, one(PushKind::Done), run(), false), Some((one(PushKind::Done), run())));
+        assert_eq!(
+            pass_desk(&mut d, one(PushKind::Done), run(), false),
+            Some((one(PushKind::Done), run()))
+        );
         // A prompt remembered at the desk (another burst, any run) merges in.
-        assert_eq!(pass_desk(&mut d, one(PushKind::Pending), Some("run-b".into()), true), None);
+        assert_eq!(
+            pass_desk(&mut d, one(PushKind::Pending), Some("run-b".into()), true),
+            None
+        );
         let sent = pass_desk(&mut d, one(PushKind::Done), run(), false).unwrap();
-        assert_eq!(sent, (BurstCounts { new_pending: 1, done: 1, failed: 0 }, None));
+        assert_eq!(
+            sent,
+            (
+                BurstCounts {
+                    new_pending: 1,
+                    done: 1,
+                    failed: 0
+                },
+                None
+            )
+        );
         // Handed out once: the next burst names its run again.
-        assert_eq!(pass_desk(&mut d, one(PushKind::Done), run(), false).unwrap().1, run());
+        assert_eq!(
+            pass_desk(&mut d, one(PushKind::Done), run(), false)
+                .unwrap()
+                .1,
+            run()
+        );
     }
 
     #[test]
@@ -525,13 +615,23 @@ mod tests {
             once_only: true,
         };
         assert_eq!(kind_of(&req), Some(PushKind::Pending));
-        let done = |status: &str| RemoteRunEvent::Done { run_id: "r".into(), status: status.into() };
+        let done = |status: &str| RemoteRunEvent::Done {
+            run_id: "r".into(),
+            status: status.into(),
+        };
         assert_eq!(kind_of(&done("done")), Some(PushKind::Done));
         assert_eq!(kind_of(&done("failed")), Some(PushKind::Failed));
         assert_eq!(kind_of(&done("cancelled")), None);
-        let out = RemoteRunEvent::Output { run_id: "r".into(), line: "x".into(), is_stderr: false };
+        let out = RemoteRunEvent::Output {
+            run_id: "r".into(),
+            line: "x".into(),
+            is_stderr: false,
+        };
         assert_eq!(kind_of(&out), None);
-        let resolved = RemoteRunEvent::PermissionResolved { run_id: "r".into(), request_id: "q".into() };
+        let resolved = RemoteRunEvent::PermissionResolved {
+            run_id: "r".into(),
+            request_id: "q".into(),
+        };
         assert_eq!(kind_of(&resolved), None);
     }
 }

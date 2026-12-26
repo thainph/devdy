@@ -19,8 +19,12 @@
 
 use crate::remote::audit;
 use crate::remote::command::{MessageClaim, RejectReason};
-use crate::remote::handler::{accept, command_ack, command_ack_count, message_claim, reject, send_payload, HandlerCtx};
-use crate::remote::protocol::{CmdPayload, InterruptedResumeWire, InterruptedRunWire, StreamPayload};
+use crate::remote::handler::{
+    accept, command_ack, command_ack_count, message_claim, reject, send_payload, HandlerCtx,
+};
+use crate::remote::protocol::{
+    CmdPayload, InterruptedResumeWire, InterruptedRunWire, StreamPayload,
+};
 use crate::runs::recovery::{InterruptedRun, ResumeOutcome, ResumeReport};
 use std::sync::Arc;
 
@@ -139,7 +143,14 @@ async fn refuse(ctx: &HandlerCtx, cmd: &CmdPayload, reason: RejectReason) {
 /// Send the interrupted list (`command_id` None for a live push).
 pub async fn send_list(ctx: &HandlerCtx, command_id: Option<String>) -> Result<(), String> {
     let runs = crate::runs::recovery::list_interrupted_runs_inner(&ctx.db).await?;
-    send_payload(ctx, StreamPayload::InterruptedRuns { command_id, runs: runs.iter().map(wire_run).collect() }).await;
+    send_payload(
+        ctx,
+        StreamPayload::InterruptedRuns {
+            command_id,
+            runs: runs.iter().map(wire_run).collect(),
+        },
+    )
+    .await;
     Ok(())
 }
 
@@ -219,13 +230,26 @@ async fn handle_resume(ctx: &HandlerCtx, cmd: &CmdPayload) {
             for r in report.results.iter().filter(|r| r.error.is_some()) {
                 tracing::debug!(event = "remote_recovery_resume_failed", run_id = %r.run_id, detail = ?r.error);
             }
-            let resumed = report.results.iter().filter(|r| r.outcome == ResumeOutcome::Resumed).count();
+            let resumed = report
+                .results
+                .iter()
+                .filter(|r| r.outcome == ResumeOutcome::Resumed)
+                .count();
             send_payload(
                 ctx,
-                StreamPayload::InterruptedResumed { command_id: cmd.command_id.clone(), results: wire_report(&report) },
+                StreamPayload::InterruptedResumed {
+                    command_id: cmd.command_id.clone(),
+                    results: wire_report(&report),
+                },
             )
             .await;
-            accept(ctx, &cmd.action, None, Some(&format!("resumed={resumed}/{}", report.results.len()))).await;
+            accept(
+                ctx,
+                &cmd.action,
+                None,
+                Some(&format!("resumed={resumed}/{}", report.results.len())),
+            )
+            .await;
             command_ack_count(ctx, cmd, resumed as u64).await;
         }
         Err(e) => {
@@ -279,27 +303,60 @@ mod tests {
 
     #[test]
     fn errors_go_out_as_short_codes() {
-        assert_eq!(error_code("Run is already active (resume under way)"), "run_active");
-        assert_eq!(error_code("BUDGET_EXCEEDED: claude daily cap $12.00 reached"), "over_budget");
-        assert_eq!(error_code(r#"{"code":"engine_missing","engine":"claude","message":"/usr/x not found"}"#), "engine_missing");
-        assert_eq!(error_code(r#"{"code":"engine_weird","message":"secret"}"#), "resume_failed");
-        assert_eq!(error_code("worktree /Users/me/p/.devdy/worktrees/x is gone"), "worktree_missing");
-        assert_eq!(error_code("No session id captured; cannot resume"), "resume_failed");
-        assert_eq!(error_code("some provider said: token abc123 refused"), "resume_failed");
+        assert_eq!(
+            error_code("Run is already active (resume under way)"),
+            "run_active"
+        );
+        assert_eq!(
+            error_code("BUDGET_EXCEEDED: claude daily cap $12.00 reached"),
+            "over_budget"
+        );
+        assert_eq!(
+            error_code(
+                r#"{"code":"engine_missing","engine":"claude","message":"/usr/x not found"}"#
+            ),
+            "engine_missing"
+        );
+        assert_eq!(
+            error_code(r#"{"code":"engine_weird","message":"secret"}"#),
+            "resume_failed"
+        );
+        assert_eq!(
+            error_code("worktree /Users/me/p/.devdy/worktrees/x is gone"),
+            "worktree_missing"
+        );
+        assert_eq!(
+            error_code("No session id captured; cannot resume"),
+            "resume_failed"
+        );
+        assert_eq!(
+            error_code("some provider said: token abc123 refused"),
+            "resume_failed"
+        );
     }
 
     #[test]
     fn the_report_never_carries_raw_text() {
         let report = ResumeReport {
             results: vec![
-                ResumeResult { run_id: "a".into(), outcome: ResumeOutcome::Resumed, conductor_run_id: None, error: None },
+                ResumeResult {
+                    run_id: "a".into(),
+                    outcome: ResumeOutcome::Resumed,
+                    conductor_run_id: None,
+                    error: None,
+                },
                 ResumeResult {
                     run_id: "b".into(),
                     outcome: ResumeOutcome::Failed,
                     conductor_run_id: Some("a".into()),
                     error: Some("failed to spawn /Users/me/.secret/claude: denied".into()),
                 },
-                ResumeResult { run_id: "c".into(), outcome: ResumeOutcome::CapReached, conductor_run_id: Some("a".into()), error: None },
+                ResumeResult {
+                    run_id: "c".into(),
+                    outcome: ResumeOutcome::CapReached,
+                    conductor_run_id: Some("a".into()),
+                    error: None,
+                },
             ],
         };
         let wire = wire_report(&report);
@@ -331,7 +388,10 @@ mod tests {
             role: Some("conductor".into()),
             conductor_run_id: None,
             worker_ids: vec!["w".into()],
-            git: Some(GitDirty { changed: 2, untracked: 1 }),
+            git: Some(GitDirty {
+                changed: 2,
+                untracked: 1,
+            }),
         };
         let wire = wire_run(&run);
         assert_eq!(wire.worktree_name.as_deref(), Some("fix-x"));
@@ -342,35 +402,79 @@ mod tests {
 
     #[test]
     fn run_ids_are_trimmed_and_capped() {
-        assert_eq!(run_ids(&cmd(serde_json::json!({ "action": "interrupted_runs_resume", "run_ids": [" a ", "", "b"] }))), Some(vec!["a".to_string(), "b".to_string()]));
-        assert_eq!(run_ids(&cmd(serde_json::json!({ "action": "interrupted_runs_resume", "run_ids": [] }))), None);
-        assert_eq!(run_ids(&cmd(serde_json::json!({ "action": "interrupted_runs_resume" }))), None);
+        assert_eq!(
+            run_ids(&cmd(
+                serde_json::json!({ "action": "interrupted_runs_resume", "run_ids": [" a ", "", "b"] })
+            )),
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
+        assert_eq!(
+            run_ids(&cmd(
+                serde_json::json!({ "action": "interrupted_runs_resume", "run_ids": [] })
+            )),
+            None
+        );
+        assert_eq!(
+            run_ids(&cmd(
+                serde_json::json!({ "action": "interrupted_runs_resume" })
+            )),
+            None
+        );
         let many: Vec<String> = (0..=MAX_RUN_IDS).map(|i| i.to_string()).collect();
-        assert_eq!(run_ids(&cmd(serde_json::json!({ "action": "interrupted_runs_dismiss", "run_ids": many }))), None);
+        assert_eq!(
+            run_ids(&cmd(
+                serde_json::json!({ "action": "interrupted_runs_dismiss", "run_ids": many })
+            )),
+            None
+        );
     }
 
     #[test]
     fn the_gate_needs_run_actions_and_multi_run() {
         for a in crate::remote::command::RECOVERY_ACTIONS {
             assert!(gate(a, true, true).is_ok(), "{a}");
-            assert_eq!(gate(a, false, true), Err(RejectReason::NotAllowed), "{a} without run_actions");
-            assert_eq!(gate(a, true, false), Err(RejectReason::NotAllowed), "{a} on a legacy single-run link");
+            assert_eq!(
+                gate(a, false, true),
+                Err(RejectReason::NotAllowed),
+                "{a} without run_actions"
+            );
+            assert_eq!(
+                gate(a, true, false),
+                Err(RejectReason::NotAllowed),
+                "{a} on a legacy single-run link"
+            );
         }
-        assert_eq!(gate("run_rename", true, true), Err(RejectReason::NotAllowed), "not a recovery action");
+        assert_eq!(
+            gate("run_rename", true, true),
+            Err(RejectReason::NotAllowed),
+            "not a recovery action"
+        );
     }
 
     #[test]
     fn a_replayed_resume_is_answered_once() {
         use crate::remote::command::IdempotencyGuard;
-        let c = cmd(serde_json::json!({ "action": "interrupted_runs_resume", "run_ids": ["a"], "client_msg_id": "m1" }));
+        let c = cmd(
+            serde_json::json!({ "action": "interrupted_runs_resume", "run_ids": ["a"], "client_msg_id": "m1" }),
+        );
         let key = claim_key(&c).unwrap();
         let mut idem = IdempotencyGuard::new();
         assert_eq!(idem.begin_message(&key), MessageClaim::Fresh);
-        assert_eq!(idem.begin_message(&key), MessageClaim::InFlight, "a resend while resuming waits");
+        assert_eq!(
+            idem.begin_message(&key),
+            MessageClaim::InFlight,
+            "a resend while resuming waits"
+        );
         idem.finish_message(&key, true);
-        assert_eq!(idem.begin_message(&key), MessageClaim::Delivered, "a resend after the ack is a duplicate");
+        assert_eq!(
+            idem.begin_message(&key),
+            MessageClaim::Delivered,
+            "a resend after the ack is a duplicate"
+        );
         // A failed attempt may be retried with the same id.
-        let d = cmd(serde_json::json!({ "action": "interrupted_runs_dismiss", "run_ids": ["a"], "client_msg_id": "m2" }));
+        let d = cmd(
+            serde_json::json!({ "action": "interrupted_runs_dismiss", "run_ids": ["a"], "client_msg_id": "m2" }),
+        );
         let k2 = claim_key(&d).unwrap();
         assert_eq!(idem.begin_message(&k2), MessageClaim::Fresh);
         idem.finish_message(&k2, false);
@@ -379,12 +483,25 @@ mod tests {
 
     #[test]
     fn payloads_and_feature_are_on_the_wire() {
-        assert!(crate::remote::protocol::HOST_FEATURES.contains(&crate::remote::protocol::FEATURE_RUN_RECOVERY));
-        let v = serde_json::to_value(StreamPayload::InterruptedRuns { command_id: None, runs: vec![] }).unwrap();
-        assert_eq!(v, serde_json::json!({ "kind": "interrupted_runs", "runs": [] }));
+        assert!(crate::remote::protocol::HOST_FEATURES
+            .contains(&crate::remote::protocol::FEATURE_RUN_RECOVERY));
+        let v = serde_json::to_value(StreamPayload::InterruptedRuns {
+            command_id: None,
+            runs: vec![],
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "kind": "interrupted_runs", "runs": [] })
+        );
         let v = serde_json::to_value(StreamPayload::InterruptedResumed {
             command_id: Some("c1".into()),
-            results: vec![InterruptedResumeWire { run_id: "a".into(), outcome: "resumed".into(), conductor_run_id: None, error: None }],
+            results: vec![InterruptedResumeWire {
+                run_id: "a".into(),
+                outcome: "resumed".into(),
+                conductor_run_id: None,
+                error: None,
+            }],
         })
         .unwrap();
         assert_eq!(
@@ -395,10 +512,17 @@ mod tests {
 
     #[test]
     fn claim_keys_are_per_action() {
-        let a = cmd(serde_json::json!({ "action": "interrupted_runs_resume", "client_msg_id": "m1" }));
-        let b = cmd(serde_json::json!({ "action": "interrupted_runs_dismiss", "client_msg_id": "m1" }));
+        let a =
+            cmd(serde_json::json!({ "action": "interrupted_runs_resume", "client_msg_id": "m1" }));
+        let b =
+            cmd(serde_json::json!({ "action": "interrupted_runs_dismiss", "client_msg_id": "m1" }));
         assert_eq!(claim_key(&a).as_deref(), Some("interrupted_runs_resume:m1"));
         assert_ne!(claim_key(&a), claim_key(&b));
-        assert_eq!(claim_key(&cmd(serde_json::json!({ "action": "interrupted_runs_resume", "client_msg_id": "  " }))), None);
+        assert_eq!(
+            claim_key(&cmd(
+                serde_json::json!({ "action": "interrupted_runs_resume", "client_msg_id": "  " })
+            )),
+            None
+        );
     }
 }

@@ -156,7 +156,10 @@ struct Migrating(String);
 
 impl Migrating {
     fn begin(marker: String) -> Self {
-        MIGRATING.lock().unwrap_or_else(|e| e.into_inner()).insert(marker.clone());
+        MIGRATING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(marker.clone());
         Migrating(marker)
     }
 
@@ -171,7 +174,10 @@ impl Migrating {
 
 impl Drop for Migrating {
     fn drop(&mut self) {
-        MIGRATING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        MIGRATING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
         MIGRATED.notify_all();
     }
 }
@@ -212,7 +218,10 @@ fn ensure_loaded() {
     if CACHE.lock().map(|g| g.is_some()).unwrap_or(true) {
         return;
     }
-    let mut store = read_store().unwrap_or_else(|_| SecretStore { unreadable: true, ..Default::default() });
+    let mut store = read_store().unwrap_or_else(|_| SecretStore {
+        unreadable: true,
+        ..Default::default()
+    });
     drop_legacy_sync(&mut store);
     if let Ok(mut guard) = CACHE.lock() {
         if guard.is_none() {
@@ -303,10 +312,15 @@ struct Pending {
 /// is installed) so versions follow the order of the changes.
 fn snapshot(store: &SecretStore) -> Result<Pending> {
     if store.unreadable {
-        return Err(anyhow!("keychain unavailable: not overwriting an item this run could not read"));
+        return Err(anyhow!(
+            "keychain unavailable: not overwriting an item this run could not read"
+        ));
     }
     let json = serde_json::to_string(store)?;
-    Ok(Pending { version: VERSION.fetch_add(1, Ordering::SeqCst) + 1, json })
+    Ok(Pending {
+        version: VERSION.fetch_add(1, Ordering::SeqCst) + 1,
+        json,
+    })
 }
 
 #[cfg(test)]
@@ -410,7 +424,10 @@ fn drop_legacy(provider: &Provider, account_id: &str) {
 /// (`LEGACY_SEEN`): `has_pat` asks on every account listing.
 fn legacy_exists(provider: &Provider, account_id: &str) -> bool {
     let marker = legacy_marker(provider, account_id);
-    let known = LEGACY_SEEN.lock().ok().and_then(|seen| seen.get(&marker).copied());
+    let known = LEGACY_SEEN
+        .lock()
+        .ok()
+        .and_then(|seen| seen.get(&marker).copied());
     if let Some(known) = known {
         return known;
     }
@@ -517,10 +534,11 @@ fn delete_pat(provider: Provider, account_id: &str) -> Result<()> {
 ///    always created together with their PAT, so this is accurate in practice
 ///    and never triggers a prompt before the first real read.
 fn has_pat(provider: Provider, account_id: &str) -> bool {
-    let cached = CACHE
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().map(|store| map_of(store, &provider).contains_key(account_id)));
+    let cached = CACHE.lock().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .map(|store| map_of(store, &provider).contains_key(account_id))
+    });
     match cached {
         Some(found) => found || legacy_exists(&provider, account_id),
         None => legacy_exists(&provider, account_id) || store_exists(),
@@ -664,7 +682,10 @@ pub fn get_mcp_secrets(server_id: &str) -> McpSecrets {
             Migrating::wait(&marker);
             return lock_loaded()
                 .ok()
-                .and_then(|g| g.as_ref().and_then(|store| store.mcp.get(server_id).cloned()))
+                .and_then(|g| {
+                    g.as_ref()
+                        .and_then(|store| store.mcp.get(server_id).cloned())
+                })
                 .unwrap_or_default();
         }
         Migrating::begin(marker)
@@ -675,8 +696,14 @@ pub fn get_mcp_secrets(server_id: &str) -> McpSecrets {
     if legacy_mcp_exists(server_id) {
         if let Some(secret) = take_legacy_mcp(server_id) {
             // Secrets set meanwhile win over the legacy ones.
-            return update(|store| store.mcp.entry(server_id.to_string()).or_insert(secret.clone()).clone())
-                .unwrap_or(secret);
+            return update(|store| {
+                store
+                    .mcp
+                    .entry(server_id.to_string())
+                    .or_insert(secret.clone())
+                    .clone()
+            })
+            .unwrap_or(secret);
         }
     }
     McpSecrets::default()
@@ -816,7 +843,10 @@ pub fn delete_google_account_token(id: &str) -> Result<()> {
 /// the multi-account map. Returns `None` when there's nothing to migrate.
 pub fn take_legacy_google() -> Option<GoogleTokens> {
     // Nothing to migrate (the usual case): no Keychain write.
-    let pending = lock_loaded().ok()?.as_ref().is_some_and(|s| s.google.is_some());
+    let pending = lock_loaded()
+        .ok()?
+        .as_ref()
+        .is_some_and(|s| s.google.is_some());
     if !pending {
         return None;
     }
@@ -824,7 +854,6 @@ pub fn take_legacy_google() -> Option<GoogleTokens> {
     let _ = update(|store| legacy = store.google.take());
     legacy
 }
-
 
 // ---- VPS/server secrets ----------------------------------------------------
 //
@@ -874,7 +903,11 @@ impl ManagedKey {
 /// (the server's managed key, if any, is kept).
 pub fn set_server_secret(server_id: &str, passphrase: &str) -> Result<()> {
     update(|store| {
-        store.servers.entry(server_id.to_string()).or_default().passphrase = Some(passphrase.to_string());
+        store
+            .servers
+            .entry(server_id.to_string())
+            .or_default()
+            .passphrase = Some(passphrase.to_string());
     })?;
     Ok(())
 }
@@ -953,7 +986,9 @@ pub fn delete_server_key(server_id: &str) -> Result<()> {
 
 /// Whether the Keychain holds a managed key for `server_id` (from the cache, no value read).
 pub fn has_server_key(server_id: &str) -> bool {
-    let Ok(guard) = lock_loaded() else { return false };
+    let Ok(guard) = lock_loaded() else {
+        return false;
+    };
     guard
         .as_ref()
         .and_then(|store| store.servers.get(server_id))
@@ -1011,12 +1046,21 @@ pub fn set_discord_bot_token(token: &str) -> Result<()> {
 /// Read the local Discord credential. Never expose this through a command.
 pub fn get_discord_bot_token() -> Result<Option<String>> {
     let guard = lock_loaded()?;
-    discord_token_from_store(guard.as_ref().ok_or_else(|| anyhow!("credential storage unavailable"))?)
+    discord_token_from_store(
+        guard
+            .as_ref()
+            .ok_or_else(|| anyhow!("credential storage unavailable"))?,
+    )
 }
 
 fn discord_token_from_store(store: &SecretStore) -> Result<Option<String>> {
-    if store.unreadable { return Err(anyhow!("credential storage unavailable")); }
-    Ok(store.discord_bot_token.clone().filter(|t| !t.trim().is_empty()))
+    if store.unreadable {
+        return Err(anyhow!("credential storage unavailable"));
+    }
+    Ok(store
+        .discord_bot_token
+        .clone()
+        .filter(|t| !t.trim().is_empty()))
 }
 
 pub fn has_discord_bot_token() -> Result<bool> {
@@ -1191,7 +1235,9 @@ pub fn get_device_sync_key(device_id: &str) -> Option<[u8; 32]> {
 
 /// Ids of the devices with a remembered key (no values).
 pub fn device_sync_key_ids() -> Vec<String> {
-    let Ok(guard) = lock_loaded() else { return Vec::new() };
+    let Ok(guard) = lock_loaded() else {
+        return Vec::new();
+    };
     let mut ids: Vec<String> = guard
         .as_ref()
         .map(|store| store.device_sync_keys.keys().cloned().collect())
@@ -1257,7 +1303,10 @@ pub fn delete_device_sync_undo(ids: &[String]) -> Result<()> {
     {
         let guard = lock_loaded()?;
         let kept = guard.as_ref().map(|s| &s.device_sync_undo);
-        if !ids.iter().any(|id| kept.is_some_and(|k| k.contains_key(id))) {
+        if !ids
+            .iter()
+            .any(|id| kept.is_some_and(|k| k.contains_key(id)))
+        {
             return Ok(());
         }
     }
@@ -1305,7 +1354,10 @@ fn slot_value(store: &SecretStore, slot: SecretSlot, id: &str) -> Option<serde_j
                 "key_data": s.key.as_ref().map(|k| &k.data_b64),
             })
         }),
-        SecretSlot::GoogleClient => store.google_client.as_ref().and_then(|c| serde_json::to_value(c).ok()),
+        SecretSlot::GoogleClient => store
+            .google_client
+            .as_ref()
+            .and_then(|c| serde_json::to_value(c).ok()),
         SecretSlot::SlackToken => store.slack.get(id).map(|v| json!(v)),
     }
 }
@@ -1322,7 +1374,11 @@ fn cas_in(
     if slot_value(store, slot, id).as_ref() != expected {
         return Ok(false);
     }
-    let text = |v: &serde_json::Value| v.as_str().map(str::to_string).ok_or_else(|| "bad secret".to_string());
+    let text = |v: &serde_json::Value| {
+        v.as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "bad secret".to_string())
+    };
     let id = id.to_string();
     match (slot, new) {
         (SecretSlot::GithubPat, Some(v)) => {
@@ -1362,7 +1418,8 @@ fn cas_in(
             store.servers.remove(&id);
         }
         (SecretSlot::GoogleClient, Some(v)) => {
-            store.google_client = Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?);
+            store.google_client =
+                Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?);
         }
         (SecretSlot::GoogleClient, None) => store.google_client = None,
         (SecretSlot::SlackToken, Some(v)) => {
@@ -1394,8 +1451,13 @@ fn server_secrets_from_wire(v: &serde_json::Value) -> std::result::Result<Server
             base64::engine::general_purpose::STANDARD
                 .decode(data.as_bytes())
                 .map_err(|_| "corrupted private key".to_string())?;
-            let file_name = field("key_file_name")?.filter(|f| !f.is_empty()).unwrap_or_else(|| "id_key".to_string());
-            Some(ManagedKey { file_name, data_b64: data })
+            let file_name = field("key_file_name")?
+                .filter(|f| !f.is_empty())
+                .unwrap_or_else(|| "id_key".to_string());
+            Some(ManagedKey {
+                file_name,
+                data_b64: data,
+            })
         }
         None => None,
     };
@@ -1404,7 +1466,11 @@ fn server_secrets_from_wire(v: &serde_json::Value) -> std::result::Result<Server
 
 /// Whether the slot's current value is `expected` (a read-only check run before any side effect;
 /// the write itself is [`compare_and_swap`]).
-pub fn slot_matches(slot: SecretSlot, id: &str, expected: Option<&serde_json::Value>) -> Result<bool> {
+pub fn slot_matches(
+    slot: SecretSlot,
+    id: &str,
+    expected: Option<&serde_json::Value>,
+) -> Result<bool> {
     let guard = lock_loaded()?;
     let store = guard.as_ref().expect("store loaded");
     Ok(slot_value(store, slot, id).as_ref() == expected)
@@ -1412,8 +1478,13 @@ pub fn slot_matches(slot: SecretSlot, id: &str, expected: Option<&serde_json::Va
 
 /// History item ids with a kept undo secret (no values).
 pub fn device_sync_undo_ids() -> Vec<String> {
-    let Ok(guard) = lock_loaded() else { return Vec::new() };
-    guard.as_ref().map(|s| s.device_sync_undo.keys().cloned().collect()).unwrap_or_default()
+    let Ok(guard) = lock_loaded() else {
+        return Vec::new();
+    };
+    guard
+        .as_ref()
+        .map(|s| s.device_sync_undo.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 /// Compare-and-swap of one secret, checked and replaced under ONE hold of the store lock, so a
@@ -1452,7 +1523,12 @@ pub fn get_remote_vapid_key() -> Option<String> {
 pub fn get_or_create_remote_vapid_key(generate: impl FnOnce() -> String) -> Result<String> {
     let mut guard = lock_loaded()?;
     let store = guard.as_mut().expect("store loaded");
-    if let Some(k) = store.remote.vapid_private_key.clone().filter(|k| !k.trim().is_empty()) {
+    if let Some(k) = store
+        .remote
+        .vapid_private_key
+        .clone()
+        .filter(|k| !k.trim().is_empty())
+    {
         return Ok(k);
     }
     let key = generate();
@@ -1478,7 +1554,9 @@ pub fn set_remote_session(session: &RemoteSession) -> Result<()> {
 /// Read the single remote session's reconnect credential, if any.
 pub fn get_remote_session() -> Option<RemoteSession> {
     let guard = lock_loaded().ok()?;
-    guard.as_ref().and_then(|store| store.remote.session.clone())
+    guard
+        .as_ref()
+        .and_then(|store| store.remote.session.clone())
 }
 
 /// Delete the remote session credential (end-session / idle expiry). No-op if
@@ -1514,7 +1592,9 @@ pub fn with_vault<R>(
     write: bool,
     f: impl FnOnce(&mut crate::secret_vault::VaultData) -> Result<R, String>,
 ) -> Result<R, String> {
-    let mut guard = CACHE.lock().map_err(|_| "secret cache poisoned".to_string())?;
+    let mut guard = CACHE
+        .lock()
+        .map_err(|_| "secret cache poisoned".to_string())?;
     let store = loaded_strict(&mut guard).map_err(|e| e.to_string())?;
     if !write {
         let mut data = store.secret_vault.clone();
@@ -1536,8 +1616,14 @@ mod tests {
 
     #[test]
     fn discord_read_distinguishes_missing_from_unreadable() {
-        assert_eq!(discord_token_from_store(&SecretStore::default()).unwrap(), None);
-        let store = SecretStore { unreadable: true, ..Default::default() };
+        assert_eq!(
+            discord_token_from_store(&SecretStore::default()).unwrap(),
+            None
+        );
+        let store = SecretStore {
+            unreadable: true,
+            ..Default::default()
+        };
         assert!(discord_token_from_store(&store).is_err());
     }
 
@@ -1549,7 +1635,8 @@ mod tests {
         let local = serde_json::to_string(&store).unwrap();
         assert!(local.contains("discord-local-only"));
         // Backup and device sync share SecretPayload, never SecretStore.
-        let exported: crate::commands::settings_backup::SecretPayload = serde_json::from_str(&local).unwrap();
+        let exported: crate::commands::settings_backup::SecretPayload =
+            serde_json::from_str(&local).unwrap();
         let exported = serde_json::to_string(&exported).unwrap();
         assert!(!exported.contains("discord-local-only"));
         assert!(!exported.contains("discord_bot_token"));
@@ -1576,10 +1663,17 @@ mod tests {
         store.slack.insert("acc1".into(), "xoxp-local-only".into());
         let local = serde_json::to_string(&store).unwrap();
         let back: SecretStore = serde_json::from_str(&local).unwrap();
-        assert_eq!(slack_tokens_from_store(Some(&back)).unwrap()["acc1"], "xoxp-local-only");
+        assert_eq!(
+            slack_tokens_from_store(Some(&back)).unwrap()["acc1"],
+            "xoxp-local-only"
+        );
         // Device sync carries them in the sealed SecretPayload (`slack`), by account id.
-        let exported: crate::commands::settings_backup::SecretPayload = serde_json::from_str(&local).unwrap();
-        assert_eq!(exported.slack.get("acc1").map(String::as_str), Some("xoxp-local-only"));
+        let exported: crate::commands::settings_backup::SecretPayload =
+            serde_json::from_str(&local).unwrap();
+        assert_eq!(
+            exported.slack.get("acc1").map(String::as_str),
+            Some("xoxp-local-only")
+        );
         store.unreadable = true;
         assert!(slack_tokens_from_store(Some(&store)).is_err());
         assert!(store_unreadable(Some(&store)) && store_unreadable(None));
@@ -1591,21 +1685,60 @@ mod tests {
         let mut store = SecretStore::default();
         store.github.insert("g1".into(), "old".into());
         // A local change since the check: nothing is replaced.
-        assert_eq!(cas_in(&mut store, SecretSlot::GithubPat, "g1", Some(&json!("stale")), Some(&json!("new"))), Ok(false));
+        assert_eq!(
+            cas_in(
+                &mut store,
+                SecretSlot::GithubPat,
+                "g1",
+                Some(&json!("stale")),
+                Some(&json!("new"))
+            ),
+            Ok(false)
+        );
         assert_eq!(store.github.get("g1").map(String::as_str), Some("old"));
-        assert_eq!(cas_in(&mut store, SecretSlot::GithubPat, "g1", Some(&json!("old")), Some(&json!("new"))), Ok(true));
+        assert_eq!(
+            cas_in(
+                &mut store,
+                SecretSlot::GithubPat,
+                "g1",
+                Some(&json!("old")),
+                Some(&json!("new"))
+            ),
+            Ok(true)
+        );
         assert_eq!(store.github.get("g1").map(String::as_str), Some("new"));
         // Restore to "no secret" removes it, only if still the expected one.
-        assert_eq!(cas_in(&mut store, SecretSlot::GithubPat, "g1", Some(&json!("new")), None), Ok(true));
+        assert_eq!(
+            cas_in(
+                &mut store,
+                SecretSlot::GithubPat,
+                "g1",
+                Some(&json!("new")),
+                None
+            ),
+            Ok(true)
+        );
         assert!(!store.github.contains_key("g1"));
         // An empty MCP entry counts as none.
         store.mcp.insert("m".into(), McpSecrets::default());
         let v = json!({ "env": { "K": "V" }, "headers": {} });
-        assert_eq!(cas_in(&mut store, SecretSlot::Mcp, "m", None, Some(&v)), Ok(true));
-        assert_eq!(cas_in(&mut store, SecretSlot::Mcp, "m", None, None), Ok(false));
+        assert_eq!(
+            cas_in(&mut store, SecretSlot::Mcp, "m", None, Some(&v)),
+            Ok(true)
+        );
+        assert_eq!(
+            cas_in(&mut store, SecretSlot::Mcp, "m", None, None),
+            Ok(false)
+        );
         let server = json!({ "passphrase": "pw", "key_file_name": null, "key_data": null });
-        assert_eq!(cas_in(&mut store, SecretSlot::ServerKey, "s", None, Some(&server)), Ok(true));
-        assert_eq!(slot_value(&store, SecretSlot::ServerKey, "s"), Some(server.clone()));
+        assert_eq!(
+            cas_in(&mut store, SecretSlot::ServerKey, "s", None, Some(&server)),
+            Ok(true)
+        );
+        assert_eq!(
+            slot_value(&store, SecretSlot::ServerKey, "s"),
+            Some(server.clone())
+        );
     }
 
     #[test]
@@ -1614,28 +1747,58 @@ mod tests {
         let mut store = SecretStore::default();
         // The wire form a settings backup / device sync bundle carries (old peers too).
         let with_key = json!({ "passphrase": "pw", "key_file_name": "id_ed25519", "key_data": "a2V5LWJ5dGVz" });
-        assert_eq!(cas_in(&mut store, SecretSlot::ServerKey, "s", None, Some(&with_key)), Ok(true));
+        assert_eq!(
+            cas_in(
+                &mut store,
+                SecretSlot::ServerKey,
+                "s",
+                None,
+                Some(&with_key)
+            ),
+            Ok(true)
+        );
         let s = store.servers.get("s").unwrap();
         assert_eq!(s.passphrase.as_deref(), Some("pw"));
         let key = s.key.as_ref().unwrap();
         assert_eq!(key.file_name, "id_ed25519");
         assert_eq!(key.bytes().unwrap().as_slice(), b"key-bytes");
         // Read back exactly as written, so a later compare-and-swap of the same copy matches.
-        assert_eq!(slot_value(&store, SecretSlot::ServerKey, "s"), Some(with_key.clone()));
+        assert_eq!(
+            slot_value(&store, SecretSlot::ServerKey, "s"),
+            Some(with_key.clone())
+        );
         // A stale expectation changes nothing.
         let other = json!({ "passphrase": null, "key_file_name": "k", "key_data": "b3RoZXI=" });
-        assert_eq!(cas_in(&mut store, SecretSlot::ServerKey, "s", None, Some(&other)), Ok(false));
-        assert_eq!(cas_in(&mut store, SecretSlot::ServerKey, "s", Some(&with_key), Some(&other)), Ok(true));
+        assert_eq!(
+            cas_in(&mut store, SecretSlot::ServerKey, "s", None, Some(&other)),
+            Ok(false)
+        );
+        assert_eq!(
+            cas_in(
+                &mut store,
+                SecretSlot::ServerKey,
+                "s",
+                Some(&with_key),
+                Some(&other)
+            ),
+            Ok(true)
+        );
         assert!(store.servers.get("s").unwrap().passphrase.is_none());
         // Removing it removes passphrase and key; a corrupted key is refused.
-        assert_eq!(cas_in(&mut store, SecretSlot::ServerKey, "s", Some(&other), None), Ok(true));
+        assert_eq!(
+            cas_in(&mut store, SecretSlot::ServerKey, "s", Some(&other), None),
+            Ok(true)
+        );
         assert!(!store.servers.contains_key("s"));
         let bad = json!({ "passphrase": null, "key_file_name": "k", "key_data": "%%%" });
         assert!(cas_in(&mut store, SecretSlot::ServerKey, "s", None, Some(&bad)).is_err());
         // An old store without `key` still parses; a passphrase-only entry serializes without it.
         let old: ServerSecrets = serde_json::from_str(r#"{"passphrase":"x"}"#).unwrap();
         assert!(old.key.is_none());
-        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"passphrase":"x"}"#);
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"passphrase":"x"}"#
+        );
     }
 
     #[test]
@@ -1644,7 +1807,10 @@ mod tests {
         let store: SecretStore = serde_json::from_str(json).unwrap();
         assert!(store.legacy_sync.is_some());
         let out = serde_json::to_string(&store).unwrap();
-        assert!(!out.contains("\"sync\"") && !out.contains("group_key"), "{out}");
+        assert!(
+            !out.contains("\"sync\"") && !out.contains("group_key"),
+            "{out}"
+        );
         assert_eq!(store.github.get("a1").map(String::as_str), Some("pat"));
 
         let clean: SecretStore = serde_json::from_str(&out).unwrap();

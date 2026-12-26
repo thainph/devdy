@@ -158,7 +158,10 @@ fn classify(text: &str) -> Vec<(&str, Line)> {
                 key_indent = Some(indent);
                 out.push((
                     raw_nl,
-                    Line::Key(line[..i].trim().to_lowercase(), line[i + 1..].trim().to_string()),
+                    Line::Key(
+                        line[..i].trim().to_lowercase(),
+                        line[i + 1..].trim().to_string(),
+                    ),
                 ));
             }
             _ => out.push((raw_nl, Line::Other)),
@@ -403,7 +406,10 @@ fn find<'a>(sections: &'a [ConfigSection], kind: &str, name: &str) -> Option<&'a
 /// the bare `[default]` the CLI reads as the same profile.
 fn find_profile<'a>(sections: &'a [ConfigSection], name: &str) -> Option<&'a ConfigSection> {
     if name == "default" {
-        if let Some(s) = sections.iter().find(|s| s.kind == "default" && s.name == "default") {
+        if let Some(s) = sections
+            .iter()
+            .find(|s| s.kind == "default" && s.name == "default")
+        {
             return Some(s);
         }
     }
@@ -511,7 +517,10 @@ pub fn is_static(def: &AwsProfileDef) -> bool {
 
 /// The SSO profile to log in to for `name` / `def`: itself, or the first SSO
 /// profile of its `source_profile` chain. `None` when nothing in it is SSO.
-pub fn sso_login_profile<'a>(name: &'a str, def: &'a AwsProfileDef) -> Option<(&'a str, &'a AwsProfileDef)> {
+pub fn sso_login_profile<'a>(
+    name: &'a str,
+    def: &'a AwsProfileDef,
+) -> Option<(&'a str, &'a AwsProfileDef)> {
     if is_sso(def) {
         return Some((name, def));
     }
@@ -546,15 +555,21 @@ fn validate_def(name: &str, def: &AwsProfileDef) -> Result<(), String> {
         sources: BTreeMap::new(),
         ..def.clone()
     };
-    let mut entries: Vec<(String, AwsProfileDef)> =
-        def.sources.iter().map(|(n, d)| (n.clone(), d.clone())).collect();
+    let mut entries: Vec<(String, AwsProfileDef)> = def
+        .sources
+        .iter()
+        .map(|(n, d)| (n.clone(), d.clone()))
+        .collect();
     entries.push((name.to_string(), root));
     validate_entries(&entries, &BTreeSet::new())
 }
 
 /// [`validate_one`] each profile, and every `source_profile` names one of them
 /// (or one of `present`, already on this machine).
-fn validate_entries(entries: &[(String, AwsProfileDef)], present: &BTreeSet<String>) -> Result<(), String> {
+fn validate_entries(
+    entries: &[(String, AwsProfileDef)],
+    present: &BTreeSet<String>,
+) -> Result<(), String> {
     for (name, def) in entries {
         validate_one(name, def)?;
     }
@@ -592,9 +607,7 @@ fn validate_one(name: &str, def: &AwsProfileDef) -> Result<(), String> {
             // Role / process / web identity: only the keys such a profile carries.
             return match p.keys().all(|k| ROLE_PROFILE_KEYS.contains(&k.as_str())) {
                 true => match p.get("source_profile") {
-                    Some(s) if !valid_name(s) => {
-                        Err(format!("unsupported source profile '{s}'"))
-                    }
+                    Some(s) if !valid_name(s) => Err(format!("unsupported source profile '{s}'")),
                     _ => Ok(()),
                 },
                 false => Err("unsupported profile keys".to_string()),
@@ -648,7 +661,9 @@ fn rewrite_section(
     let lines = classify(text);
     let is_target = |l: &Line| matches!(l, Line::Header(k, n) if k == kind && n == name);
     if lines.iter().filter(|(_, l)| is_target(l)).count() != 1 {
-        return Err(format!("[{kind} {name}] is not there exactly once, left unchanged"));
+        return Err(format!(
+            "[{kind} {name}] is not there exactly once, left unchanged"
+        ));
     }
     let mut out = String::with_capacity(text.len() + 256);
     let mut inside = false;
@@ -689,7 +704,9 @@ fn rewrite_section(
         None => found.is_empty(),
     };
     if !ok {
-        return Err(format!("[{kind} {name}] could not be rewritten, left unchanged"));
+        return Err(format!(
+            "[{kind} {name}] could not be rewritten, left unchanged"
+        ));
     }
     Ok(out)
 }
@@ -935,7 +952,10 @@ pub fn read_static_profile(name: &str) -> Option<(AwsProfileDef, AwsStaticKeys)>
 
 /// Access keys of the access-key profiles in `def`'s `source_profile` chain, from
 /// credentials `text`. `None` when one of them has no usable keys there.
-pub fn source_keys_from_text(text: &str, def: &AwsProfileDef) -> Option<BTreeMap<String, AwsStaticKeys>> {
+pub fn source_keys_from_text(
+    text: &str,
+    def: &AwsProfileDef,
+) -> Option<BTreeMap<String, AwsStaticKeys>> {
     def.sources
         .iter()
         .filter(|(_, d)| is_static(d))
@@ -948,7 +968,11 @@ pub fn source_keys_from_text(text: &str, def: &AwsProfileDef) -> Option<BTreeMap
 pub fn profile_present_at(path: &Path, name: &str) -> bool {
     let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
     find_profile(&parse_config(&read(path)), name).is_some()
-        || credentials_section(&parse_config(&read(&path.with_file_name("credentials"))), name).is_some()
+        || credentials_section(
+            &parse_config(&read(&path.with_file_name("credentials"))),
+            name,
+        )
+        .is_some()
 }
 
 /// [`source_keys_from_text`] on the canonical `~/.aws/credentials`.
@@ -1189,12 +1213,16 @@ fn default_matches(
     let Some(existing) = find_profile(&sections, "default") else {
         return false;
     };
-    if !same_values(&pick(&existing.kv, MANAGED_PROFILE_KEYS), &pick(&def.profile, kind_keys(def))) {
+    if !same_values(
+        &pick(&existing.kv, MANAGED_PROFILE_KEYS),
+        &pick(&def.profile, kind_keys(def)),
+    ) {
         return false;
     }
     if let (Some(session), Some(kv)) = (def.profile.get("sso_session"), &def.sso_session) {
         match find(&sections, "sso-session", session) {
-            Some(s) if same_values(&pick(&s.kv, SSO_SESSION_KEYS), &pick(kv, SSO_SESSION_KEYS)) => {}
+            Some(s) if same_values(&pick(&s.kv, SSO_SESSION_KEYS), &pick(kv, SSO_SESSION_KEYS)) => {
+            }
             _ => return false,
         }
     }
@@ -1240,7 +1268,10 @@ fn resolve_job(
     };
     all.push((job.name.clone(), job.name.clone(), root));
     let mut kept = BTreeSet::new();
-    let default_def = all.iter().find(|(o, ..)| o == "default").map(|(.., d)| d.clone());
+    let default_def = all
+        .iter()
+        .find(|(o, ..)| o == "default")
+        .map(|(.., d)| d.clone());
     if let Some(def) = default_def {
         if default_matches(config, credentials, &def, keys_of("default").as_ref()) {
             kept.insert("default".to_string());
@@ -1266,11 +1297,14 @@ fn resolve_job(
     }
     let used_root = all.last().map(|(_, n, _)| n.clone()).unwrap_or_default();
     all.retain(|(o, ..)| !kept.contains(o));
-    let entries: Vec<(String, AwsProfileDef)> = all.iter().map(|(_, n, d)| (n.clone(), d.clone())).collect();
+    let entries: Vec<(String, AwsProfileDef)> =
+        all.iter().map(|(_, n, d)| (n.clone(), d.clone())).collect();
     validate_entries(&entries, &kept)?;
     Ok((
         used_root,
-        all.into_iter().map(|(o, n, d)| (n, d, keys_of(&o))).collect(),
+        all.into_iter()
+            .map(|(o, n, d)| (n, d, keys_of(&o)))
+            .collect(),
     ))
 }
 
@@ -1343,7 +1377,11 @@ fn merge_entry(
 
 /// Merge one job (a profile and its chain) into both files' text, all or nothing.
 /// Returns the profile name used here with the outcome.
-fn merge_job(config: &mut String, credentials: &mut String, job: &ProfileJob) -> (String, Result<ProfileMerge, String>) {
+fn merge_job(
+    config: &mut String,
+    credentials: &mut String,
+    job: &ProfileJob,
+) -> (String, Result<ProfileMerge, String>) {
     let (root, entries) = match resolve_job(config, credentials, job) {
         Ok(r) => r,
         Err(e) => return (job.name.clone(), Err(e)),
@@ -1352,10 +1390,23 @@ fn merge_job(config: &mut String, credentials: &mut String, job: &ProfileJob) ->
     let (mut c, mut k) = (config.clone(), credentials.clone());
     let mut outcome = ProfileMerge::Unchanged;
     for (name, def, keys) in &entries {
-        match merge_entry(&mut c, &mut k, name, def, keys.as_ref(), job.replace, &names, &job.protected) {
-            Ok(ProfileMerge::Conflict(section)) => return (root, Ok(ProfileMerge::Conflict(section))),
+        match merge_entry(
+            &mut c,
+            &mut k,
+            name,
+            def,
+            keys.as_ref(),
+            job.replace,
+            &names,
+            &job.protected,
+        ) {
+            Ok(ProfileMerge::Conflict(section)) => {
+                return (root, Ok(ProfileMerge::Conflict(section)))
+            }
             Ok(ProfileMerge::Replaced) => outcome = ProfileMerge::Replaced,
-            Ok(ProfileMerge::Added) if outcome == ProfileMerge::Unchanged => outcome = ProfileMerge::Added,
+            Ok(ProfileMerge::Added) if outcome == ProfileMerge::Unchanged => {
+                outcome = ProfileMerge::Added
+            }
             Ok(_) => {}
             Err(e) => return (root, Err(e)),
         }
@@ -1415,7 +1466,11 @@ fn rotate_backup(backup: &Path, file: &str) {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(&prefix)))
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(&prefix))
+        })
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| e.path())
         .collect();
@@ -1567,7 +1622,6 @@ pub fn ensure_profiles_at(path: &Path, jobs: &[ProfileJob]) -> Result<Vec<JobOut
     Err("~/.aws kept changing while writing, left unchanged".to_string())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1673,12 +1727,18 @@ sso_registration_scopes = sso:account:access
         assert_eq!(outcome, ProfileMerge::Replaced);
         // Another Devdy account here points at it.
         let (outcome, text) = merge_one(&target, "yahagi-admin", &def(), true, &job, &job).unwrap();
-        assert_eq!(outcome, ProfileMerge::Conflict("profile yahagi-admin".into()));
+        assert_eq!(
+            outcome,
+            ProfileMerge::Conflict("profile yahagi-admin".into())
+        );
         assert!(text.is_none());
         // Another profile outside the job sources it.
         let chained = format!("{target}[profile child]\nsource_profile = yahagi-admin\nrole_arn = arn:aws:iam::1:role/x\n");
         let (outcome, _) = merge_one(&chained, "yahagi-admin", &def(), true, &job, &none).unwrap();
-        assert_eq!(outcome, ProfileMerge::Conflict("profile yahagi-admin".into()));
+        assert_eq!(
+            outcome,
+            ProfileMerge::Conflict("profile yahagi-admin".into())
+        );
     }
 
     /// Each rewrite keeps the previous backup under a timestamp; only the newest 5 stay.
@@ -1694,14 +1754,27 @@ sso_registration_scopes = sso:account:access
                 .unwrap()
                 .flatten()
                 .map(|e| e.path())
-                .filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with("config.devdy.bak."))
+                .filter(|p| {
+                    p.file_name()
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .starts_with("config.devdy.bak.")
+                })
                 .collect();
             v.sort();
             v
         };
-        assert_eq!(std::fs::read_to_string(dir.join("config.devdy.bak")).unwrap(), "v1");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config.devdy.bak")).unwrap(),
+            "v1"
+        );
         assert_eq!(stamped().len(), 1);
-        assert_eq!(std::fs::read_to_string(&stamped()[0]).unwrap(), "v0", "the original survives");
+        assert_eq!(
+            std::fs::read_to_string(&stamped()[0]).unwrap(),
+            "v0",
+            "the original survives"
+        );
         for i in 2..10 {
             write_backup(&link, &format!("v{i}")).unwrap();
         }
@@ -2438,7 +2511,8 @@ role_arn = arn:aws:iam::1:role/D
 source_profile = nowhere
 ";
 
-    const BASE_CREDS: &str = "[base]\naws_access_key_id = AKIAEXAMPLEBASE00001\naws_secret_access_key = base/Secret\n";
+    const BASE_CREDS: &str =
+        "[base]\naws_access_key_id = AKIAEXAMPLEBASE00001\naws_secret_access_key = base/Secret\n";
 
     fn job(name: &str, def: AwsProfileDef) -> ProfileJob {
         ProfileJob {
@@ -2459,22 +2533,38 @@ source_profile = nowhere
     #[test]
     fn role_and_process_profiles_are_exported_with_their_chain() {
         let admin = profile_def_from_text(CHAIN, "admin").expect("role profile");
-        assert_eq!(admin.profile.get("mfa_serial").map(String::as_str), Some("arn:aws:iam::999999999999:mfa/me"));
+        assert_eq!(
+            admin.profile.get("mfa_serial").map(String::as_str),
+            Some("arn:aws:iam::999999999999:mfa/me")
+        );
         assert_eq!(admin.sources.keys().collect::<Vec<_>>(), ["base"]);
-        assert!(is_static(&admin.sources["base"]) && !is_sso(&admin) && sso_login_profile("admin", &admin).is_none());
+        assert!(
+            is_static(&admin.sources["base"])
+                && !is_sso(&admin)
+                && sso_login_profile("admin", &admin).is_none()
+        );
         let keys = source_keys_from_text(BASE_CREDS, &admin).expect("source keys");
         assert_eq!(keys["base"].access_key_id, "AKIAEXAMPLEBASE00001");
         assert!(source_keys_from_text("", &admin).is_none());
 
         let proc_def = profile_def_from_text(CHAIN, "proc").expect("process profile");
         assert!(proc_def.sources.is_empty());
-        assert_eq!(proc_def.profile.get("credential_process").map(String::as_str), Some("/usr/local/bin/creds --profile x"));
+        assert_eq!(
+            proc_def
+                .profile
+                .get("credential_process")
+                .map(String::as_str),
+            Some("/usr/local/bin/creds --profile x")
+        );
 
         // A role sourcing from an SSO profile: log in through the SSO one.
         let via = profile_def_from_text(CHAIN, "via-sso").expect("role via sso");
         let (login, login_def) = sso_login_profile("via-sso", &via).unwrap();
         assert_eq!(login, "yahagi-admin");
-        assert_eq!(start_url(login_def).map(String::as_str), Some("https://d-1.awsapps.com/start/"));
+        assert_eq!(
+            start_url(login_def).map(String::as_str),
+            Some("https://d-1.awsapps.com/start/")
+        );
 
         // Loops and missing sources are not carried.
         assert!(profile_def_from_text(CHAIN, "loop-a").is_none());
@@ -2485,7 +2575,8 @@ source_profile = nowhere
         // Plain access-key profiles still go the access-key way.
         assert!(profile_def_from_text(CHAIN, "base").is_none());
         // JSON round trip (as the bundle carries it).
-        let back: AwsProfileDef = serde_json::from_str(&serde_json::to_string(&via).unwrap()).unwrap();
+        let back: AwsProfileDef =
+            serde_json::from_str(&serde_json::to_string(&via).unwrap()).unwrap();
         assert_eq!(back, via);
     }
 
@@ -2499,18 +2590,33 @@ source_profile = nowhere
         assert!(!path.exists());
         let mut with_keys = job("admin", admin.clone());
         with_keys.source_keys = source_keys_from_text(BASE_CREDS, &admin).unwrap();
-        assert_eq!(run(&path, &[with_keys.clone()])[0].result, Ok(ProfileMerge::Added));
+        assert_eq!(
+            run(&path, &[with_keys.clone()])[0].result,
+            Ok(ProfileMerge::Added)
+        );
         let config = std::fs::read_to_string(&path).unwrap();
         assert_eq!(profile_def_from_text(&config, "admin"), Some(admin.clone()));
         let creds = std::fs::read_to_string(path.with_file_name("credentials")).unwrap();
-        assert_eq!(static_keys_from_text(&creds, "base").map(|k| k.access_key_id), Some("AKIAEXAMPLEBASE00001".into()));
-        assert_eq!(run(&path, &[with_keys])[0].result, Ok(ProfileMerge::Unchanged));
+        assert_eq!(
+            static_keys_from_text(&creds, "base").map(|k| k.access_key_id),
+            Some("AKIAEXAMPLEBASE00001".into())
+        );
+        assert_eq!(
+            run(&path, &[with_keys])[0].result,
+            Ok(ProfileMerge::Unchanged)
+        );
 
         // SSO source + its session, and a process profile.
         let via = profile_def_from_text(CHAIN, "via-sso").unwrap();
         let proc_def = profile_def_from_text(CHAIN, "proc").unwrap();
-        let out = run(&path, &[job("via-sso", via.clone()), job("proc", proc_def.clone())]);
-        assert_eq!((&out[0].result, &out[1].result), (&Ok(ProfileMerge::Added), &Ok(ProfileMerge::Added)));
+        let out = run(
+            &path,
+            &[job("via-sso", via.clone()), job("proc", proc_def.clone())],
+        );
+        assert_eq!(
+            (&out[0].result, &out[1].result),
+            (&Ok(ProfileMerge::Added), &Ok(ProfileMerge::Added))
+        );
         let config = std::fs::read_to_string(&path).unwrap();
         assert_eq!(profile_def_from_text(&config, "via-sso"), Some(via));
         assert_eq!(profile_def_from_text(&config, "proc"), Some(proc_def));
@@ -2520,7 +2626,8 @@ source_profile = nowhere
         broken.sources.clear();
         assert!(merge_profile_def("", "admin", &broken).is_err());
         let mut evil = admin;
-        evil.profile.insert("credential_process".into(), "x\n[profile evil]".into());
+        evil.profile
+            .insert("credential_process".into(), "x\n[profile evil]".into());
         assert!(merge_profile_def("", "admin", &evil).is_err());
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
@@ -2547,19 +2654,42 @@ sso_registration_scopes = sso:account:access
 ";
         std::fs::write(&path, original).unwrap();
         // Append-only (not managed here): a conflict, nothing written.
-        assert!(matches!(run(&path, &[job("yahagi-admin", def())])[0].result, Ok(ProfileMerge::Conflict(_))));
+        assert!(matches!(
+            run(&path, &[job("yahagi-admin", def())])[0].result,
+            Ok(ProfileMerge::Conflict(_))
+        ));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         // Managed: rewritten, other keys / comments / sections untouched, backup kept.
         let mut managed = job("yahagi-admin", def());
         managed.replace = true;
-        assert_eq!(run(&path, &[managed.clone()])[0].result, Ok(ProfileMerge::Replaced));
+        assert_eq!(
+            run(&path, &[managed.clone()])[0].result,
+            Ok(ProfileMerge::Replaced)
+        );
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(profile_def_from_text(&text, "yahagi-admin"), Some(def()));
-        assert!(text.starts_with("# my notes\n[profile other]\nregion = us-east-1\n[profile yahagi-admin] # prod\n"), "{text}");
-        assert!(text.contains("cli_pager =\ns3 =\n  max_concurrent_requests = 10\n"), "{text}");
-        assert!(!text.contains("OldRole") && !text.contains(SYNC_MARKER), "{text}");
-        assert_eq!(std::fs::read_to_string(path.with_file_name("config.devdy.bak")).unwrap(), original);
-        assert_eq!(run(&path, &[managed])[0].result, Ok(ProfileMerge::Unchanged));
+        assert!(
+            text.starts_with(
+                "# my notes\n[profile other]\nregion = us-east-1\n[profile yahagi-admin] # prod\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("cli_pager =\ns3 =\n  max_concurrent_requests = 10\n"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("OldRole") && !text.contains(SYNC_MARKER),
+            "{text}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path.with_file_name("config.devdy.bak")).unwrap(),
+            original
+        );
+        assert_eq!(
+            run(&path, &[managed])[0].result,
+            Ok(ProfileMerge::Unchanged)
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 
@@ -2572,25 +2702,40 @@ sso_registration_scopes = sso:account:access
         std::fs::write(&path, "[profile malme]\nregion = ap-northeast-1\n").unwrap();
         let mut rotated = ProfileJob::from(&("malme".to_string(), static_def(), Some(keys())));
         // Not managed here: left alone.
-        assert_eq!(run(&path, &[rotated.clone()])[0].result, Ok(ProfileMerge::Conflict("credentials malme".into())));
+        assert_eq!(
+            run(&path, &[rotated.clone()])[0].result,
+            Ok(ProfileMerge::Conflict("credentials malme".into()))
+        );
         rotated.replace = true;
-        assert_eq!(run(&path, &[rotated.clone()])[0].result, Ok(ProfileMerge::Replaced));
+        assert_eq!(
+            run(&path, &[rotated.clone()])[0].result,
+            Ok(ProfileMerge::Replaced)
+        );
         let creds = std::fs::read_to_string(&cred_path).unwrap();
         assert!(creds.starts_with("[other]\naws_access_key_id = AKIAEXAMPLEOTHER0001\naws_secret_access_key = o\n[malme]\n"));
         assert!(static_keys_from_text(&creds, "malme") == Some(keys()));
         assert!(!creds.contains("stale"));
-        assert_eq!(std::fs::read_to_string(cred_path.with_file_name("credentials.devdy.bak")).unwrap(), old_creds);
+        assert_eq!(
+            std::fs::read_to_string(cred_path.with_file_name("credentials.devdy.bak")).unwrap(),
+            old_creds
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&cred_path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&cred_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         // A managed profile that became SSO there: the old keys go (they would win over SSO).
         let mut to_sso = job("malme", def());
         to_sso.replace = true;
         assert_eq!(run(&path, &[to_sso])[0].result, Ok(ProfileMerge::Replaced));
         let creds = std::fs::read_to_string(&cred_path).unwrap();
-        assert!(!creds.contains("[malme]") && creds.contains("[other]"), "{creds}");
+        assert!(
+            !creds.contains("[malme]") && creds.contains("[other]"),
+            "{creds}"
+        );
         let config = std::fs::read_to_string(&path).unwrap();
         assert_eq!(profile_def_from_text(&config, "malme"), Some(def()));
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
@@ -2620,11 +2765,16 @@ sso_registration_scopes = sso:account:access
         let text = "[a]\nregion = x\n[profile p]\nrole_arn = old\n  continued\nkeep = 1\n; note\n[b]\nk = v";
         let kv = BTreeMap::from([("region".to_string(), "eu".to_string())]);
         let out = rewrite_section(text, "profile", "p", MANAGED_PROFILE_KEYS, Some(&kv)).unwrap();
-        assert_eq!(out, "[a]\nregion = x\n[profile p]\nregion = eu\nkeep = 1\n; note\n[b]\nk = v");
+        assert_eq!(
+            out,
+            "[a]\nregion = x\n[profile p]\nregion = eu\nkeep = 1\n; note\n[b]\nk = v"
+        );
         let removed = rewrite_section(text, "profile", "p", &[], None).unwrap();
         assert_eq!(removed, "[a]\nregion = x\n; note\n[b]\nk = v");
         // Twice in the file: refused.
-        assert!(rewrite_section("[profile p]\n[profile p]\n", "profile", "p", &[], Some(&kv)).is_err());
+        assert!(
+            rewrite_section("[profile p]\n[profile p]\n", "profile", "p", &[], Some(&kv)).is_err()
+        );
     }
 
     #[test]
@@ -2632,16 +2782,31 @@ sso_registration_scopes = sso:account:access
         let path = scratch_config("alias");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "[default]\nregion = us-east-1\n").unwrap();
-        let theirs = profile_def_from_text(&SOURCE.replace("profile yahagi-admin", "default"), "default").expect("default sso");
+        let theirs = profile_def_from_text(
+            &SOURCE.replace("profile yahagi-admin", "default"),
+            "default",
+        )
+        .expect("default sso");
         // No alias: never written.
-        assert!(run(&path, &[job("default", theirs.clone())])[0].result.is_err());
+        assert!(run(&path, &[job("default", theirs.clone())])[0]
+            .result
+            .is_err());
         let mut j = job("default", theirs.clone());
         j.default_alias = Some(default_alias_for("Yahagi / Admin"));
         let out = run(&path, &[j.clone()]);
-        assert_eq!(out[0], JobOutcome { profile: "devdy-yahagi-admin".into(), result: Ok(ProfileMerge::Added) });
+        assert_eq!(
+            out[0],
+            JobOutcome {
+                profile: "devdy-yahagi-admin".into(),
+                result: Ok(ProfileMerge::Added)
+            }
+        );
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("[default]\nregion = us-east-1\n"));
-        assert_eq!(profile_def_from_text(&text, "devdy-yahagi-admin"), Some(theirs.clone()));
+        assert_eq!(
+            profile_def_from_text(&text, "devdy-yahagi-admin"),
+            Some(theirs.clone())
+        );
 
         // A role sourcing from `default`: the reference follows the alias.
         let role = AwsProfileDef {
@@ -2657,12 +2822,21 @@ sso_registration_scopes = sso:account:access
         assert_eq!(run(&path, &[r])[0].result, Ok(ProfileMerge::Added));
         let text = std::fs::read_to_string(&path).unwrap();
         let deploy = profile_def_from_text(&text, "deploy").unwrap();
-        assert_eq!(deploy.profile.get("source_profile").map(String::as_str), Some("devdy-yahagi-admin"));
+        assert_eq!(
+            deploy.profile.get("source_profile").map(String::as_str),
+            Some("devdy-yahagi-admin")
+        );
 
         // This machine's default is exactly theirs: kept as `default`, nothing written.
         let same = SOURCE.replace("profile yahagi-admin", "default");
         std::fs::write(&path, &same).unwrap();
-        assert_eq!(run(&path, &[j])[0], JobOutcome { profile: "default".into(), result: Ok(ProfileMerge::Unchanged) });
+        assert_eq!(
+            run(&path, &[j])[0],
+            JobOutcome {
+                profile: "default".into(),
+                result: Ok(ProfileMerge::Unchanged)
+            }
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), same);
         assert_eq!(default_alias_for("  "), "devdy-default");
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());

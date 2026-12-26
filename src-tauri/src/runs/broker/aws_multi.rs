@@ -109,7 +109,9 @@ pub enum MultiOutcome {
     /// Nothing explicit to generate (no `DEVDY_AWS_ACCOUNTS`, no matching
     /// literal): old single-account response, plus the literals that matched
     /// no enabled account.
-    Single { unmatched: Vec<String> },
+    Single {
+        unmatched: Vec<String>,
+    },
     Multi(AwsMultiPlan),
 }
 
@@ -121,7 +123,8 @@ pub fn valid_profile_name(name: &str) -> bool {
     !b.is_empty()
         && b.len() <= 64
         && b[0].is_ascii_alphanumeric()
-        && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'@' | b'+' | b'-'))
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'@' | b'+' | b'-'))
         && name != "default"
 }
 
@@ -141,9 +144,14 @@ pub async fn plan_aws_multi(db: &Db, req: &BrokerRequest) -> Result<Option<Multi
 }
 
 /// Pure core of [`plan_aws_multi`] over a loaded account list.
-fn build_plan(all: &[AwsRuntimeMetadata], default_id: Option<&str>, req: &BrokerRequest) -> Result<MultiOutcome, String> {
+fn build_plan(
+    all: &[AwsRuntimeMetadata],
+    default_id: Option<&str>,
+    req: &BrokerRequest,
+) -> Result<MultiOutcome, String> {
     let pick = |sel: &str| -> Result<usize, String> {
-        token::pick_aws_index(all, default_id, Some(sel))?.ok_or_else(|| format!("{}: no AWS account enabled", token::UNKNOWN_CLOUD_ACCOUNT))
+        token::pick_aws_index(all, default_id, Some(sel))?
+            .ok_or_else(|| format!("{}: no AWS account enabled", token::UNKNOWN_CLOUD_ACCOUNT))
     };
     let explicit: Vec<&str> = req.aws_accounts.iter().filter_map(|s| trimmed(s)).collect();
     let single_sel = req.aws_account.as_deref().and_then(trimmed);
@@ -181,7 +189,11 @@ fn build_plan(all: &[AwsRuntimeMetadata], default_id: Option<&str>, req: &Broker
                 add(&mut order, i);
             }
             // No AWS account at all: nothing to generate (Azure-only project).
-            None => return Ok(MultiOutcome::Single { unmatched: Vec::new() }),
+            None => {
+                return Ok(MultiOutcome::Single {
+                    unmatched: Vec::new(),
+                })
+            }
         }
     }
 
@@ -197,7 +209,9 @@ fn build_plan(all: &[AwsRuntimeMetadata], default_id: Option<&str>, req: &Broker
             ));
         }
         let Some(sel) = trimmed(&alias.account) else {
-            return Err(format!("{AWS_INVALID_PROFILE_NAME}: \"{name}\" has no account"));
+            return Err(format!(
+                "{AWS_INVALID_PROFILE_NAME}: \"{name}\" has no account"
+            ));
         };
         let pos = add(&mut order, pick(sel)?);
         match names.iter().find(|(n, _, _)| n == name) {
@@ -213,7 +227,12 @@ fn build_plan(all: &[AwsRuntimeMetadata], default_id: Option<&str>, req: &Broker
     let mut unmatched: Vec<String> = Vec::new();
     let mut matched_literals = 0usize;
     let mut seen: Vec<&str> = Vec::new();
-    for lit in req.aws_tf_profiles.iter().take(MAX_TF_PROFILES).filter_map(|s| trimmed(s)) {
+    for lit in req
+        .aws_tf_profiles
+        .iter()
+        .take(MAX_TF_PROFILES)
+        .filter_map(|s| trimmed(s))
+    {
         if seen.contains(&lit) {
             continue;
         }
@@ -257,7 +276,11 @@ fn build_plan(all: &[AwsRuntimeMetadata], default_id: Option<&str>, req: &Broker
         let mut cands: Vec<(String, usize)> = Vec::new();
         for (pos, &i) in order.iter().enumerate() {
             let a = &all[i];
-            let raw = if level == 3 { Some(a.account_label.as_str()) } else { a.profile_name.as_deref() };
+            let raw = if level == 3 {
+                Some(a.account_label.as_str())
+            } else {
+                a.profile_name.as_deref()
+            };
             if let Some(n) = raw.map(str::trim).filter(|n| valid_profile_name(n)) {
                 cands.push((n.to_string(), pos));
             }
@@ -280,7 +303,10 @@ fn build_plan(all: &[AwsRuntimeMetadata], default_id: Option<&str>, req: &Broker
 
     // 6. Every region that reaches the INI must pass the whitelist.
     let accounts: Vec<AwsRuntimeMetadata> = order.iter().map(|&i| all[i].clone()).collect();
-    if let Some(bad) = accounts.iter().find(|a| !crate::aws_sandbox::valid_aws_region(&a.region)) {
+    if let Some(bad) = accounts
+        .iter()
+        .find(|a| !crate::aws_sandbox::valid_aws_region(&a.region))
+    {
         return Err(format!(
             "{AWS_INVALID_REGION}: account \"{}\" has an invalid region — fix it in Devdy → Settings → AWS",
             bad.account_label
@@ -288,7 +314,10 @@ fn build_plan(all: &[AwsRuntimeMetadata], default_id: Option<&str>, req: &Broker
     }
 
     names.sort_by_key(|(_, pos, level)| (*pos, *level));
-    let profiles = names.into_iter().map(|(name, index, _)| AwsMultiProfile { name, index }).collect();
+    let profiles = names
+        .into_iter()
+        .map(|(name, index, _)| AwsMultiProfile { name, index })
+        .collect();
     Ok(MultiOutcome::Multi(AwsMultiPlan {
         accounts,
         profiles,
@@ -319,10 +348,12 @@ pub fn ask_suffix(plan: &AwsMultiPlan) -> String {
 pub fn audit_accounts(plan: &AwsMultiPlan) -> Vec<String> {
     plan.accounts
         .iter()
-        .map(|a| match a.account_id.as_deref().filter(|s| !s.is_empty()) {
-            Some(id) => format!("{}({id})", a.account_label),
-            None => a.account_label.clone(),
-        })
+        .map(
+            |a| match a.account_id.as_deref().filter(|s| !s.is_empty()) {
+                Some(id) => format!("{}({id})", a.account_label),
+                None => a.account_label.clone(),
+            },
+        )
         .collect()
 }
 
@@ -391,7 +422,11 @@ pub(crate) mod test_clock {
 
     pub(crate) fn advance_test_now(secs: i64) {
         let cur = TEST_NOW.load(Ordering::SeqCst);
-        let base = if cur == 0 { chrono::Utc::now().timestamp() } else { cur };
+        let base = if cur == 0 {
+            chrono::Utc::now().timestamp()
+        } else {
+            cur
+        };
         TEST_NOW.store(base + secs, Ordering::SeqCst);
     }
 
@@ -460,7 +495,12 @@ impl Drop for ConnState {
 /// a grant is either not created yet or already owned by the connection, so a
 /// processing future dropped at any await point never orphans one. Call after
 /// the last `.await` of the request.
-pub fn register_grant(conn: &mut ConnState, run_id: &str, project_id: &str, account_ids: Vec<String>) -> String {
+pub fn register_grant(
+    conn: &mut ConnState,
+    run_id: &str,
+    project_id: &str,
+    account_ids: Vec<String>,
+) -> String {
     use rand::RngCore;
     let mut bytes = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
@@ -472,7 +512,10 @@ pub fn register_grant(conn: &mut ConnState, run_id: &str, project_id: &str, acco
         created_at: now(),
         run_gone_at: None,
     };
-    aws_grants().lock().unwrap_or_else(|e| e.into_inner()).insert(grant.clone(), entry);
+    aws_grants()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(grant.clone(), entry);
     conn.grants.push(grant.clone());
     grant
 }
@@ -502,12 +545,20 @@ pub(crate) mod test_hooks {
     /// right before it resolves creds (after the grant mutex is released).
     pub(crate) fn gate(account_id: &str) -> Arc<Notify> {
         let n = Arc::new(Notify::new());
-        GATES.lock().unwrap().get_or_insert_with(HashMap::new).insert(account_id.into(), n.clone());
+        GATES
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert(account_id.into(), n.clone());
         n
     }
 
     pub(super) async fn before_resolve(account_id: &str) {
-        let n = GATES.lock().unwrap().as_mut().and_then(|m| m.remove(account_id));
+        let n = GATES
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|m| m.remove(account_id));
         if let Some(n) = n {
             n.notified().await;
         }
@@ -521,10 +572,23 @@ pub(crate) mod test_hooks {
 /// Serve one `credential_process` request: `aws_grant` + `aws_account_index` →
 /// short-lived creds. No policy, no prompt (the command was approved when the
 /// grant was made). Fail-closed on every check; reasons carry no secret.
-pub async fn process_cred(req: &BrokerRequest, db: &Db, resolver: &dyn ApproverResolver, app: Option<&AppHandle>) -> BrokerResponse {
-    let session_ended = || format!("{AWS_MULTI_SESSION}: credential session ended (the terraform command finished)");
+pub async fn process_cred(
+    req: &BrokerRequest,
+    db: &Db,
+    resolver: &dyn ApproverResolver,
+    app: Option<&AppHandle>,
+) -> BrokerResponse {
+    let session_ended = || {
+        format!("{AWS_MULTI_SESSION}: credential session ended (the terraform command finished)")
+    };
     let deny = |run: &str, label: &str, reason: String| {
-        audit::audit_request(run, "terraform-aws", &["cred".into(), label.into()], "deny", Some(&reason));
+        audit::audit_request(
+            run,
+            "terraform-aws",
+            &["cred".into(), label.into()],
+            "deny",
+            Some(&reason),
+        );
         BrokerResponse::deny(reason)
     };
     let Some(grant_id) = req.aws_grant.as_deref().filter(|g| !g.is_empty()) else {
@@ -554,14 +618,22 @@ pub async fn process_cred(req: &BrokerRequest, db: &Db, resolver: &dyn ApproverR
             return Err(session_ended());
         };
         if g.project_id != req.project_id {
-            return Err(format!("{AWS_MULTI_SESSION}: credential session belongs to another project"));
+            return Err(format!(
+                "{AWS_MULTI_SESSION}: credential session belongs to another project"
+            ));
         }
-        let Some(account_id) = req.aws_account_index.and_then(|i| g.account_ids.get(i)).cloned() else {
+        let Some(account_id) = req
+            .aws_account_index
+            .and_then(|i| g.account_ids.get(i))
+            .cloned()
+        else {
             return Err(format!("{AWS_MULTI_SESSION}: unknown account index"));
         };
         if expired(t, g.created_at, GRANT_MAX_AGE) {
             map.remove(grant_id);
-            return Err(format!("{AWS_MULTI_SESSION}: credential session too old — run the terraform command again"));
+            return Err(format!(
+                "{AWS_MULTI_SESSION}: credential session too old — run the terraform command again"
+            ));
         }
         if live_project.as_deref() != Some(g.project_id.as_str()) && g.run_gone_at.is_none() {
             // Fallback in case the guard's Drop hook did not run.
@@ -570,7 +642,9 @@ pub async fn process_cred(req: &BrokerRequest, db: &Db, resolver: &dyn ApproverR
         if let Some(gone) = g.run_gone_at {
             if expired(t, gone, RUN_GONE_GRACE) {
                 map.remove(grant_id);
-                return Err(format!("{AWS_MULTI_SESSION}: run ended — the credential session is closed"));
+                return Err(format!(
+                    "{AWS_MULTI_SESSION}: run ended — the credential session is closed"
+                ));
             }
         }
         Ok((g.run_id.clone(), account_id))
@@ -586,7 +660,11 @@ pub async fn process_cred(req: &BrokerRequest, db: &Db, resolver: &dyn ApproverR
         Err(_) => return deny(&run_id, "?", "AWS credential resolve error".into()),
     };
     let Some(meta) = accounts.into_iter().find(|a| a.id == account_id) else {
-        return deny(&run_id, "?", format!("{AWS_MULTI_SESSION}: the AWS account is no longer enabled for this project"));
+        return deny(
+            &run_id,
+            "?",
+            format!("{AWS_MULTI_SESSION}: the AWS account is no longer enabled for this project"),
+        );
     };
     let label = meta.account_label.clone();
 
@@ -596,7 +674,13 @@ pub async fn process_cred(req: &BrokerRequest, db: &Db, resolver: &dyn ApproverR
     // The grant mutex is not held here (never across an await).
     match token::resolve_aws_credentials_for_project(db, &req.project_id, Some(&account_id)).await {
         Ok(Some(c)) if c.access_key_id.is_some() && c.secret_access_key.is_some() => {
-            audit::audit_request(&run_id, "terraform-aws", &["cred".into(), label], "allow", None);
+            audit::audit_request(
+                &run_id,
+                "terraform-aws",
+                &["cred".into(), label],
+                "allow",
+                None,
+            );
             BrokerResponse {
                 decision: "allow".into(),
                 aws_access_key_id: c.access_key_id,
@@ -629,7 +713,13 @@ pub async fn process_cred(req: &BrokerRequest, db: &Db, resolver: &dyn ApproverR
 mod tests {
     use super::*;
 
-    fn meta(id: &str, label: &str, acct: &str, profile: Option<&str>, region: &str) -> AwsRuntimeMetadata {
+    fn meta(
+        id: &str,
+        label: &str,
+        acct: &str,
+        profile: Option<&str>,
+        region: &str,
+    ) -> AwsRuntimeMetadata {
         AwsRuntimeMetadata {
             id: id.into(),
             account_label: label.into(),
@@ -651,8 +741,20 @@ mod tests {
 
     fn two() -> Vec<AwsRuntimeMetadata> {
         vec![
-            meta("a1", "mgmt", "111111111111", Some("111111111111_malme-sso-ps-admin"), "ap-northeast-1"),
-            meta("a2", "log", "222222222222", Some("chemico-log"), "ap-northeast-1"),
+            meta(
+                "a1",
+                "mgmt",
+                "111111111111",
+                Some("111111111111_malme-sso-ps-admin"),
+                "ap-northeast-1",
+            ),
+            meta(
+                "a2",
+                "log",
+                "222222222222",
+                Some("chemico-log"),
+                "ap-northeast-1",
+            ),
         ]
     }
 
@@ -664,15 +766,33 @@ mod tests {
     }
 
     fn names(p: &AwsMultiPlan) -> Vec<(String, usize)> {
-        p.profiles.iter().map(|x| (x.name.clone(), x.index)).collect()
+        p.profiles
+            .iter()
+            .map(|x| (x.name.clone(), x.index))
+            .collect()
     }
 
     #[test]
     fn profile_name_rules() {
-        for ok in ["mgmt", "chemico-log-admin", "111111111111_malme-sso-ps-admin", "a.b@c+d", &"x".repeat(64)] {
+        for ok in [
+            "mgmt",
+            "chemico-log-admin",
+            "111111111111_malme-sso-ps-admin",
+            "a.b@c+d",
+            &"x".repeat(64),
+        ] {
             assert!(valid_profile_name(ok), "{ok}");
         }
-        for bad in ["", "default", "My Prod", "a]b", "a;b", "a\nb", "-x", &"x".repeat(65)] {
+        for bad in [
+            "",
+            "default",
+            "My Prod",
+            "a]b",
+            "a;b",
+            "a\nb",
+            "-x",
+            &"x".repeat(65),
+        ] {
             assert!(!valid_profile_name(bad), "{bad:?}");
         }
     }
@@ -688,7 +808,10 @@ mod tests {
             )
             .unwrap(),
         );
-        assert_eq!(p.accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["a1", "a2"]);
+        assert_eq!(
+            p.accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["a1", "a2"]
+        );
         assert_eq!(
             names(&p),
             vec![
@@ -705,7 +828,13 @@ mod tests {
     #[test]
     fn none_when_no_env_and_no_match() {
         let all = two();
-        match build_plan(&all, Some("a1"), &req(serde_json::json!({"aws_tf_profiles": ["nope", "My Prod", "default"]}))).unwrap() {
+        match build_plan(
+            &all,
+            Some("a1"),
+            &req(serde_json::json!({"aws_tf_profiles": ["nope", "My Prod", "default"]})),
+        )
+        .unwrap()
+        {
             MultiOutcome::Single { unmatched } => assert_eq!(unmatched, vec!["nope".to_string()]),
             MultiOutcome::Multi(_) => panic!("expected single"),
         }
@@ -714,7 +843,14 @@ mod tests {
     #[test]
     fn literal_match_enables_multi() {
         let all = two();
-        let p = multi(build_plan(&all, Some("a1"), &req(serde_json::json!({"aws_tf_profiles": ["chemico-log", "other"]}))).unwrap());
+        let p = multi(
+            build_plan(
+                &all,
+                Some("a1"),
+                &req(serde_json::json!({"aws_tf_profiles": ["chemico-log", "other"]})),
+            )
+            .unwrap(),
+        );
         assert_eq!(p.accounts.len(), 2);
         assert_eq!(p.unmatched_profiles, vec!["other".to_string()]);
         assert!(names(&p).contains(&("chemico-log".into(), 1)));
@@ -724,10 +860,23 @@ mod tests {
     fn autogen_collision_drops_with_warning() {
         // Label of A equals the linked profile name of B.
         let all = vec![
-            meta("a1", "shared", "111111111111", Some("a-prof"), "ap-northeast-1"),
+            meta(
+                "a1",
+                "shared",
+                "111111111111",
+                Some("a-prof"),
+                "ap-northeast-1",
+            ),
             meta("a2", "b", "222222222222", Some("shared"), "ap-northeast-1"),
         ];
-        let p = multi(build_plan(&all, Some("a1"), &req(serde_json::json!({"aws_accounts": ["a1", "a2"]}))).unwrap());
+        let p = multi(
+            build_plan(
+                &all,
+                Some("a1"),
+                &req(serde_json::json!({"aws_accounts": ["a1", "a2"]})),
+            )
+            .unwrap(),
+        );
         // Level 3 "shared" (A) wins over level 4 "shared" (B): no clash on one level.
         assert!(names(&p).contains(&("shared".into(), 0)));
         assert!(!names(&p).contains(&("shared".into(), 1)));
@@ -736,7 +885,14 @@ mod tests {
             meta("a1", "dup", "111111111111", None, "ap-northeast-1"),
             meta("a2", "dup", "222222222222", None, "ap-northeast-1"),
         ];
-        let p = multi(build_plan(&all, Some("a1"), &req(serde_json::json!({"aws_accounts": ["a1", "a2"]}))).unwrap());
+        let p = multi(
+            build_plan(
+                &all,
+                Some("a1"),
+                &req(serde_json::json!({"aws_accounts": ["a1", "a2"]})),
+            )
+            .unwrap(),
+        );
         assert!(names(&p).iter().all(|(n, _)| n != "dup"));
         assert_eq!(p.warnings.len(), 1);
     }
@@ -745,28 +901,79 @@ mod tests {
     fn deny_codes() {
         let all = two();
         let e = |j: serde_json::Value| build_plan(&all, Some("a1"), &req(j)).err().unwrap();
-        assert!(e(serde_json::json!({"aws_accounts": ["mgmt", "nobody"]})).starts_with(token::UNKNOWN_CLOUD_ACCOUNT));
-        assert!(e(serde_json::json!({"aws_accounts": ["mgmt"], "aws_account": "log"})).starts_with(AWS_ACCOUNT_CONFLICT));
+        assert!(e(serde_json::json!({"aws_accounts": ["mgmt", "nobody"]}))
+            .starts_with(token::UNKNOWN_CLOUD_ACCOUNT));
+        assert!(
+            e(serde_json::json!({"aws_accounts": ["mgmt"], "aws_account": "log"}))
+                .starts_with(AWS_ACCOUNT_CONFLICT)
+        );
         assert!(e(serde_json::json!({"aws_accounts": ["mgmt"], "aws_profile_aliases": [{"profile": "default", "account": "log"}]})).starts_with(AWS_INVALID_PROFILE_NAME));
         assert!(e(serde_json::json!({"aws_accounts": ["mgmt"], "aws_profile_aliases": [{"profile": "a b", "account": "log"}]})).starts_with(AWS_INVALID_PROFILE_NAME));
         assert!(e(serde_json::json!({"aws_accounts": ["mgmt"], "aws_profile_aliases": [{"profile": "x", "account": "log"}, {"profile": "x", "account": "mgmt"}]}))
             .starts_with(AWS_PROFILE_CONFLICT));
         // Same account on both sides of DEVDY_AWS_ACCOUNT / first entry is fine.
-        assert!(build_plan(&all, Some("a1"), &req(serde_json::json!({"aws_accounts": ["mgmt"], "aws_account": "111111111111"}))).is_ok());
-        let many: Vec<AwsRuntimeMetadata> = (0..9).map(|i| meta(&format!("a{i}"), &format!("l{i}"), &format!("10000000000{i}"), None, "ap-northeast-1")).collect();
+        assert!(build_plan(
+            &all,
+            Some("a1"),
+            &req(serde_json::json!({"aws_accounts": ["mgmt"], "aws_account": "111111111111"}))
+        )
+        .is_ok());
+        let many: Vec<AwsRuntimeMetadata> = (0..9)
+            .map(|i| {
+                meta(
+                    &format!("a{i}"),
+                    &format!("l{i}"),
+                    &format!("10000000000{i}"),
+                    None,
+                    "ap-northeast-1",
+                )
+            })
+            .collect();
         let sels: Vec<String> = (0..9).map(|i| format!("l{i}")).collect();
-        assert!(build_plan(&many, Some("a0"), &req(serde_json::json!({"aws_accounts": sels}))).err().unwrap().starts_with(AWS_TOO_MANY_ACCOUNTS));
-        let bad = vec![meta("a1", "mgmt", "111111111111", None, "ap-1\ncredential_process = x")];
-        let err = build_plan(&bad, Some("a1"), &req(serde_json::json!({"aws_accounts": ["mgmt"]}))).err().unwrap();
-        assert!(err.starts_with(AWS_INVALID_REGION) && err.contains("\"mgmt\"") && !err.contains("credential_process"), "{err}");
+        assert!(build_plan(
+            &many,
+            Some("a0"),
+            &req(serde_json::json!({"aws_accounts": sels}))
+        )
+        .err()
+        .unwrap()
+        .starts_with(AWS_TOO_MANY_ACCOUNTS));
+        let bad = vec![meta(
+            "a1",
+            "mgmt",
+            "111111111111",
+            None,
+            "ap-1\ncredential_process = x",
+        )];
+        let err = build_plan(
+            &bad,
+            Some("a1"),
+            &req(serde_json::json!({"aws_accounts": ["mgmt"]})),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            err.starts_with(AWS_INVALID_REGION)
+                && err.contains("\"mgmt\"")
+                && !err.contains("credential_process"),
+            "{err}"
+        );
     }
 
     #[test]
     fn default_follows_single_selector_without_env() {
         let all = two();
-        let p = multi(build_plan(&all, Some("a1"), &req(serde_json::json!({"aws_account": "log", "aws_tf_profiles": ["mgmt"]}))).unwrap());
+        let p = multi(
+            build_plan(
+                &all,
+                Some("a1"),
+                &req(serde_json::json!({"aws_account": "log", "aws_tf_profiles": ["mgmt"]})),
+            )
+            .unwrap(),
+        );
         assert_eq!(p.accounts[0].id, "a2");
-        assert!(ask_suffix(&p).starts_with("as AWS accounts \"log\" (222222222222) [default], \"mgmt\""));
+        assert!(ask_suffix(&p)
+            .starts_with("as AWS accounts \"log\" (222222222222) [default], \"mgmt\""));
     }
 
     #[test]

@@ -112,8 +112,10 @@ pub fn rank_todos<Tz: TimeZone>(
             }
         })
     });
-    let pairs: Vec<(score::Ranked, i64)> =
-        ranked.iter().map(|(t, r, _)| (r.clone(), t.position)).collect();
+    let pairs: Vec<(score::Ranked, i64)> = ranked
+        .iter()
+        .map(|(t, r, _)| (r.clone(), t.position))
+        .collect();
     let top = score::top(&pairs)
         .into_iter()
         .map(|i| ranked[i].0.id.clone())
@@ -137,7 +139,11 @@ where
     Tz::Offset: std::fmt::Display,
 {
     let tz = now.timezone();
-    let Ranking { rows, top, calibration } = rank_todos(todos, &now, wh, samples);
+    let Ranking {
+        rows,
+        top,
+        calibration,
+    } = rank_todos(todos, &now, wh, samples);
     let items = rows
         .into_iter()
         .map(|(todo, r)| BoardItem {
@@ -189,7 +195,12 @@ pub async fn focus_board(db: State<'_, Db>) -> Result<Board, String> {
 /// The board at this instant (`focus_board`).
 pub async fn load_board(db: &Db) -> Result<Board, String> {
     let (settings, todos, samples) = board_inputs(db).await?;
-    Ok(build_board(todos, chrono::Local::now(), &settings.work_hours(), &samples))
+    Ok(build_board(
+        todos,
+        chrono::Local::now(),
+        &settings.work_hours(),
+        &samples,
+    ))
 }
 
 /// The todo a reminder click asked to open, once (the Focus window reads it
@@ -278,13 +289,24 @@ mod tests {
         let plain = todo("plain", 6);
 
         let b = build_board(
-            vec![plain, done_old, today, snoozed, done_legacy, overdue, done_new],
+            vec![
+                plain,
+                done_old,
+                today,
+                snoozed,
+                done_legacy,
+                overdue,
+                done_new,
+            ],
             now,
             &WorkHours::default(),
             &[],
         );
-        let ids: Vec<(&str, Bucket)> =
-            b.items.iter().map(|i| (i.todo.id.as_str(), i.bucket)).collect();
+        let ids: Vec<(&str, Bucket)> = b
+            .items
+            .iter()
+            .map(|i| (i.todo.id.as_str(), i.bucket))
+            .collect();
         assert_eq!(
             ids,
             vec![
@@ -298,7 +320,10 @@ mod tests {
         assert_eq!(b.top, vec!["overdue", "today", "plain"]);
         assert_eq!(b.now, "2026-10-28T11:00:00+07:00");
         let today = &b.items[1];
-        assert_eq!(today.effective_due.as_deref(), Some("2026-10-28T15:00:00+07:00"));
+        assert_eq!(
+            today.effective_due.as_deref(),
+            Some("2026-10-28T15:00:00+07:00")
+        );
         assert_eq!(today.start_by.as_deref(), Some("2026-10-28T14:15:00+07:00"));
         // 240 working minutes left − 30 estimate − 15 aging (created 10:00).
         assert_eq!(today.score, 240 - 30 - 15);
@@ -316,5 +341,4 @@ mod tests {
         assert_eq!((b.calibration.factor, b.calibration.samples), (1.5, 6));
         assert_eq!(b.items[0].effective_estimate_min, 90);
     }
-
 }

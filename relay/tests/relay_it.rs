@@ -23,7 +23,11 @@ async fn start_relay() -> String {
     start_relay_with(Duration::from_secs(15), Duration::from_secs(45), 1000).await
 }
 
-async fn start_relay_with(ping_interval: Duration, peer_liveness_timeout: Duration, rate_limit_max: u32) -> String {
+async fn start_relay_with(
+    ping_interval: Duration,
+    peer_liveness_timeout: Duration,
+    rate_limit_max: u32,
+) -> String {
     let config = Config {
         bind: "127.0.0.1:0".to_string(),
         host_token: TEST_TOKEN.to_string(),
@@ -88,10 +92,17 @@ async fn register_host(url: &str) -> Ws {
 
 /// Host listens on `code`; returns the room id the next join will get.
 async fn listen(host: &mut Ws, code: &str) -> String {
-    send(host, json!({ "t": "create_pair", "pair_code": code, "persistent": true })).await;
+    send(
+        host,
+        json!({ "t": "create_pair", "pair_code": code, "persistent": true }),
+    )
+    .await;
     let rr = recv_json(host).await.expect("ack for create_pair");
     assert_eq!(rr["t"], "room_ready");
-    assert_eq!(rr["code"], "armed", "the ack is marked so the host ignores it");
+    assert_eq!(
+        rr["code"], "armed",
+        "the ack is marked so the host ignores it"
+    );
     rr["room_id"].as_str().expect("room_id string").to_string()
 }
 
@@ -116,7 +127,11 @@ async fn register_ok_and_bad_token_closes() {
     let _host = register_host(&url).await;
 
     let mut bad = connect(&url).await;
-    send(&mut bad, json!({ "t": "register_host", "device_id": "x", "auth_token": "nope" })).await;
+    send(
+        &mut bad,
+        json!({ "t": "register_host", "device_id": "x", "auth_token": "nope" }),
+    )
+    .await;
     let err = recv_json(&mut bad).await.expect("error frame");
     assert_eq!(err["code"], "auth_failed");
     assert!(recv_json(&mut bad).await.is_none(), "connection closed");
@@ -140,12 +155,20 @@ async fn join_uses_the_armed_room_id_and_routes_both_ways() {
     assert_eq!(room, armed);
 
     // Data routes immediately — no handshake_done gate.
-    send(&mut ctrl, json!({ "t": "cmd", "room_id": room, "cipher": "AAA", "seq": 1 })).await;
+    send(
+        &mut ctrl,
+        json!({ "t": "cmd", "room_id": room, "cipher": "AAA", "seq": 1 }),
+    )
+    .await;
     let got = recv_json(&mut host).await.expect("host gets cmd");
     assert_eq!(got["t"], "cmd");
     assert_eq!(got["cipher"], "AAA");
 
-    send(&mut host, json!({ "t": "stream", "room_id": room, "cipher": "BBB", "seq": 1 })).await;
+    send(
+        &mut host,
+        json!({ "t": "stream", "room_id": room, "cipher": "BBB", "seq": 1 }),
+    )
+    .await;
     let got = recv_json(&mut ctrl).await.expect("controller gets stream");
     assert_eq!(got["cipher"], "BBB");
 }
@@ -154,7 +177,11 @@ async fn join_uses_the_armed_room_id_and_routes_both_ways() {
 async fn data_to_an_unknown_room_is_refused() {
     let url = start_relay().await;
     let mut ctrl = connect(&url).await;
-    send(&mut ctrl, json!({ "t": "cmd", "room_id": "rm_nope", "cipher": "x" })).await;
+    send(
+        &mut ctrl,
+        json!({ "t": "cmd", "room_id": "rm_nope", "cipher": "x" }),
+    )
+    .await;
     let err = recv_json(&mut ctrl).await.expect("error");
     assert_eq!(err["code"], "room_not_found");
     assert_eq!(err["room_id"], "rm_nope");
@@ -173,7 +200,10 @@ async fn newer_controller_supersedes_the_older_one() {
     let o = recv_json(&mut old).await.expect("old controller told");
     assert_eq!(o["t"], "error");
     assert_eq!(o["code"], "superseded");
-    assert!(recv_json(&mut old).await.is_none(), "superseded socket is closed");
+    assert!(
+        recv_json(&mut old).await.is_none(),
+        "superseded socket is closed"
+    );
     let h1 = recv_json(&mut host).await.expect("host peer_left");
     assert_eq!(h1["t"], "peer_left");
     assert_eq!(h1["room_id"], room_a.as_str());
@@ -231,13 +261,17 @@ async fn new_host_socket_takes_over_a_stale_one() {
     // The host reconnected while its old socket is still open (half-open).
     let mut fresh = register_host(&url).await;
     listen(&mut fresh, "code-5").await;
-    let pl = recv_json(&mut ctrl).await.expect("controller told to re-join");
+    let pl = recv_json(&mut ctrl)
+        .await
+        .expect("controller told to re-join");
     assert_eq!(pl["t"], "peer_left");
 
     send(&mut ctrl, json!({ "t": "join", "pair_code": "code-5" })).await;
     let rr = recv_json(&mut ctrl).await.unwrap();
     assert_eq!(rr["t"], "room_ready");
-    let h = recv_json(&mut fresh).await.expect("the FRESH host gets the join");
+    let h = recv_json(&mut fresh)
+        .await
+        .expect("the FRESH host gets the join");
     assert_eq!(h["room_id"], rr["room_id"]);
     drop(stale);
 }
@@ -273,7 +307,10 @@ async fn legacy_resume_is_refused() {
     let url = start_relay().await;
     let mut ctrl = connect(&url).await;
     send(&mut ctrl, json!({ "t": "resume", "resume_token": "rt_x" })).await;
-    assert_eq!(recv_json(&mut ctrl).await.unwrap()["code"], "resume_invalid");
+    assert_eq!(
+        recv_json(&mut ctrl).await.unwrap()["code"],
+        "resume_invalid"
+    );
 }
 
 #[tokio::test]
@@ -285,7 +322,9 @@ async fn silent_controller_is_dropped_by_liveness() {
     // answers pings, exactly like a half-open socket.
     let (ctrl, room) = join(&url, &mut host, "code-7").await;
 
-    let pl = recv_within(&mut host, Duration::from_secs(5)).await.expect("peer_left");
+    let pl = recv_within(&mut host, Duration::from_secs(5))
+        .await
+        .expect("peer_left");
     assert_eq!(pl["t"], "peer_left");
     assert_eq!(pl["room_id"], room.as_str());
     drop(ctrl);
@@ -313,10 +352,16 @@ async fn data_frames_are_not_rate_limited() {
     listen(&mut host, "code-9").await;
     let (mut ctrl, room) = join(&url, &mut host, "code-9").await;
     for i in 0..50 {
-        send(&mut host, json!({ "t": "stream", "room_id": room, "cipher": "x", "seq": i })).await;
+        send(
+            &mut host,
+            json!({ "t": "stream", "room_id": room, "cipher": "x", "seq": i }),
+        )
+        .await;
     }
     for _ in 0..50 {
-        let f = recv_json(&mut ctrl).await.expect("every stream frame arrives");
+        let f = recv_json(&mut ctrl)
+            .await
+            .expect("every stream frame arrives");
         assert_eq!(f["t"], "stream");
     }
 }
@@ -326,13 +371,21 @@ async fn login_slot_is_tagged_and_survives_ending_the_session() {
     let url = start_relay().await;
     let mut host = register_host(&url).await;
     listen(&mut host, "session-code").await;
-    send(&mut host, json!({ "t": "create_pair", "pair_code": "devdy-login", "slot": "login" })).await;
+    send(
+        &mut host,
+        json!({ "t": "create_pair", "pair_code": "devdy-login", "slot": "login" }),
+    )
+    .await;
     let ack = recv_json(&mut host).await.unwrap();
     assert_eq!(ack["code"], "armed");
     assert_eq!(ack["slot"], "login");
 
     let mut ctrl = connect(&url).await;
-    send(&mut ctrl, json!({ "t": "join", "pair_code": "devdy-login" })).await;
+    send(
+        &mut ctrl,
+        json!({ "t": "join", "pair_code": "devdy-login" }),
+    )
+    .await;
     assert_eq!(recv_json(&mut ctrl).await.unwrap()["t"], "room_ready");
     let h = recv_json(&mut host).await.unwrap();
     assert_eq!(h["t"], "room_ready");
@@ -356,7 +409,10 @@ async fn register_listed_host(url: &str, device_id: &str, alias: &str) -> Ws {
         }),
     )
     .await;
-    assert_eq!(recv_json(&mut ws).await.expect("register ack")["t"], "control");
+    assert_eq!(
+        recv_json(&mut ws).await.expect("register ack")["t"],
+        "control"
+    );
     ws
 }
 
@@ -413,8 +469,18 @@ async fn list_hosts_returns_only_other_listed_hosts() {
 async fn re_register_without_presence_unlists() {
     let url = start_relay().await;
     let mut a = register_listed_host(&url, "dev-a", "air").await;
-    assert_eq!(list_hosts(&url, TEST_TOKEN, None).await["hosts"].as_array().unwrap().len(), 1);
-    send(&mut a, json!({ "t": "register_host", "device_id": "dev-a", "auth_token": TEST_TOKEN })).await;
+    assert_eq!(
+        list_hosts(&url, TEST_TOKEN, None).await["hosts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    send(
+        &mut a,
+        json!({ "t": "register_host", "device_id": "dev-a", "auth_token": TEST_TOKEN }),
+    )
+    .await;
     assert_eq!(recv_json(&mut a).await.unwrap()["t"], "control");
     assert_eq!(list_hosts(&url, TEST_TOKEN, None).await["hosts"], json!([]));
 }
@@ -424,14 +490,22 @@ async fn sync_slot_join_never_supersedes_the_remote_session() {
     let url = start_relay().await;
     let mut host = register_listed_host(&url, "dev-a", "air").await;
     listen(&mut host, "session-code").await;
-    send(&mut host, json!({ "t": "create_pair", "pair_code": "devdy-sync-v1/dev-a", "slot": "sync" })).await;
+    send(
+        &mut host,
+        json!({ "t": "create_pair", "pair_code": "devdy-sync-v1/dev-a", "slot": "sync" }),
+    )
+    .await;
     assert_eq!(recv_json(&mut host).await.unwrap()["slot"], "sync");
 
     let (mut phone, session_room) = join(&url, &mut host, "session-code").await;
 
     // Another desktop pulls over the sync slot.
     let mut puller = connect(&url).await;
-    send(&mut puller, json!({ "t": "join", "pair_code": "devdy-sync-v1/dev-a" })).await;
+    send(
+        &mut puller,
+        json!({ "t": "join", "pair_code": "devdy-sync-v1/dev-a" }),
+    )
+    .await;
     let pr = recv_json(&mut puller).await.unwrap();
     assert_eq!(pr["t"], "room_ready");
     let sync_room = pr["room_id"].as_str().unwrap().to_string();
@@ -441,10 +515,23 @@ async fn sync_slot_join_never_supersedes_the_remote_session() {
     assert_ne!(sync_room, session_room);
 
     // The phone was not told anything and still routes both ways.
-    assert!(recv_within(&mut phone, Duration::from_millis(300)).await.is_none(), "phone not superseded");
-    send(&mut phone, json!({ "t": "cmd", "room_id": session_room, "cipher": "P" })).await;
+    assert!(
+        recv_within(&mut phone, Duration::from_millis(300))
+            .await
+            .is_none(),
+        "phone not superseded"
+    );
+    send(
+        &mut phone,
+        json!({ "t": "cmd", "room_id": session_room, "cipher": "P" }),
+    )
+    .await;
     assert_eq!(recv_json(&mut host).await.unwrap()["cipher"], "P");
-    send(&mut host, json!({ "t": "stream", "room_id": sync_room, "cipher": "S" })).await;
+    send(
+        &mut host,
+        json!({ "t": "stream", "room_id": sync_room, "cipher": "S" }),
+    )
+    .await;
     assert_eq!(recv_json(&mut puller).await.unwrap()["cipher"], "S");
 
     // The pull ending leaves the session alone.
@@ -452,7 +539,11 @@ async fn sync_slot_join_never_supersedes_the_remote_session() {
     let pl = recv_json(&mut host).await.unwrap();
     assert_eq!(pl["t"], "peer_left");
     assert_eq!(pl["room_id"], sync_room.as_str());
-    send(&mut host, json!({ "t": "stream", "room_id": session_room, "cipher": "Q" })).await;
+    send(
+        &mut host,
+        json!({ "t": "stream", "room_id": session_room, "cipher": "Q" }),
+    )
+    .await;
     assert_eq!(recv_json(&mut phone).await.unwrap()["cipher"], "Q");
 }
 
@@ -504,7 +595,13 @@ async fn a_listed_alias_taken_by_another_device_is_a_warning() {
     assert_eq!(warn["t"], "error");
     assert_eq!(warn["code"], "alias_conflict");
     assert_eq!(warn["alias"], "mac mini");
-    assert_eq!(list_hosts(&url, TEST_TOKEN, None).await["hosts"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        list_hosts(&url, TEST_TOKEN, None).await["hosts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     // Renaming away clears it: a plain ack, no warning.
     send(
         &mut b,
@@ -513,20 +610,30 @@ async fn a_listed_alias_taken_by_another_device_is_a_warning() {
     )
     .await;
     assert_eq!(recv_json(&mut b).await.unwrap()["t"], "control");
-    assert!(recv_within(&mut b, Duration::from_millis(300)).await.is_none());
+    assert!(recv_within(&mut b, Duration::from_millis(300))
+        .await
+        .is_none());
 }
 
 #[tokio::test]
 async fn a_host_whose_sync_listen_is_taken_over_is_told() {
     let url = start_relay().await;
     let (mut a, _) = register_instance(&url, "dev-s", "run-1", "air").await;
-    send(&mut a, json!({ "t": "create_pair", "pair_code": "sync-s", "slot": "sync" })).await;
+    send(
+        &mut a,
+        json!({ "t": "create_pair", "pair_code": "sync-s", "slot": "sync" }),
+    )
+    .await;
     assert_eq!(recv_json(&mut a).await.unwrap()["code"], "armed");
 
     // An older app on another machine with the same device id (no instance id)
     // arms the same code, then quits.
     let mut b = register_host(&url).await;
-    send(&mut b, json!({ "t": "create_pair", "pair_code": "sync-s", "slot": "sync" })).await;
+    send(
+        &mut b,
+        json!({ "t": "create_pair", "pair_code": "sync-s", "slot": "sync" }),
+    )
+    .await;
     assert_eq!(recv_json(&mut b).await.unwrap()["code"], "armed");
     let lost = recv_json(&mut a).await.expect("a is told");
     assert_eq!(lost["t"], "error");
@@ -537,9 +644,16 @@ async fn a_host_whose_sync_listen_is_taken_over_is_told() {
 
     let mut puller = connect(&url).await;
     send(&mut puller, json!({ "t": "join", "pair_code": "sync-s" })).await;
-    assert_eq!(recv_json(&mut puller).await.unwrap()["code"], "pair_invalid");
+    assert_eq!(
+        recv_json(&mut puller).await.unwrap()["code"],
+        "pair_invalid"
+    );
     // A arms again: pulls reach it.
-    send(&mut a, json!({ "t": "create_pair", "pair_code": "sync-s", "slot": "sync" })).await;
+    send(
+        &mut a,
+        json!({ "t": "create_pair", "pair_code": "sync-s", "slot": "sync" }),
+    )
+    .await;
     assert_eq!(recv_json(&mut a).await.unwrap()["code"], "armed");
     send(&mut puller, json!({ "t": "join", "pair_code": "sync-s" })).await;
     assert_eq!(recv_json(&mut puller).await.unwrap()["t"], "room_ready");

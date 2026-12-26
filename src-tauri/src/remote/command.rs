@@ -275,12 +275,8 @@ pub const ALLOW_LIST: [&str; 177] = [
 /// The file-tree mutation actions (host feature
 /// [`crate::remote::protocol::FEATURE_FILE_OPS`]). They need the client's
 /// `data` flag and `multi_run` (project-scoped, not pinned to one run).
-pub const FILE_OPS_ACTIONS: [&str; 4] = [
-    "fs_create_file",
-    "fs_create_dir",
-    "fs_rename",
-    "fs_delete",
-];
+pub const FILE_OPS_ACTIONS: [&str; 4] =
+    ["fs_create_file", "fs_create_dir", "fs_rename", "fs_delete"];
 
 /// Whether `action` is one of the [`FILE_OPS_ACTIONS`].
 pub fn is_file_ops_action(action: &str) -> bool {
@@ -321,8 +317,11 @@ pub fn project_admin_action_permitted(action: &str, data_enabled: bool, multi_ru
 
 /// The conductor-worker actions: list a conductor's workers, stop one, change
 /// its worker cap. Advertised by the Host, so no client flag gates them.
-pub const CONDUCTOR_ACTIONS: [&str; 3] =
-    ["conductor_workers_list", "conductor_worker_cancel", "conductor_set_max_workers"];
+pub const CONDUCTOR_ACTIONS: [&str; 3] = [
+    "conductor_workers_list",
+    "conductor_worker_cancel",
+    "conductor_set_max_workers",
+];
 
 /// Whether `action` is one of the [`CONDUCTOR_ACTIONS`].
 pub fn is_conductor_action(action: &str) -> bool {
@@ -490,7 +489,11 @@ pub fn run_fetch_action_permitted(action: &str, run_actions_enabled: bool) -> bo
 /// [`crate::remote::protocol::FEATURE_RUN_RECOVERY`]): allow-listed, but only
 /// for a Controller that advertised `run_actions` (and, checked in the
 /// handler, `multi_run`), like the session menu.
-pub const RECOVERY_ACTIONS: [&str; 3] = ["interrupted_runs_list", "interrupted_runs_resume", "interrupted_runs_dismiss"];
+pub const RECOVERY_ACTIONS: [&str; 3] = [
+    "interrupted_runs_list",
+    "interrupted_runs_resume",
+    "interrupted_runs_dismiss",
+];
 
 /// Whether `action` is one of the [`RECOVERY_ACTIONS`].
 pub fn is_recovery_action(action: &str) -> bool {
@@ -592,7 +595,12 @@ pub fn slack_action_permitted(action: &str, slack_enabled: bool) -> bool {
 
 /// The process actions: allow-listed, but only for a Controller that
 /// advertised [`crate::remote::protocol::FEATURE_PROCESSES`].
-pub const PROCESS_ACTIONS: [&str; 4] = ["list_processes", "kill_process", "kill_pid", "cleanup_leftovers"];
+pub const PROCESS_ACTIONS: [&str; 4] = [
+    "list_processes",
+    "kill_process",
+    "kill_pid",
+    "cleanup_leftovers",
+];
 
 /// Whether `action` is one of the [`PROCESS_ACTIONS`].
 pub fn is_process_action(action: &str) -> bool {
@@ -630,7 +638,13 @@ pub fn is_link_action(action: &str) -> bool {
 /// starting a session is for notes / todos only (a thread's goes through
 /// `slack_thread_start_session`) and, like opening any other run, needs
 /// `multi_run`. An unknown kind is refused.
-pub fn link_action_permitted(action: &str, link_kind: &str, data: bool, slack: bool, multi_run: bool) -> bool {
+pub fn link_action_permitted(
+    action: &str,
+    link_kind: &str,
+    data: bool,
+    slack: bool,
+    multi_run: bool,
+) -> bool {
     let target_ok = match link_kind {
         "slack" => slack && action != "item_start_session",
         "note" | "todo" => data,
@@ -1119,7 +1133,13 @@ mod tests {
             assert!(is_allowed_action(a), "{a} must be allow-listed");
         }
         // Lookalikes stay refused.
-        for a in ["todo_clear_done", "note_reorder", "secret_notes_list", "mcp_set_env", "Todo_list"] {
+        for a in [
+            "todo_clear_done",
+            "note_reorder",
+            "secret_notes_list",
+            "mcp_set_env",
+            "Todo_list",
+        ] {
             assert!(!is_allowed_action(a), "{a} must be rejected");
         }
     }
@@ -1148,10 +1168,25 @@ mod tests {
             assert!(focus_action_permitted(a, true));
         }
         // Todo writes stay plain data actions (they work without focus).
-        for a in ["todo_add", "todo_update", "todo_list", "respond_permission", "push_test"] {
-            assert!(focus_action_permitted(a, false), "{a} does not depend on focus");
+        for a in [
+            "todo_add",
+            "todo_update",
+            "todo_list",
+            "respond_permission",
+            "push_test",
+        ] {
+            assert!(
+                focus_action_permitted(a, false),
+                "{a} does not depend on focus"
+            );
         }
-        for a in ["focus_ai_run", "focus_settings_reset", "Focus_settings_get", "todo_start", "focus_take_open_todo"] {
+        for a in [
+            "focus_ai_run",
+            "focus_settings_reset",
+            "Focus_settings_get",
+            "todo_start",
+            "focus_take_open_todo",
+        ] {
             assert!(!is_allowed_action(a), "{a} must be rejected");
         }
         // The phone's Focus board, analysis and day plan stay gone; Start with
@@ -1172,13 +1207,19 @@ mod tests {
     #[test]
     fn focus_reads_and_writes_use_the_right_budget() {
         assert!(is_read_only_action("focus_settings_get"), "it only reads");
-        assert!(!is_read_only_action("focus_settings_set"), "it is on the command budget");
+        assert!(
+            !is_read_only_action("focus_settings_set"),
+            "it is on the command budget"
+        );
     }
 
     #[test]
     fn engines_status_is_in_allow_and_read_only_lists() {
         assert!(is_allowed_action("engines.status"), "must be allow-listed");
-        assert!(is_read_only_action("engines.status"), "must use the read budget");
+        assert!(
+            is_read_only_action("engines.status"),
+            "must use the read budget"
+        );
     }
 
     #[test]
@@ -1210,7 +1251,10 @@ mod tests {
             assert!(!is_data_action(a), "{a} is not a data action");
         }
         for a in ["respond_permission", "todo_list", "list_runs"] {
-            assert!(push_action_permitted(a, false), "{a} does not depend on push");
+            assert!(
+                push_action_permitted(a, false),
+                "{a} does not depend on push"
+            );
         }
         for a in ["push_send", "push_list", "Push_test", "push_set_events"] {
             assert!(!is_allowed_action(a), "{a} must be rejected");
@@ -1229,7 +1273,12 @@ mod tests {
         for a in ["respond_permission", "todo_list", "list_runs", "push_test"] {
             assert!(pr_action_permitted(a, false), "{a} does not depend on pr");
         }
-        for a in ["pr_review_all", "pr_inbox_set_poll_minutes", "Pr_inbox_list", "pr_rereview_prompt_set"] {
+        for a in [
+            "pr_review_all",
+            "pr_inbox_set_poll_minutes",
+            "Pr_inbox_list",
+            "pr_rereview_prompt_set",
+        ] {
             assert!(!is_allowed_action(a), "{a} must be rejected");
         }
     }
@@ -1240,20 +1289,29 @@ mod tests {
         for a in CONDUCTOR_ACTIONS {
             assert!(is_allowed_action(a), "{a} must be allow-listed");
             assert!(is_conductor_action(a));
-            assert!(!is_data_action(a) && !is_focus_action(a) && !is_push_action(a) && !is_pr_action(a));
+            assert!(
+                !is_data_action(a) && !is_focus_action(a) && !is_push_action(a) && !is_pr_action(a)
+            );
         }
         assert!(is_read_only_action("conductor_workers_list"));
         for a in ["conductor_worker_cancel", "conductor_set_max_workers"] {
             assert!(!is_read_only_action(a), "{a} is on the command budget");
         }
-        for a in ["conductor_spawn", "conductor_worker_send", "Conductor_workers_list"] {
+        for a in [
+            "conductor_spawn",
+            "conductor_worker_send",
+            "Conductor_workers_list",
+        ] {
             assert!(!is_allowed_action(a), "{a} must be rejected");
         }
     }
 
     #[test]
     fn run_seen_is_browse_traffic() {
-        assert!(is_read_only_action("run_seen"), "opening runs must not eat the command budget");
+        assert!(
+            is_read_only_action("run_seen"),
+            "opening runs must not eat the command budget"
+        );
     }
 
     // ---- GitHub mentions ----
@@ -1261,11 +1319,19 @@ mod tests {
     fn mention_actions_are_allow_listed_and_gated() {
         for a in MENTION_ACTIONS {
             assert!(is_allowed_action(a), "{a} must be allow-listed");
-            assert!(!mention_action_permitted(a, false), "{a} needs the mentions flag");
+            assert!(
+                !mention_action_permitted(a, false),
+                "{a} needs the mentions flag"
+            );
             assert!(mention_action_permitted(a, true));
             assert!(!is_data_action(a) && !is_pr_action(a) && !is_slack_action(a));
         }
-        for a in ["mention_mark_unread", "mentions_set_lookback_days", "mention_set_prompt", "Mention_mute"] {
+        for a in [
+            "mention_mark_unread",
+            "mentions_set_lookback_days",
+            "mention_set_prompt",
+            "Mention_mute",
+        ] {
             assert!(!is_allowed_action(a), "{a} must be rejected");
         }
     }
@@ -1291,10 +1357,26 @@ mod tests {
 
     #[test]
     fn pr_reads_and_writes_use_the_right_budget() {
-        assert!(is_read_only_action("pr_inbox_list"), "it only reads the cache");
-        assert!(is_read_only_action("pr_prompt_get"), "it only reads a setting");
-        assert!(is_read_only_action("my_prs_list"), "it only reads the cache");
-        for a in ["pr_inbox_refresh", "pr_review_start", "pr_review_again", "pr_inbox_set_poll", "pr_prompt_set", "my_prs_refresh"] {
+        assert!(
+            is_read_only_action("pr_inbox_list"),
+            "it only reads the cache"
+        );
+        assert!(
+            is_read_only_action("pr_prompt_get"),
+            "it only reads a setting"
+        );
+        assert!(
+            is_read_only_action("my_prs_list"),
+            "it only reads the cache"
+        );
+        for a in [
+            "pr_inbox_refresh",
+            "pr_review_start",
+            "pr_review_again",
+            "pr_inbox_set_poll",
+            "pr_prompt_set",
+            "my_prs_refresh",
+        ] {
             assert!(!is_read_only_action(a), "{a} is on the command budget");
         }
     }
@@ -1304,14 +1386,29 @@ mod tests {
     fn run_actions_are_allow_listed_and_gated() {
         for a in RUN_ACTIONS {
             assert!(is_allowed_action(a), "{a} must be allow-listed");
-            assert!(!run_action_permitted(a, false), "{a} needs the run_actions flag");
+            assert!(
+                !run_action_permitted(a, false),
+                "{a} needs the run_actions flag"
+            );
             assert!(run_action_permitted(a, true));
         }
-        for a in ["respond_permission", "todo_list", "list_runs", "push_test", "pr_inbox_list"] {
-            assert!(run_action_permitted(a, false), "{a} does not depend on run_actions");
+        for a in [
+            "respond_permission",
+            "todo_list",
+            "list_runs",
+            "push_test",
+            "pr_inbox_list",
+        ] {
+            assert!(
+                run_action_permitted(a, false),
+                "{a} does not depend on run_actions"
+            );
         }
         for a in ["run_Rename", "run_DELETE", "rerun_run", "delete_run"] {
-            assert!(!is_allowed_action(a), "{a} must be rejected (case-sensitive / wrong spelling)");
+            assert!(
+                !is_allowed_action(a),
+                "{a} must be rejected (case-sensitive / wrong spelling)"
+            );
         }
     }
 
@@ -1319,17 +1416,29 @@ mod tests {
     fn run_menu_actions_are_allow_listed_gated_and_budgeted() {
         for a in RUN_MENU_ACTIONS {
             assert!(is_allowed_action(a), "{a} must be allow-listed");
-            assert!(!run_menu_action_permitted(a, false), "{a} needs the run_actions flag");
+            assert!(
+                !run_menu_action_permitted(a, false),
+                "{a} needs the run_actions flag"
+            );
             assert!(run_menu_action_permitted(a, true));
         }
         for a in ["list_runs", "run_rename", "todo_list"] {
-            assert!(run_menu_action_permitted(a, false), "{a} does not depend on the run menu");
+            assert!(
+                run_menu_action_permitted(a, false),
+                "{a} does not depend on the run menu"
+            );
         }
         // Browsing History and reading a log are reads; everything else changes runs.
         for a in ["run_history_list", "run_log_read"] {
             assert!(is_read_only_action(a), "{a} is browse traffic");
         }
-        for a in ["run_set_protected", "run_refetch", "runs_mark_all_seen", "runs_mark_unread", "runs_clear_all"] {
+        for a in [
+            "run_set_protected",
+            "run_refetch",
+            "runs_mark_all_seen",
+            "runs_mark_unread",
+            "runs_clear_all",
+        ] {
             assert!(!is_read_only_action(a), "{a} stays on the command budget");
         }
     }
@@ -1338,32 +1447,60 @@ mod tests {
     fn run_fetch_actions_are_allow_listed_gated_and_budgeted() {
         for a in RUN_FETCH_ACTIONS {
             assert!(is_allowed_action(a), "{a} must be allow-listed");
-            assert!(!run_fetch_action_permitted(a, false), "{a} needs the run_actions flag");
+            assert!(
+                !run_fetch_action_permitted(a, false),
+                "{a} needs the run_actions flag"
+            );
             assert!(run_fetch_action_permitted(a, true));
         }
         for a in ["list_runs", "run_refetch", "todo_list"] {
-            assert!(run_fetch_action_permitted(a, false), "{a} does not depend on the fetch");
+            assert!(
+                run_fetch_action_permitted(a, false),
+                "{a} does not depend on the fetch"
+            );
         }
-        assert!(is_read_only_action("run_fetch_repos"), "listing repos is browse traffic");
-        assert!(!is_read_only_action("run_fetch"), "a fetch stays on the command budget");
+        assert!(
+            is_read_only_action("run_fetch_repos"),
+            "listing repos is browse traffic"
+        );
+        assert!(
+            !is_read_only_action("run_fetch"),
+            "a fetch stays on the command budget"
+        );
     }
 
     #[test]
     fn recovery_actions_are_allow_listed_gated_and_budgeted() {
         for a in RECOVERY_ACTIONS {
             assert!(is_allowed_action(a), "{a} must be allow-listed");
-            assert!(!recovery_action_permitted(a, false), "{a} needs the run_actions flag");
+            assert!(
+                !recovery_action_permitted(a, false),
+                "{a} needs the run_actions flag"
+            );
             assert!(recovery_action_permitted(a, true));
         }
         for a in ["list_runs", "run_rename", "todo_list"] {
-            assert!(recovery_action_permitted(a, false), "{a} does not depend on recovery");
+            assert!(
+                recovery_action_permitted(a, false),
+                "{a} does not depend on recovery"
+            );
         }
-        assert!(is_read_only_action("interrupted_runs_list"), "listing is browse traffic");
+        assert!(
+            is_read_only_action("interrupted_runs_list"),
+            "listing is browse traffic"
+        );
         for a in ["interrupted_runs_resume", "interrupted_runs_dismiss"] {
             assert!(!is_read_only_action(a), "{a} stays on the command budget");
         }
-        for a in ["resume_interrupted_runs", "dismiss_interrupted_runs", "list_interrupted_runs"] {
-            assert!(!is_allowed_action(a), "{a}: the desktop command names are not Host actions");
+        for a in [
+            "resume_interrupted_runs",
+            "dismiss_interrupted_runs",
+            "list_interrupted_runs",
+        ] {
+            assert!(
+                !is_allowed_action(a),
+                "{a}: the desktop command names are not Host actions"
+            );
         }
     }
 
@@ -1371,7 +1508,12 @@ mod tests {
     fn push_reads_and_writes_use_the_right_budget() {
         assert!(is_read_only_action("push_config"));
         assert!(is_read_only_action("push_visibility"));
-        for a in ["push_subscribe", "push_unsubscribe", "push_test", "push_events_set"] {
+        for a in [
+            "push_subscribe",
+            "push_unsubscribe",
+            "push_test",
+            "push_events_set",
+        ] {
             assert!(!is_read_only_action(a), "{a} is on the command budget");
         }
     }
@@ -1380,13 +1522,27 @@ mod tests {
     fn project_admin_actions_need_data_and_only_the_settings_read_is_cheap() {
         for a in PROJECT_ADMIN_ACTIONS {
             assert!(is_allowed_action(a), "{a} is allow-listed");
-            assert!(!project_admin_action_permitted(a, false, true), "{a} needs the data flag");
-            assert!(!project_admin_action_permitted(a, true, false), "{a} needs multi_run");
+            assert!(
+                !project_admin_action_permitted(a, false, true),
+                "{a} needs the data flag"
+            );
+            assert!(
+                !project_admin_action_permitted(a, true, false),
+                "{a} needs multi_run"
+            );
             assert!(project_admin_action_permitted(a, true, true));
             assert!(!is_data_action(a), "{a} has its own dispatcher");
-            assert_eq!(is_read_only_action(a), a == "project_settings_get", "{a} budget");
+            assert_eq!(
+                is_read_only_action(a),
+                a == "project_settings_get",
+                "{a} budget"
+            );
         }
-        assert!(project_admin_action_permitted("list_projects", false, false));
+        assert!(project_admin_action_permitted(
+            "list_projects",
+            false,
+            false
+        ));
         // A tool call's full output scans a whole run log: command budget.
         assert!(!is_read_only_action("run_tool_result"));
     }
@@ -1402,7 +1558,13 @@ mod tests {
 
     #[test]
     fn data_reads_and_writes_use_the_right_budget() {
-        for a in ["todo_list", "note_list", "note_search", "project_toggles_get", "note_get"] {
+        for a in [
+            "todo_list",
+            "note_list",
+            "note_search",
+            "project_toggles_get",
+            "note_get",
+        ] {
             assert!(is_read_only_action(a), "{a} only reads");
         }
         for a in [
@@ -1425,7 +1587,7 @@ mod tests {
             "",
             "open_terminal",
             "read_file",
-            "delete_run", // removed in the single-run redesign
+            "delete_run",         // removed in the single-run redesign
             "RESPOND_PERMISSION", // case-sensitive
             "start_run ",         // trailing space is a different string
         ] {
@@ -1472,7 +1634,10 @@ mod tests {
         assert!(g.claim("p_retry"));
         g.release("p_retry");
         assert!(!g.is_seen("p_retry"));
-        assert!(g.claim("p_retry"), "a failed delivery must remain retryable");
+        assert!(
+            g.claim("p_retry"),
+            "a failed delivery must remain retryable"
+        );
     }
 
     #[test]
@@ -1505,7 +1670,11 @@ mod tests {
     fn a_message_resent_while_in_flight_is_neither_rerun_nor_acked() {
         let mut g = IdempotencyGuard::new();
         assert_eq!(g.begin_message("msg:a"), MessageClaim::Fresh);
-        assert_eq!(g.begin_message("msg:a"), MessageClaim::InFlight, "still delivering");
+        assert_eq!(
+            g.begin_message("msg:a"),
+            MessageClaim::InFlight,
+            "still delivering"
+        );
         g.finish_message("msg:a", true);
         assert_eq!(g.begin_message("msg:a"), MessageClaim::Delivered);
         assert_eq!(g.begin_message("msg:a"), MessageClaim::Delivered);
@@ -1595,7 +1764,10 @@ mod tests {
         for _ in 0..CMD_RATE_LIMIT {
             assert!(rl.allow("start_run", t0), "commands still flow");
         }
-        assert!(!rl.allow("start_run", t0), "BR-017 still enforced at 30/min");
+        assert!(
+            !rl.allow("start_run", t0),
+            "BR-017 still enforced at 30/min"
+        );
     }
 
     #[test]
@@ -1606,7 +1778,10 @@ mod tests {
             assert!(rl.allow("send_chat_message", t0));
         }
         assert!(!rl.allow("send_chat_message", t0));
-        assert!(rl.allow("request_history", t0), "reads use their own bucket");
+        assert!(
+            rl.allow("request_history", t0),
+            "reads use their own bucket"
+        );
     }
 
     #[test]

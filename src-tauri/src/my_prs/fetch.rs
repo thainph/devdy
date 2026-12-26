@@ -23,10 +23,12 @@ const THREADS_QUERY: &str = "query($id:ID!,$before:String){ node(id:$id){ ... on
 const THREADS: &str = "pageInfo{ hasPreviousPage startCursor } nodes{ id isResolved path line originalLine comments(first:20){ totalCount nodes{ createdAt body url author{ __typename login } } } }";
 /// The end of threads that start with more than 20 comments by bots or the user.
 const LAST_COMMENTS_QUERY: &str = "query($ids:[ID!]!){ nodes(ids:$ids){ ... on PullRequestReviewThread{ id comments(last:50){ nodes{ createdAt author{ __typename login } } } } } }";
-const RECHECK_QUERY: &str = "query($ids:[ID!]!){ nodes(ids:$ids){ ... on PullRequest{ id state mergeable } } }";
+const RECHECK_QUERY: &str =
+    "query($ids:[ID!]!){ nodes(ids:$ids){ ... on PullRequest{ id state mergeable } } }";
 /// Most ids GitHub takes in one `nodes` query.
 const MAX_IDS: usize = 100;
-const TEAMS: &str = "... on Team{ slug combinedSlug avatarUrl } ... on EnterpriseTeam{ slug combinedSlug }";
+const TEAMS: &str =
+    "... on Team{ slug combinedSlug avatarUrl } ... on EnterpriseTeam{ slug combinedSlug }";
 
 /// Most pages read per account (the most recently updated 250 PRs).
 const MAX_PAGES: usize = 10;
@@ -37,7 +39,11 @@ const ATTEMPTS: u32 = 3;
 const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Time GitHub gets to work out `mergeable` before it is asked again (asking
 /// is what makes it start).
-const RECHECK_AFTER: Duration = if cfg!(test) { Duration::from_millis(1) } else { Duration::from_secs(3) };
+const RECHECK_AFTER: Duration = if cfg!(test) {
+    Duration::from_millis(1)
+} else {
+    Duration::from_secs(3)
+};
 
 pub(super) struct AccountFetch {
     pub account_id: String,
@@ -70,7 +76,10 @@ pub(super) async fn fetch_all(db: &Db, known: &Known) -> Result<Vec<AccountFetch
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
-    let own: HashSet<String> = rows.iter().map(|r| r.get::<String, _>("username").to_lowercase()).collect();
+    let own: HashSet<String> = rows
+        .iter()
+        .map(|r| r.get::<String, _>("username").to_lowercase())
+        .collect();
     let projects = project_names(db).await?;
 
     let accounts = rows
@@ -78,20 +87,24 @@ pub(super) async fn fetch_all(db: &Db, known: &Known) -> Result<Vec<AccountFetch
         .map(|r| (r.get::<String, _>("id"), r.get::<String, _>("label")))
         .filter(|(id, _)| secrets::has_account_pat(id));
     let (own, projects) = (&own, &projects);
-    Ok(futures_util::future::join_all(accounts.map(|(account_id, account_label)| async move {
-        let client = github::client_for_account(&account_id).map_err(|e| e.to_string());
-        let fetch = async { fetch_account(&client?, &account_id, &account_label, own, known).await };
-        let mut fetched = within(ACCOUNT_TIMEOUT, &account_id, &account_label, known, fetch).await;
-        for pr in fetched.prs.iter_mut().flatten() {
-            pr.item.account_id = Some(account_id.clone());
-            let repo = (pr.item.owner.to_lowercase(), pr.item.repo.to_lowercase());
-            let project = projects.get(&repo);
-            pr.item.project_name = project.map(|(_, name)| name.clone());
-            pr.item.project_id = project.map(|(id, _)| id.clone());
-        }
-        fetched
-    }))
-    .await)
+    Ok(
+        futures_util::future::join_all(accounts.map(|(account_id, account_label)| async move {
+            let client = github::client_for_account(&account_id).map_err(|e| e.to_string());
+            let fetch =
+                async { fetch_account(&client?, &account_id, &account_label, own, known).await };
+            let mut fetched =
+                within(ACCOUNT_TIMEOUT, &account_id, &account_label, known, fetch).await;
+            for pr in fetched.prs.iter_mut().flatten() {
+                pr.item.account_id = Some(account_id.clone());
+                let repo = (pr.item.owner.to_lowercase(), pr.item.repo.to_lowercase());
+                let project = projects.get(&repo);
+                pr.item.project_name = project.map(|(_, name)| name.clone());
+                pr.item.project_id = project.map(|(id, _)| id.clone());
+            }
+            fetched
+        }))
+        .await,
+    )
 }
 
 /// `fetch` (PRs, kept PRs, why some are missing), or the account's known PRs
@@ -108,9 +121,19 @@ async fn within(
         .unwrap_or_else(|_| Err("Timed out fetching pull requests from GitHub".to_string()));
     let (prs, kept, error) = match result {
         Ok((prs, kept, error)) => (Some(prs), kept, error),
-        Err(e) => (None, known.get(account_id).cloned().unwrap_or_default(), Some(e)),
+        Err(e) => (
+            None,
+            known.get(account_id).cloned().unwrap_or_default(),
+            Some(e),
+        ),
     };
-    AccountFetch { account_id: account_id.to_string(), account_label: account_label.to_string(), prs, kept, error }
+    AccountFetch {
+        account_id: account_id.to_string(),
+        account_label: account_label.to_string(),
+        prs,
+        kept,
+        error,
+    }
 }
 
 /// (owner, repo), lowercased → (id, name) of the devdy project tracking it
@@ -127,8 +150,12 @@ async fn project_names(db: &Db) -> Result<HashMap<(String, String), (String, Str
     .map_err(|e| e.to_string())?;
     let mut out = HashMap::new();
     for r in rows {
-        let key = (r.get::<String, _>("owner").to_lowercase(), r.get::<String, _>("repo").to_lowercase());
-        out.entry(key).or_insert_with(|| (r.get("id"), r.get("name")));
+        let key = (
+            r.get::<String, _>("owner").to_lowercase(),
+            r.get::<String, _>("repo").to_lowercase(),
+        );
+        out.entry(key)
+            .or_insert_with(|| (r.get("id"), r.get("name")));
     }
     Ok(out)
 }
@@ -146,13 +173,22 @@ async fn fetch_account(
     let mut kept: Vec<Pr> = Vec::new();
     if hidden.is_some() {
         let read: HashSet<&str> = prs.iter().map(|p| p.item.key.as_str()).collect();
-        kept.extend(before.iter().filter(|p| !read.contains(p.item.key.as_str())).cloned());
+        kept.extend(
+            before
+                .iter()
+                .filter(|p| !read.contains(p.item.key.as_str()))
+                .cloned(),
+        );
     }
     let unknown = || prs.iter().filter(|p| p.mergeable_unknown);
     if unknown().next().is_some() {
         tokio::time::sleep(RECHECK_AFTER).await;
     }
-    let ids: Vec<&str> = unknown().chain(&kept).map(|p| p.id.as_str()).filter(|id| !id.is_empty()).collect();
+    let ids: Vec<&str> = unknown()
+        .chain(&kept)
+        .map(|p| p.id.as_str())
+        .filter(|id| !id.is_empty())
+        .collect();
     let now = recheck(client, &ids).await;
     kept.retain(|p| now.get(&p.id).is_none_or(|n| n.open));
     for pr in prs.iter_mut().filter(|p| p.mergeable_unknown) {
@@ -164,7 +200,10 @@ async fn fetch_account(
             // Still unknown: as it was last time.
             _ => {
                 let is_it = |p: &&Pr| p.item.key == pr.item.key;
-                let last = before.iter().find(is_it).or_else(|| known.values().flatten().find(is_it));
+                let last = before
+                    .iter()
+                    .find(is_it)
+                    .or_else(|| known.values().flatten().find(is_it));
                 pr.set_conflict(last.is_some_and(|p| p.item.conflict));
             }
         }
@@ -189,11 +228,22 @@ async fn recheck(client: &Octocrab, ids: &[&str]) -> HashMap<String, Rechecked> 
                 continue;
             }
         };
-        for n in resp.pointer("/data/nodes").and_then(Value::as_array).into_iter().flatten() {
+        for n in resp
+            .pointer("/data/nodes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let text = |k: &str| n.get(k).and_then(Value::as_str);
             if let (Some(id), Some(state)) = (text("id"), text("state")) {
                 let mergeable = text("mergeable").unwrap_or_default().to_string();
-                out.insert(id.to_string(), Rechecked { open: state == "OPEN", mergeable });
+                out.insert(
+                    id.to_string(),
+                    Rechecked {
+                        open: state == "OPEN",
+                        mergeable,
+                    },
+                );
             }
         }
     }
@@ -207,15 +257,35 @@ async fn search(client: &Octocrab, label: &str, own: &HashSet<String>) -> Result
     let mut with_teams = true;
     for page_no in 1..=MAX_PAGES {
         let vars = json!({ "q": QUERY, "cursor": cursor });
-        let mut answer = ask(client, &query(SEARCH_QUERY, with_teams), &vars, "/data/search").await;
+        let mut answer = ask(
+            client,
+            &query(SEARCH_QUERY, with_teams),
+            &vars,
+            "/data/search",
+        )
+        .await;
         if with_teams && matches!(answer, Err(AskError::MissingScope(_))) {
             // Team names need `read:org`; the list is worth having without them.
             with_teams = false;
-            answer = ask(client, &query(SEARCH_QUERY, with_teams), &vars, "/data/search").await;
+            answer = ask(
+                client,
+                &query(SEARCH_QUERY, with_teams),
+                &vars,
+                "/data/search",
+            )
+            .await;
         }
-        let Answer { data: mut search, refused } = answer.map_err(AskError::into_message)?;
+        let Answer {
+            data: mut search,
+            refused,
+        } = answer.map_err(AskError::into_message)?;
         found.hidden = found.hidden.or(mark_refused(&mut search, &refused));
-        for node in search.pointer_mut("/nodes").and_then(Value::as_array_mut).into_iter().flatten() {
+        for node in search
+            .pointer_mut("/nodes")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
             load_older_threads(client, node).await?;
             load_last_comments(client, node).await;
             found.prs.extend(parse_pr(node, own, label));
@@ -241,7 +311,11 @@ fn mark_refused(search: &mut Value, refused: &[Refused]) -> Option<String> {
     let mut hidden = None;
     for r in refused {
         // Path: search, nodes, <index>, <field>, …
-        let node = r.path.get(2).and_then(Value::as_u64).and_then(|i| search.pointer_mut(&format!("/nodes/{i}")));
+        let node = r
+            .path
+            .get(2)
+            .and_then(Value::as_u64)
+            .and_then(|i| search.pointer_mut(&format!("/nodes/{i}")));
         match (node, r.path.get(3).and_then(Value::as_str)) {
             (Some(node), Some(field)) if node.is_object() => {
                 if !node[REFUSED].is_object() {
@@ -258,15 +332,23 @@ fn mark_refused(search: &mut Value, refused: &[Refused]) -> Option<String> {
 }
 
 fn query(template: &str, with_teams: bool) -> String {
-    template.replace("%THREADS%", THREADS).replace("%TEAMS%", if with_teams { TEAMS } else { "" })
+    template
+        .replace("%THREADS%", THREADS)
+        .replace("%TEAMS%", if with_teams { TEAMS } else { "" })
 }
 
 /// Add the threads before the ones `node` came with, so an old open one can't
 /// go unnoticed. `pageInfo` keeps telling whether some are still unread.
 async fn load_older_threads(client: &Octocrab, node: &mut Value) -> Result<(), String> {
-    let Some(id) = node.get("id").and_then(Value::as_str).map(str::to_string) else { return Ok(()) };
+    let Some(id) = node.get("id").and_then(Value::as_str).map(str::to_string) else {
+        return Ok(());
+    };
     let cursor = |v: &Value, at: &str| {
-        next_cursor(v, &format!("{at}/pageInfo/hasPreviousPage"), &format!("{at}/pageInfo/startCursor"))
+        next_cursor(
+            v,
+            &format!("{at}/pageInfo/hasPreviousPage"),
+            &format!("{at}/pageInfo/startCursor"),
+        )
     };
     let mut before = cursor(node, "/reviewThreads");
     for _ in 0..MAX_THREAD_PAGES {
@@ -274,17 +356,25 @@ async fn load_older_threads(client: &Octocrab, node: &mut Value) -> Result<(), S
             break;
         }
         let vars = json!({ "id": id, "before": before });
-        let Answer { data: mut page, refused } =
-            ask(client, &query(THREADS_QUERY, false), &vars, "/data/node/reviewThreads")
-                .await
-                .map_err(AskError::into_message)?;
+        let Answer {
+            data: mut page,
+            refused,
+        } = ask(
+            client,
+            &query(THREADS_QUERY, false),
+            &vars,
+            "/data/node/reviewThreads",
+        )
+        .await
+        .map_err(AskError::into_message)?;
         if !refused.is_empty() {
             node[REFUSED] = json!({ "reviewThreads": true });
         }
         before = cursor(&page, "");
         node["reviewThreads"]["pageInfo"] = page["pageInfo"].take();
         if let (Some(all), Some(older)) = (
-            node.pointer_mut("/reviewThreads/nodes").and_then(Value::as_array_mut),
+            node.pointer_mut("/reviewThreads/nodes")
+                .and_then(Value::as_array_mut),
             page.pointer_mut("/nodes").and_then(Value::as_array_mut),
         ) {
             all.append(older);
@@ -296,8 +386,16 @@ async fn load_older_threads(client: &Octocrab, node: &mut Value) -> Result<(), S
 /// Read the end of the long open threads. On failure
 /// they stay unread, which counts as a person (`classify::threads`).
 async fn load_last_comments(client: &Octocrab, node: &mut Value) {
-    let Some(threads) = node.pointer_mut("/reviewThreads/nodes").and_then(Value::as_array_mut) else { return };
-    let mut long: Vec<&mut Value> = threads.iter_mut().filter(|t| needs_last_comments(t)).collect();
+    let Some(threads) = node
+        .pointer_mut("/reviewThreads/nodes")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    let mut long: Vec<&mut Value> = threads
+        .iter_mut()
+        .filter(|t| needs_last_comments(t))
+        .collect();
     for batch in long.chunks_mut(MAX_IDS) {
         let ids: Vec<&Value> = batch.iter().map(|t| &t["id"]).collect();
         let vars = json!({ "ids": ids });
@@ -308,13 +406,30 @@ async fn load_last_comments(client: &Octocrab, node: &mut Value) {
                 continue;
             }
         };
-        for end in data.pointer_mut("/nodes").and_then(Value::as_array_mut).into_iter().flatten() {
-            let Some(thread) = batch.iter_mut().find(|t| end.is_object() && t["id"] == end["id"]) else { continue };
+        for end in data
+            .pointer_mut("/nodes")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let Some(thread) = batch
+                .iter_mut()
+                .find(|t| end.is_object() && t["id"] == end["id"])
+            else {
+                continue;
+            };
             // Only the part not read yet: the two ends may overlap.
-            let count = |t: &Value, at: &str| t.pointer(at).and_then(Value::as_array).map_or(0, Vec::len);
-            let total = thread.pointer("/comments/totalCount").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let count =
+                |t: &Value, at: &str| t.pointer(at).and_then(Value::as_array).map_or(0, Vec::len);
+            let total = thread
+                .pointer("/comments/totalCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
             let unread = total.saturating_sub(count(thread, "/comments/nodes"));
-            if let Some(last) = end.pointer_mut("/comments/nodes").and_then(Value::as_array_mut) {
+            if let Some(last) = end
+                .pointer_mut("/comments/nodes")
+                .and_then(Value::as_array_mut)
+            {
                 let overlap = last.len().saturating_sub(unread);
                 thread[LAST_COMMENTS] = last.split_off(overlap).into();
             }
@@ -326,7 +441,9 @@ fn next_cursor(v: &Value, has_more: &str, cursor: &str) -> Option<String> {
     if v.pointer(has_more).and_then(Value::as_bool) != Some(true) {
         return None;
     }
-    v.pointer(cursor).and_then(Value::as_str).map(str::to_string)
+    v.pointer(cursor)
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 #[derive(Debug, PartialEq)]
@@ -359,7 +476,12 @@ struct Refused {
 }
 
 /// Run a query, retrying transient failures with a short backoff.
-async fn ask(client: &Octocrab, query: &str, variables: &Value, data_at: &str) -> Result<Answer, AskError> {
+async fn ask(
+    client: &Octocrab,
+    query: &str,
+    variables: &Value,
+    data_at: &str,
+) -> Result<Answer, AskError> {
     let payload = json!({ "query": query, "variables": variables });
     let mut attempt = 1;
     loop {
@@ -382,22 +504,41 @@ async fn ask(client: &Octocrab, query: &str, variables: &Value, data_at: &str) -
 /// the data can't be trusted to be complete.
 fn read_answer(mut resp: Value, data_at: &str) -> Result<Answer, AskError> {
     let mut refused = Vec::new();
-    for e in resp.get("errors").and_then(Value::as_array).into_iter().flatten() {
-        let message = e.get("message").and_then(Value::as_str).unwrap_or("GitHub query failed").to_string();
+    for e in resp
+        .get("errors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let message = e
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("GitHub query failed")
+            .to_string();
         match e.get("type").and_then(Value::as_str) {
             Some("FORBIDDEN") => {
-                let path = e.get("path").and_then(Value::as_array).cloned().unwrap_or_default();
+                let path = e
+                    .get("path")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
                 refused.push(Refused { message, path });
             }
             Some("INSUFFICIENT_SCOPES") => return Err(AskError::MissingScope(message)),
             _ => return Err(AskError::Failed(message)),
         }
     }
-    match resp.pointer_mut(data_at).map(Value::take).filter(Value::is_object) {
+    match resp
+        .pointer_mut(data_at)
+        .map(Value::take)
+        .filter(Value::is_object)
+    {
         Some(data) => Ok(Answer { data, refused }),
         None => {
             let why = refused.into_iter().next().map(|r| r.message);
-            Err(AskError::Failed(why.unwrap_or_else(|| "GitHub returned no data".to_string())))
+            Err(AskError::Failed(
+                why.unwrap_or_else(|| "GitHub returned no data".to_string()),
+            ))
         }
     }
 }
@@ -413,27 +554,52 @@ mod tests {
     #[test]
     fn partial_data_is_kept_when_access_is_refused() {
         let refusal = |path: Value| json!({ "type": "FORBIDDEN", "message": "SAML", "path": path });
-        let ci = json!(["search", "nodes", 1, "commits", "nodes", 0, "commit", "statusCheckRollup"]);
+        let ci = json!([
+            "search",
+            "nodes",
+            1,
+            "commits",
+            "nodes",
+            0,
+            "commit",
+            "statusCheckRollup"
+        ]);
         let nodes = json!([null, { "number": 1 }]);
-        let mut a = read(json!({ "data": { "search": { "nodes": nodes } }, "errors": [refusal(ci.clone())] })).unwrap();
-        assert_eq!(mark_refused(&mut a.data, &a.refused), None, "every PR is there");
+        let mut a = read(
+            json!({ "data": { "search": { "nodes": nodes } }, "errors": [refusal(ci.clone())] }),
+        )
+        .unwrap();
+        assert_eq!(
+            mark_refused(&mut a.data, &a.refused),
+            None,
+            "every PR is there"
+        );
         assert_eq!(a.data["nodes"][1][REFUSED], json!({ "commits": true }));
 
         let hidden = [refusal(ci), refusal(json!(["search", "nodes", 0]))];
-        let mut a = read(json!({ "data": { "search": { "nodes": nodes } }, "errors": hidden })).unwrap();
-        assert_eq!(mark_refused(&mut a.data, &a.refused).as_deref(), Some("SAML"));
+        let mut a =
+            read(json!({ "data": { "search": { "nodes": nodes } }, "errors": hidden })).unwrap();
+        assert_eq!(
+            mark_refused(&mut a.data, &a.refused).as_deref(),
+            Some("SAML")
+        );
         // A field that can't be null takes the whole PR with it.
         let mut a = read(json!({
             "data": { "search": { "nodes": [null] } },
             "errors": [refusal(json!(["search", "nodes", 0, "mergeable"]))],
         }))
         .unwrap();
-        assert_eq!(mark_refused(&mut a.data, &a.refused).as_deref(), Some("SAML"));
+        assert_eq!(
+            mark_refused(&mut a.data, &a.refused).as_deref(),
+            Some("SAML")
+        );
     }
 
     /// A client of a fake GitHub that answers each request with `answer(query,
     /// variables)`, and the queries it got.
-    async fn github(answer: impl Fn(&str, &Value) -> Value + Send + Sync + 'static) -> (Octocrab, Log) {
+    async fn github(
+        answer: impl Fn(&str, &Value) -> Value + Send + Sync + 'static,
+    ) -> (Octocrab, Log) {
         use std::sync::{Arc, Mutex};
         let log: Log = Arc::new(Mutex::new(Vec::new()));
         let (seen, answer) = (log.clone(), Arc::new(answer));
@@ -449,7 +615,10 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await });
-        (Octocrab::builder().base_uri(url).unwrap().build().unwrap(), log)
+        (
+            Octocrab::builder().base_uri(url).unwrap().build().unwrap(),
+            log,
+        )
     }
 
     type Log = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
@@ -462,7 +631,10 @@ mod tests {
     }
 
     fn known(nodes: &[Value]) -> Known {
-        let prs = nodes.iter().map(|n| parse_pr(n, &HashSet::new(), "A").unwrap()).collect();
+        let prs = nodes
+            .iter()
+            .map(|n| parse_pr(n, &HashSet::new(), "A").unwrap())
+            .collect();
         HashMap::from([("a".to_string(), prs)])
     }
 
@@ -489,18 +661,29 @@ mod tests {
                     { "id": "PR3", "state": "OPEN", "mergeable": "UNKNOWN" },
                 ] } })
             }
-            false => page(json!([node(1, "UNKNOWN"), node(2, "UNKNOWN"), node(3, "UNKNOWN"), node(4, "MERGEABLE")])),
+            false => page(json!([
+                node(1, "UNKNOWN"),
+                node(2, "UNKNOWN"),
+                node(3, "UNKNOWN"),
+                node(4, "MERGEABLE")
+            ])),
         })
         .await;
         // PR2 conflicted last time; nothing is known about PR3.
         let (prs, _, error) = run(&client, &known(&[node(2, "CONFLICTING")])).await;
-        let got: Vec<_> = prs.iter().map(|p| (p.item.conflict, p.mergeable_unknown, p.item.group)).collect();
-        assert_eq!(got, [
-            (true, false, MyPrGroup::Action),
-            (true, true, MyPrGroup::Action),
-            (false, true, MyPrGroup::Ready),
-            (false, false, MyPrGroup::Ready),
-        ]);
+        let got: Vec<_> = prs
+            .iter()
+            .map(|p| (p.item.conflict, p.mergeable_unknown, p.item.group))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (true, false, MyPrGroup::Action),
+                (true, true, MyPrGroup::Action),
+                (false, true, MyPrGroup::Ready),
+                (false, false, MyPrGroup::Ready),
+            ]
+        );
         assert_eq!(error, None);
     }
 
@@ -518,7 +701,11 @@ mod tests {
             }
         })
         .await;
-        let before = known(&[node(1, "MERGEABLE"), node(2, "MERGEABLE"), node(3, "MERGEABLE")]);
+        let before = known(&[
+            node(1, "MERGEABLE"),
+            node(2, "MERGEABLE"),
+            node(3, "MERGEABLE"),
+        ]);
         let (prs, kept, error) = run(&client, &before).await;
         assert_eq!(prs.iter().map(|p| p.item.number).collect::<Vec<_>>(), [1]);
         assert_eq!((kept, error.as_deref()), (vec![2], Some("SAML")));
@@ -603,7 +790,10 @@ mod tests {
         let f = within(limit, "a", "A", &known, std::future::pending()).await;
         assert!(f.prs.is_none() && f.error.unwrap().starts_with("Timed out"));
         assert_eq!(f.kept.len(), 1);
-        let f = within(limit, "a", "A", &known, async { Ok((vec![], vec![], None)) }).await;
+        let f = within(limit, "a", "A", &known, async {
+            Ok((vec![], vec![], None))
+        })
+        .await;
         assert!(f.prs.is_some_and(|p| p.is_empty()) && f.kept.is_empty() && f.error.is_none());
     }
 
@@ -611,10 +801,15 @@ mod tests {
     fn other_errors_are_never_an_empty_list() {
         let failed = |m: &str| Err(AskError::Failed(m.to_string()));
         assert_eq!(
-            read(json!({ "data": { "search": { "nodes": [] } }, "errors": [{ "message": "Something went wrong" }] })),
+            read(
+                json!({ "data": { "search": { "nodes": [] } }, "errors": [{ "message": "Something went wrong" }] })
+            ),
             failed("Something went wrong"),
         );
-        assert_eq!(read(json!({ "data": null, "errors": [{ "type": "FORBIDDEN", "message": "SAML" }] })), failed("SAML"));
+        assert_eq!(
+            read(json!({ "data": null, "errors": [{ "type": "FORBIDDEN", "message": "SAML" }] })),
+            failed("SAML")
+        );
         assert_eq!(read(json!({})), failed("GitHub returned no data"));
         assert_eq!(
             read(json!({ "errors": [{ "type": "INSUFFICIENT_SCOPES", "message": "read:org" }] })),
@@ -633,7 +828,11 @@ mod tests {
 
     #[test]
     fn queries_are_filled_in() {
-        for q in [query(SEARCH_QUERY, true), query(SEARCH_QUERY, false), query(THREADS_QUERY, false)] {
+        for q in [
+            query(SEARCH_QUERY, true),
+            query(SEARCH_QUERY, false),
+            query(THREADS_QUERY, false),
+        ] {
             assert!(!q.contains('%'));
             assert_eq!(q.matches('{').count(), q.matches('}').count());
         }

@@ -534,7 +534,10 @@ async fn leased_broken_version_dir_is_kept() {
     fs::write(stale.join(crate::engines::LEASES_DIR).join("1-1"), "").unwrap();
     fs::write(stale.join("junk"), "x").unwrap();
     let (url, hits) = serve(archive, None).await;
-    let err = run_install(&root, &spec, &test_opts(url)).await.0.unwrap_err();
+    let err = run_install(&root, &spec, &test_opts(url))
+        .await
+        .0
+        .unwrap_err();
     assert_eq!(err.code(), "engine_broken");
     assert!(stale.join("junk").exists(), "a leased dir is never deleted");
     assert_eq!(hits.load(Ordering::SeqCst), 0);
@@ -741,9 +744,17 @@ fn cleanup_restores_a_leased_gc_leftover() {
     let unleased = edir.join(format!(".tmp-gc-0.9.0-{id}"));
     fs::create_dir_all(&unleased).unwrap();
 
-    assert_eq!(cleanup_orphan_tmp_in(&root), 1, "only the unleased leftover goes");
+    assert_eq!(
+        cleanup_orphan_tmp_in(&root),
+        1,
+        "only the unleased leftover goes"
+    );
     assert!(!unleased.exists() && !leased.exists());
-    assert!(edir.join("1.0.0").join(crate::engines::LEASES_DIR).join("1-1").exists());
+    assert!(edir
+        .join("1.0.0")
+        .join(crate::engines::LEASES_DIR)
+        .join("1-1")
+        .exists());
     fs::remove_dir_all(root).ok();
 }
 

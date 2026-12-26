@@ -7,13 +7,20 @@ use crate::db::Db;
 use crate::worktrees::{self, Worktree};
 
 #[tauri::command]
-pub async fn worktrees_list(db: State<'_, Db>, project_id: String) -> Result<Vec<Worktree>, String> {
+pub async fn worktrees_list(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<Vec<Worktree>, String> {
     worktrees::list(db.inner(), &project_id).await
 }
 
 /// Delete a worktree's checkout (uncommitted work in it is lost), optionally its branch too.
 #[tauri::command]
-pub async fn worktree_remove(db: State<'_, Db>, id: String, delete_branch: bool) -> Result<(), String> {
+pub async fn worktree_remove(
+    db: State<'_, Db>,
+    id: String,
+    delete_branch: bool,
+) -> Result<(), String> {
     worktrees::remove(db.inner(), &id, delete_branch).await
 }
 
@@ -35,13 +42,17 @@ pub async fn get_project_worktree_settings(
 }
 
 /// [`get_project_worktree_settings`] without the Tauri state (shared with Remote Control).
-pub(crate) async fn get_project_worktree_settings_inner(db: &Db, project_id: &str) -> Result<WorktreeSettings, String> {
+pub(crate) async fn get_project_worktree_settings_inner(
+    db: &Db,
+    project_id: &str,
+) -> Result<WorktreeSettings, String> {
     use sqlx::Row;
-    let row = sqlx::query("SELECT worktree_base_branch, worktree_setup_cmd FROM projects WHERE id = ?")
-        .bind(project_id)
-        .fetch_one(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let row =
+        sqlx::query("SELECT worktree_base_branch, worktree_setup_cmd FROM projects WHERE id = ?")
+            .bind(project_id)
+            .fetch_one(db)
+            .await
+            .map_err(|e| e.to_string())?;
     Ok(WorktreeSettings {
         base_branch: row.get("worktree_base_branch"),
         setup_cmd: row.get("worktree_setup_cmd"),
@@ -64,12 +75,14 @@ pub(crate) async fn set_project_worktree_settings_inner(
     settings: WorktreeSettings,
 ) -> Result<(), String> {
     let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    sqlx::query("UPDATE projects SET worktree_base_branch = ?, worktree_setup_cmd = ? WHERE id = ?")
-        .bind(clean(settings.base_branch))
-        .bind(clean(settings.setup_cmd))
-        .bind(project_id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "UPDATE projects SET worktree_base_branch = ?, worktree_setup_cmd = ? WHERE id = ?",
+    )
+    .bind(clean(settings.base_branch))
+    .bind(clean(settings.setup_cmd))
+    .bind(project_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(())
 }

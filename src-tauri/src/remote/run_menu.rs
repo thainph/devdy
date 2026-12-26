@@ -11,7 +11,9 @@
 //! never cleared, the History query is the desktop's).
 
 use crate::remote::command::RejectReason;
-use crate::remote::handler::{accept, command_ack, command_ack_count, reject, send_payload, HandlerCtx};
+use crate::remote::handler::{
+    accept, command_ack, command_ack_count, reject, send_payload, HandlerCtx,
+};
 use crate::remote::protocol::{CmdPayload, RunMetricsInfo, RunNowInfo, RunNowTool, StreamPayload};
 use crate::runs::RunRegistry;
 use std::io::{Read, Seek, SeekFrom};
@@ -27,7 +29,12 @@ const MAX_RUN_IDS: usize = 1000;
 
 /// The issue / PR page on GitHub or GitLab for an issue / PR run whose repo is
 /// known, else None — the desktop's `historyWebUrl` (GitLab assumes gitlab.com).
-pub fn run_web_url(run_type: &str, provider: Option<&str>, repo_path: Option<&str>, ref_number: Option<i64>) -> Option<String> {
+pub fn run_web_url(
+    run_type: &str,
+    provider: Option<&str>,
+    repo_path: Option<&str>,
+    ref_number: Option<i64>,
+) -> Option<String> {
     if run_type == "session" {
         return None;
     }
@@ -35,9 +42,15 @@ pub fn run_web_url(run_type: &str, provider: Option<&str>, repo_path: Option<&st
     let n = ref_number?;
     let issue = run_type == "analyze_issue";
     Some(if provider == Some("gitlab") {
-        format!("https://gitlab.com/{path}/-/{}/{n}", if issue { "issues" } else { "merge_requests" })
+        format!(
+            "https://gitlab.com/{path}/-/{}/{n}",
+            if issue { "issues" } else { "merge_requests" }
+        )
     } else {
-        format!("https://github.com/{path}/{}/{n}", if issue { "issues" } else { "pull" })
+        format!(
+            "https://github.com/{path}/{}/{n}",
+            if issue { "issues" } else { "pull" }
+        )
     })
 }
 
@@ -46,7 +59,11 @@ pub fn run_web_url(run_type: &str, provider: Option<&str>, repo_path: Option<&st
 pub async fn live_activity(registry: &RunRegistry) -> Vec<u32> {
     let now = chrono::Utc::now();
     let ids: Vec<String> = registry.lock().await.keys().cloned().collect();
-    sum_series(ids.iter().filter_map(|id| crate::runs::runtime::get(id)).map(|a| a.events_per_minute(now)))
+    sum_series(
+        ids.iter()
+            .filter_map(|id| crate::runs::runtime::get(id))
+            .map(|a| a.events_per_minute(now)),
+    )
 }
 
 /// What each live run is doing now, from the in-memory run activity: the
@@ -89,12 +106,14 @@ pub async fn live_metrics(
     }
     ids.sort();
     let selected = selected_models(db, &ids).await;
-    let override_limit = sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'context_limit_override'")
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|v| crate::runs::context_limit::parse_override(&v));
+    let override_limit = sqlx::query_scalar::<_, String>(
+        "SELECT value FROM settings WHERE key = 'context_limit_override'",
+    )
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .and_then(|v| crate::runs::context_limit::parse_override(&v));
     ids.into_iter()
         .map(|id| {
             let a = crate::runs::runtime::get(&id).unwrap_or_default();
@@ -109,9 +128,13 @@ pub async fn live_metrics(
 /// is the one it spawned with (`runs.model`); an idle one's is what its next
 /// spawn uses — its pin when it belongs to the run's engine, else the
 /// Settings model of that engine.
-async fn selected_models(db: &crate::db::Db, ids: &[String]) -> std::collections::HashMap<String, String> {
+async fn selected_models(
+    db: &crate::db::Db,
+    ids: &[String],
+) -> std::collections::HashMap<String, String> {
     let marks = vec!["?"; ids.len()].join(",");
-    let sql = format!("SELECT id, engine, status, model, model_pin FROM runs WHERE id IN ({marks})");
+    let sql =
+        format!("SELECT id, engine, status, model, model_pin FROM runs WHERE id IN ({marks})");
     let mut q = sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>)>(&sql);
     for id in ids {
         q = q.bind(id);
@@ -132,7 +155,11 @@ async fn selected_models(db: &crate::db::Db, ids: &[String]) -> std::collections
             let selected = if status == "running" {
                 model
             } else {
-                let default = if engine == "codex" { codex_model.clone() } else { claude_model.clone() };
+                let default = if engine == "codex" {
+                    codex_model.clone()
+                } else {
+                    claude_model.clone()
+                };
                 crate::commands::runs::resolve_model_for_engine(&engine, pin, default)
             };
             selected.map(|m| (id, m))
@@ -210,7 +237,10 @@ async fn done(ctx: &HandlerCtx, cmd: &CmdPayload) {
 
 /// The run the command names (Gate 0 already proved it exists).
 fn run_id(cmd: &CmdPayload) -> Option<&str> {
-    cmd.run_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    cmd.run_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 /// A History search: trimmed, blank = none, too long = malformed.
@@ -260,7 +290,11 @@ async fn handle_refetch(ctx: &HandlerCtx, cmd: &CmdPayload) {
 
 /// Whether `id` is safe as a file name (run ids are UUIDs).
 fn safe_file_stem(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// `<project>/.devdy/runs/<id>.log`, when it is a regular file there: neither
@@ -319,24 +353,27 @@ async fn handle_log_read(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let Some(id) = run_id(cmd) else {
         return refuse(ctx, cmd, RejectReason::Malformed).await;
     };
-    let project_path: Option<String> =
-        sqlx::query_scalar("SELECT p.path FROM runs r JOIN projects p ON p.id = r.project_id WHERE r.id = ?")
-            .bind(id)
-            .fetch_optional(&ctx.db)
-            .await
-            .ok()
-            .flatten();
+    let project_path: Option<String> = sqlx::query_scalar(
+        "SELECT p.path FROM runs r JOIN projects p ON p.id = r.project_id WHERE r.id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&ctx.db)
+    .await
+    .ok()
+    .flatten();
     let Some(project_path) = project_path else {
         return refuse(ctx, cmd, RejectReason::NotFound).await;
     };
     // Path checks and the read touch the disk: off the async workers.
     let run = id.to_string();
-    let read = tokio::task::spawn_blocking(move || match own_log_file(Path::new(&project_path), &run) {
-        Some(p) => read_tail(&p, LOG_READ_MAX).map(|(text, size, truncated)| (Some(display_path(&p)), text, size, truncated)),
-        // No log yet: the Controller says so ("no log file yet").
-        None => Ok((None, String::new(), 0, false)),
-    })
-    .await;
+    let read =
+        tokio::task::spawn_blocking(move || match own_log_file(Path::new(&project_path), &run) {
+            Some(p) => read_tail(&p, LOG_READ_MAX)
+                .map(|(text, size, truncated)| (Some(display_path(&p)), text, size, truncated)),
+            // No log yet: the Controller says so ("no log file yet").
+            None => Ok((None, String::new(), 0, false)),
+        })
+        .await;
     let (path, text, size, truncated) = match read {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => return failed(ctx, cmd, &e.to_string()).await,
@@ -373,7 +410,14 @@ async fn handle_history_list(ctx: &HandlerCtx, cmd: &CmdPayload) {
     .await
     {
         Ok(rows) => {
-            send_payload(ctx, StreamPayload::RunHistoryPage { command_id: cmd.command_id.clone(), rows }).await;
+            send_payload(
+                ctx,
+                StreamPayload::RunHistoryPage {
+                    command_id: cmd.command_id.clone(),
+                    rows,
+                },
+            )
+            .await;
             done(ctx, cmd).await;
         }
         Err(e) => failed(ctx, cmd, &e).await,
@@ -390,7 +434,14 @@ async fn handle_mark_all_seen(ctx: &HandlerCtx, cmd: &CmdPayload) {
             if !run_ids.is_empty() {
                 crate::remote::live_lists::emit_runs_changed(&ctx.app);
             }
-            send_payload(ctx, StreamPayload::RunsMarkedSeen { command_id: cmd.command_id.clone(), run_ids }).await;
+            send_payload(
+                ctx,
+                StreamPayload::RunsMarkedSeen {
+                    command_id: cmd.command_id.clone(),
+                    run_ids,
+                },
+            )
+            .await;
             done(ctx, cmd).await;
         }
         Err(e) => failed(ctx, cmd, &e).await,
@@ -425,7 +476,12 @@ async fn handle_mark_unread(ctx: &HandlerCtx, cmd: &CmdPayload) {
 /// and protected runs — and the workers of a protected conductor — stay). The
 /// ack says how many runs went.
 async fn handle_clear_all(ctx: &HandlerCtx, cmd: &CmdPayload) {
-    let Some(project_id) = cmd.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+    let Some(project_id) = cmd
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return refuse(ctx, cmd, RejectReason::Malformed).await;
     };
     let known: Option<i64> = sqlx::query_scalar("SELECT 1 FROM projects WHERE id = ?")
@@ -437,7 +493,9 @@ async fn handle_clear_all(ctx: &HandlerCtx, cmd: &CmdPayload) {
     if known.is_none() {
         return refuse(ctx, cmd, RejectReason::NotFound).await;
     }
-    match crate::commands::runs::delete_all_runs_inner(&ctx.app, &ctx.db, &ctx.registry, project_id).await {
+    match crate::commands::runs::delete_all_runs_inner(&ctx.app, &ctx.db, &ctx.registry, project_id)
+        .await
+    {
         Ok(n) => {
             accept(ctx, &cmd.action, None, Some(&format!("deleted={n}"))).await;
             command_ack_count(ctx, cmd, u64::from(n)).await;
@@ -452,7 +510,8 @@ mod tests {
 
     /// A fresh scratch folder under the OS temp dir.
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("devdy-run-menu-{tag}-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("devdy-run-menu-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -476,11 +535,23 @@ mod tests {
         ] {
             sqlx::query(q).execute(&db).await.unwrap();
         }
-        let ids: Vec<String> = ["live", "pinned", "plain", "codex"].iter().map(|s| s.to_string()).collect();
+        let ids: Vec<String> = ["live", "pinned", "plain", "codex"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let got = selected_models(&db, &ids).await;
-        assert_eq!(got.get("live").map(String::as_str), Some("claude-opus-4-8[1m]"));
-        assert_eq!(got.get("pinned").map(String::as_str), Some("claude-opus-4-8[1m]"));
-        assert_eq!(got.get("plain").map(String::as_str), Some("claude-sonnet-4-6"));
+        assert_eq!(
+            got.get("live").map(String::as_str),
+            Some("claude-opus-4-8[1m]")
+        );
+        assert_eq!(
+            got.get("pinned").map(String::as_str),
+            Some("claude-opus-4-8[1m]")
+        );
+        assert_eq!(
+            got.get("plain").map(String::as_str),
+            Some("claude-sonnet-4-6")
+        );
         // Empty Settings model: the engine's own default (no entry).
         assert_eq!(got.get("codex"), None);
     }
@@ -503,16 +574,31 @@ mod tests {
             run_web_url("analyze_issue", Some("gitlab"), Some("g/p"), Some(7)).as_deref(),
             Some("https://gitlab.com/g/p/-/issues/7")
         );
-        assert_eq!(run_web_url("session", Some("github"), Some("o/r"), Some(1)), None);
-        assert_eq!(run_web_url("review_pr", Some("github"), None, Some(1)), None);
-        assert_eq!(run_web_url("review_pr", Some("github"), Some(" "), Some(1)), None);
-        assert_eq!(run_web_url("review_pr", Some("github"), Some("o/r"), None), None);
+        assert_eq!(
+            run_web_url("session", Some("github"), Some("o/r"), Some(1)),
+            None
+        );
+        assert_eq!(
+            run_web_url("review_pr", Some("github"), None, Some(1)),
+            None
+        );
+        assert_eq!(
+            run_web_url("review_pr", Some("github"), Some(" "), Some(1)),
+            None
+        );
+        assert_eq!(
+            run_web_url("review_pr", Some("github"), Some("o/r"), None),
+            None
+        );
     }
 
     #[test]
     fn run_metrics_are_numbers_with_the_desktop_context_limit() {
         let mut a = crate::runs::runtime::RunActivity::new("claude");
-        a.observe(&serde_json::json!({"type": "system", "subtype": "init", "model": "claude-opus-4-8"}), chrono::Utc::now());
+        a.observe(
+            &serde_json::json!({"type": "system", "subtype": "init", "model": "claude-opus-4-8"}),
+            chrono::Utc::now(),
+        );
         a.observe(
             &serde_json::json!({"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 10, "cache_read_input_tokens": 49_990}}}),
             chrono::Utc::now(),
@@ -523,7 +609,13 @@ mod tests {
             serde_json::json!({"run_id": "r", "cpu": 12.3, "rss_bytes": 2048 * 1024, "context_used": 50_000, "context_limit": 1_000_000})
         );
         // No process sample, no usage yet, the user's override.
-        let m = run_metrics("r2".into(), &crate::runs::runtime::RunActivity::new("codex"), None, None, Some(400_000));
+        let m = run_metrics(
+            "r2".into(),
+            &crate::runs::runtime::RunActivity::new("codex"),
+            None,
+            None,
+            Some(400_000),
+        );
         assert_eq!(
             serde_json::to_value(&m).unwrap(),
             serde_json::json!({"run_id": "r2", "cpu": 0.0, "rss_bytes": 0, "context_limit": 400_000})
@@ -541,12 +633,21 @@ mod tests {
         let v = serde_json::to_value(run_now("r".into(), &a)).unwrap();
         assert_eq!(v["run_id"], "r");
         assert_eq!(v["current_tool"]["name"], "Bash");
-        assert!(!v["current_tool"]["summary"].as_str().unwrap().contains("ghp_secret"), "summaries are sanitized");
+        assert!(
+            !v["current_tool"]["summary"]
+                .as_str()
+                .unwrap()
+                .contains("ghp_secret"),
+            "summaries are sanitized"
+        );
         assert!(v["last_event_at"].is_string());
 
-        a.observe(&serde_json::json!({"type": "user", "message": {"content": [
-            {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}
-        ]}}), now);
+        a.observe(
+            &serde_json::json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}
+            ]}}),
+            now,
+        );
         let v = serde_json::to_value(run_now("r".into(), &a)).unwrap();
         assert!(v.get("current_tool").is_none(), "nothing runs now");
         assert_eq!(v["last_tool"]["name"], "Bash");
@@ -555,8 +656,14 @@ mod tests {
     #[test]
     fn activity_sums_series_aligned_on_the_newest_minute() {
         assert_eq!(sum_series(std::iter::empty()), Vec::<u32>::new());
-        assert_eq!(sum_series(vec![vec![1, 2, 3], vec![10, 20]].into_iter()), vec![1, 12, 23]);
-        assert_eq!(sum_series(vec![vec![5], vec![1, 1, 1]].into_iter()), vec![1, 1, 6]);
+        assert_eq!(
+            sum_series(vec![vec![1, 2, 3], vec![10, 20]].into_iter()),
+            vec![1, 12, 23]
+        );
+        assert_eq!(
+            sum_series(vec![vec![5], vec![1, 1, 1]].into_iter()),
+            vec![1, 1, 6]
+        );
     }
 
     #[test]
@@ -564,7 +671,10 @@ mod tests {
         assert_eq!(search_query(None), Ok(None));
         assert_eq!(search_query(Some("   ")), Ok(None));
         assert_eq!(search_query(Some(" fix ")), Ok(Some("fix")));
-        assert_eq!(search_query(Some(&"q".repeat(MAX_QUERY + 1))), Err(RejectReason::Malformed));
+        assert_eq!(
+            search_query(Some(&"q".repeat(MAX_QUERY + 1))),
+            Err(RejectReason::Malformed)
+        );
     }
 
     #[test]
@@ -629,7 +739,10 @@ mod tests {
         let path = tmp.join("x.log");
         std::fs::write(&path, "first line\nsecond\nthird\n").unwrap();
         let (text, size, truncated) = read_tail(&path, 1024).unwrap();
-        assert_eq!((text.as_str(), size, truncated), ("first line\nsecond\nthird\n", 24, false));
+        assert_eq!(
+            (text.as_str(), size, truncated),
+            ("first line\nsecond\nthird\n", 24, false)
+        );
         let (text, size, truncated) = read_tail(&path, 10).unwrap();
         assert_eq!(size, 24);
         assert!(truncated);

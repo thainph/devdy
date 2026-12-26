@@ -270,15 +270,26 @@ impl Ownership for OwnershipRegistry {
     }
 
     fn owned_by_recent_first(&self, run_id: &str) -> Vec<String> {
-        let mut v: Vec<(&String, &Record)> =
-            self.records.iter().filter(|(_, r)| r.run_id == run_id).collect();
-        v.sort_by(|a, b| b.1.last_active_at.cmp(&a.1.last_active_at).then(a.0.cmp(b.0)));
+        let mut v: Vec<(&String, &Record)> = self
+            .records
+            .iter()
+            .filter(|(_, r)| r.run_id == run_id)
+            .collect();
+        v.sort_by(|a, b| {
+            b.1.last_active_at
+                .cmp(&a.1.last_active_at)
+                .then(a.0.cmp(b.0))
+        });
         v.into_iter().map(|(id, _)| id.clone()).collect()
     }
 }
 
 /// Records of `instance` from a persisted list (exact targetId, same Chrome).
-fn restore(persisted: Vec<PersistedTab>, instance: &str, generation: u64) -> HashMap<String, Record> {
+fn restore(
+    persisted: Vec<PersistedTab>,
+    instance: &str,
+    generation: u64,
+) -> HashMap<String, Record> {
     persisted
         .into_iter()
         .filter(|t| t.chrome_instance == instance)
@@ -304,7 +315,9 @@ fn load(path: &Path) -> Vec<PersistedTab> {
 }
 
 fn save(path: &Path, tabs: &[PersistedTab]) {
-    let Ok(bytes) = serde_json::to_vec_pretty(&FileShape { tabs: tabs.to_vec() }) else {
+    let Ok(bytes) = serde_json::to_vec_pretty(&FileShape {
+        tabs: tabs.to_vec(),
+    }) else {
         return;
     };
     if let Some(dir) = path.parent() {
@@ -363,7 +376,10 @@ mod tests {
         r.claim("B", "run");
         r.claim("C", "other");
         r.set_active("A", now_ms() + 10_000);
-        assert_eq!(r.owned_by_recent_first("run"), vec!["A".to_string(), "B".to_string()]);
+        assert_eq!(
+            r.owned_by_recent_first("run"),
+            vec!["A".to_string(), "B".to_string()]
+        );
         assert_eq!(r.run_counts(), vec![("other".into(), 1), ("run".into(), 2)]);
         r.release("A");
         assert_eq!(r.tabs_of("run"), vec!["B".to_string()]);
@@ -381,7 +397,10 @@ mod tests {
         r.set_active("current", now_ms() + 10_000);
         r.claim_popup("popup", "run", "opener");
         assert_eq!(r.records["popup"].last_active_at, 999);
-        assert_eq!(r.owned_by_recent_first("run"), vec!["current", "opener", "popup"]);
+        assert_eq!(
+            r.owned_by_recent_first("run"),
+            vec!["current", "opener", "popup"]
+        );
         r.claim_popup("orphan", "run", "gone");
         assert_eq!(r.records["orphan"].last_active_at, 0);
         r.set_active("popup", now_ms() + 20_000);
@@ -407,7 +426,10 @@ mod tests {
         // 0 = never.
         assert!(r.gc_candidates(t0 + 100 * hour, 0).is_empty());
         r.connection_closed("live", t0 + hour);
-        assert_eq!(r.gc_candidates(t0 + 2 * hour + 1, hour), vec!["A".to_string(), "B".to_string()]);
+        assert_eq!(
+            r.gc_candidates(t0 + 2 * hour + 1, hour),
+            vec!["A".to_string(), "B".to_string()]
+        );
     }
 
     #[test]

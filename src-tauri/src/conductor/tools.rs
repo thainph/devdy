@@ -101,11 +101,12 @@ async fn resolve_project(db: &Db, key: &str) -> Result<String, String> {
     if let Some(id) = by_id {
         return Ok(id);
     }
-    let ids = sqlx::query_scalar::<_, String>("SELECT id FROM projects WHERE lower(name) = lower(?)")
-        .bind(key)
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let ids =
+        sqlx::query_scalar::<_, String>("SELECT id FROM projects WHERE lower(name) = lower(?)")
+            .bind(key)
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?;
     match ids.as_slice() {
         [id] => Ok(id.clone()),
         // A repo (`owner/repo` or its GitHub URL) means the project tracking it:
@@ -177,7 +178,8 @@ pub(crate) fn parse_pr_ref(s: &str) -> Option<(String, String, u64)> {
     let digits: String = num.chars().take_while(|c| c.is_ascii_digit()).collect();
     let number = digits.parse::<u64>().ok().filter(|n| *n > 0)?;
     let (owner, repo) = repo_part.split_once('/')?;
-    let valid = |p: &str| !p.is_empty() && !p.contains(['/', '#']) && !p.contains(char::is_whitespace);
+    let valid =
+        |p: &str| !p.is_empty() && !p.contains(['/', '#']) && !p.contains(char::is_whitespace);
     (valid(owner) && valid(repo)).then(|| (owner.to_string(), repo.to_string(), number))
 }
 
@@ -185,10 +187,13 @@ pub(crate) fn parse_pr_ref(s: &str) -> Option<(String, String, u64)> {
 /// → (owner, repo).
 fn repo_ref(s: &str) -> Option<(String, String)> {
     let s = s.trim();
-    let s = s.find("github.com/").map_or(s, |i| &s[i + "github.com/".len()..]);
+    let s = s
+        .find("github.com/")
+        .map_or(s, |i| &s[i + "github.com/".len()..]);
     let s = s.trim_end_matches('/').trim_end_matches(".git");
     let (owner, repo) = s.split_once('/')?;
-    let valid = |p: &str| !p.is_empty() && !p.contains(['/', '#']) && !p.contains(char::is_whitespace);
+    let valid =
+        |p: &str| !p.is_empty() && !p.contains(['/', '#']) && !p.contains(char::is_whitespace);
     (valid(owner) && valid(repo)).then(|| (owner.to_string(), repo.to_string()))
 }
 
@@ -246,7 +251,12 @@ async fn tracking_repo(db: &Db, owner: &str, repo: &str) -> Result<(String, Stri
 async fn resolve_pr(db: &Db, raw: &str) -> Result<ItemTarget, String> {
     let (owner, repo, number) = parse_pr_ref(raw)
         .ok_or_else(|| "`pr` must be a GitHub PR URL or owner/repo#number".to_string())?;
-    let key = format!("{}/{}#{}", owner.to_lowercase(), repo.to_lowercase(), number);
+    let key = format!(
+        "{}/{}#{}",
+        owner.to_lowercase(),
+        repo.to_lowercase(),
+        number
+    );
     let (repo_id, project_id) = tracking_repo(db, &owner, &repo).await?;
     let cached = crate::pr_inbox::cached_item(&key);
     Ok(ItemTarget {
@@ -278,21 +288,31 @@ pub(crate) fn find_mention<'a>(
     let want = raw.trim_start_matches('#').to_lowercase();
     let hits: Vec<_> = items
         .iter()
-        .filter(|m| m.number.is_some_and(|n| format!("{}/{}#{}", m.owner, m.repo, n).to_lowercase() == want))
+        .filter(|m| {
+            m.number
+                .is_some_and(|n| format!("{}/{}#{}", m.owner, m.repo, n).to_lowercase() == want)
+        })
         .collect();
     match hits.as_slice() {
         [m] => Ok(m),
-        [] => Err(format!("unknown mention `{raw}` — pass a key from mentions_list")),
-        _ => Err(format!("ambiguous mention `{raw}`: several accounts were tagged there — pass its key")),
+        [] => Err(format!(
+            "unknown mention `{raw}` — pass a key from mentions_list"
+        )),
+        _ => Err(format!(
+            "ambiguous mention `{raw}`: several accounts were tagged there — pass its key"
+        )),
     }
 }
 
 async fn resolve_mention(db: &Db, raw: &str) -> Result<ItemTarget, String> {
     let items = crate::github_mentions::cached_items();
     let m = find_mention(&items, raw)?.clone();
-    let number = m
-        .number
-        .ok_or_else(|| format!("mention `{}` is on a {}: only issues and PRs can get a session", m.key, m.kind))?;
+    let number = m.number.ok_or_else(|| {
+        format!(
+            "mention `{}` is on a {}: only issues and PRs can get a session",
+            m.key, m.kind
+        )
+    })?;
     let label = format!("{}/{}#{}", m.owner, m.repo, number);
     // The inbox's mapping, else look it up (it may predate a repo just added).
     let (repo_id, project_id) = match (&m.repo_id, &m.project_id) {
@@ -343,8 +363,10 @@ pub(crate) fn pr_refs_in(text: &str) -> Vec<String> {
 /// fit cleanly (other project, already under review), leaves the worker a
 /// plain session.
 async fn inferred_pr(db: &Db, prompt: Option<&str>, explicit: Option<&str>) -> Option<ItemTarget> {
-    let in_inbox: Vec<String> =
-        pr_refs_in(prompt?).into_iter().filter(|k| crate::pr_inbox::cached_item(k).is_some()).collect();
+    let in_inbox: Vec<String> = pr_refs_in(prompt?)
+        .into_iter()
+        .filter(|k| crate::pr_inbox::cached_item(k).is_some())
+        .collect();
     let [key] = in_inbox.try_into().ok()?;
     let item = resolve_pr(db, &key).await.ok()?;
     if explicit.is_some_and(|p| p != item.project_id) {
@@ -371,24 +393,29 @@ async fn ensure_item_not_busy(db: &Db, item: &ItemTarget, own_run_id: &str) -> R
         .fetch_optional(db)
         .await
         .map_err(|e| e.to_string())?,
-        ItemSource::Mention => match crate::github_mentions::load_run_links(db).await.remove(&item.key) {
-            Some(run_id) if run_id != own_run_id => sqlx::query_scalar(
-                "SELECT id FROM runs WHERE id = ? AND status = 'running'",
-            )
-            .bind(&run_id)
-            .fetch_optional(db)
+        ItemSource::Mention => match crate::github_mentions::load_run_links(db)
             .await
-            .map_err(|e| e.to_string())?,
+            .remove(&item.key)
+        {
+            Some(run_id) if run_id != own_run_id => {
+                sqlx::query_scalar("SELECT id FROM runs WHERE id = ? AND status = 'running'")
+                    .bind(&run_id)
+                    .fetch_optional(db)
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
             _ => None,
         },
     };
     match (running, item.source) {
-        (Some(run_id), ItemSource::PrInbox) => {
-            Err(format!("pr_busy: {} is already being reviewed in run `{run_id}`", item.label))
-        }
-        (Some(run_id), ItemSource::Mention) => {
-            Err(format!("mention_busy: the mention on {} is already being checked in run `{run_id}`", item.label))
-        }
+        (Some(run_id), ItemSource::PrInbox) => Err(format!(
+            "pr_busy: {} is already being reviewed in run `{run_id}`",
+            item.label
+        )),
+        (Some(run_id), ItemSource::Mention) => Err(format!(
+            "mention_busy: the mention on {} is already being checked in run `{run_id}`",
+            item.label
+        )),
         (None, _) => Ok(()),
     }
 }
@@ -424,13 +451,24 @@ async fn session_spawn(
     let pr_ref = arg_str(&args, "pr");
     let mention_ref = arg_str(&args, "mention");
     let todo_ref = arg_str(&args, "todo_id");
-    if [&todo_ref, &pr_ref, &mention_ref].iter().filter(|a| a.is_some()).count() > 1 {
+    if [&todo_ref, &pr_ref, &mention_ref]
+        .iter()
+        .filter(|a| a.is_some())
+        .count()
+        > 1
+    {
         return Err("pass only one of `todo_id`, `pr` and `mention`".to_string());
     }
     if prompt.is_none() && pr_ref.is_none() && mention_ref.is_none() {
         return Err("`prompt` is required".to_string());
     }
-    let default_role = if pr_ref.is_some() { "reviewer" } else if mention_ref.is_some() { "mention" } else { "worker" };
+    let default_role = if pr_ref.is_some() {
+        "reviewer"
+    } else if mention_ref.is_some() {
+        "mention"
+    } else {
+        "worker"
+    };
     let role_label = arg_str(&args, "role_label").unwrap_or_else(|| default_role.to_string());
     let instruction = arg_str(&args, "instruction");
     // Pinned on the worker (`runs.model_pin`); without one the worker follows
@@ -488,7 +526,10 @@ async fn session_spawn(
     let pinned = todo
         .as_ref()
         .map(|t| (t.id.as_str(), t.project_id.as_deref()))
-        .or_else(|| item.as_ref().map(|i| (i.key.as_str(), Some(i.project_id.as_str()))));
+        .or_else(|| {
+            item.as_ref()
+                .map(|i| (i.key.as_str(), Some(i.project_id.as_str())))
+        });
     let project_id = worker_project(&session.project_id, pinned, explicit.as_deref())?;
     if let Some(item) = &item {
         ensure_item_not_busy(&db, item, "").await?;
@@ -505,7 +546,10 @@ async fn session_spawn(
         }
         None => prompt,
     };
-    let use_worktree = args.get("worktree").and_then(|v| v.as_bool()).unwrap_or(false);
+    let use_worktree = args
+        .get("worktree")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     // Prepared before taking the start guard: fetch + setup can take minutes and
     // must not hold up other spawns.
     // A project folder that isn't a git repository root (e.g. a workspace around
@@ -519,7 +563,15 @@ async fn session_spawn(
             .or_else(|| item.as_ref().map(|i| i.title.clone()))
             .unwrap_or_else(|| role_label.clone());
         let hint = hint.lines().next().unwrap_or("").to_string();
-        match crate::worktrees::create(&state.app, &db, &project_id, &hint, todo.as_ref().map(|t| t.id.as_str())).await {
+        match crate::worktrees::create(
+            &state.app,
+            &db,
+            &project_id,
+            &hint,
+            todo.as_ref().map(|t| t.id.as_str()),
+        )
+        .await
+        {
             Ok(wt) => Some(wt),
             Err(e) if e.starts_with("not_git_repo") => {
                 worktree_skipped = Some(e);
@@ -576,7 +628,10 @@ async fn session_spawn(
     };
     let drop_review_run = |db: Db, id: Option<String>| async move {
         if let Some(id) = id {
-            let _ = sqlx::query("DELETE FROM runs WHERE id = ?").bind(&id).execute(&db).await;
+            let _ = sqlx::query("DELETE FROM runs WHERE id = ?")
+                .bind(&id)
+                .execute(&db)
+                .await;
         }
     };
 
@@ -608,7 +663,11 @@ async fn session_spawn(
                 return Err(e);
             }
         };
-        let again = worker_project(&session.project_id, Some((fresh.id.as_str(), fresh.project_id.as_deref())), explicit.as_deref());
+        let again = worker_project(
+            &session.project_id,
+            Some((fresh.id.as_str(), fresh.project_id.as_deref())),
+            explicit.as_deref(),
+        );
         match again {
             Ok(p) if p == project_id => {}
             Ok(_) => {
@@ -671,7 +730,10 @@ async fn session_spawn(
     };
 
     // Reserve the worker slot (enforces the per-conductor concurrency cap).
-    if !state.conductor.add_worker(conductor_run_id, &worker_id, running) {
+    if !state
+        .conductor
+        .add_worker(conductor_run_id, &worker_id, running)
+    {
         let _ = sqlx::query("DELETE FROM runs WHERE id = ?")
             .bind(&worker_id)
             .execute(&db)
@@ -702,10 +764,11 @@ async fn session_spawn(
     if let Err(e) = start_run_inner(state.app.clone(), db.clone(), registry(state), payload).await {
         // start_run_inner may already have marked it running: it never will be,
         // and a "running" row would hold the cap slot and block the worktree's removal.
-        let _ = sqlx::query("UPDATE runs SET status = 'failed' WHERE id = ? AND status = 'running'")
-            .bind(&worker_id)
-            .execute(&db)
-            .await;
+        let _ =
+            sqlx::query("UPDATE runs SET status = 'failed' WHERE id = ? AND status = 'running'")
+                .bind(&worker_id)
+                .execute(&db)
+                .await;
         if let Some(todo) = &todo {
             crate::focus::undo_todo_start(&state.app, &db, &todo.id, &worker_id).await;
         }
@@ -716,7 +779,9 @@ async fn session_spawn(
     match item.as_ref().map(|i| (i.source, i.key.clone())) {
         Some((ItemSource::PrInbox, key)) => crate::pr_inbox::link_run(&state.app, &key, &worker_id),
         Some((ItemSource::Mention, key)) => {
-            if let Err(e) = crate::github_mentions::link_run(&state.app, &db, key, worker_id.clone()).await {
+            if let Err(e) =
+                crate::github_mentions::link_run(&state.app, &db, key, worker_id.clone()).await
+            {
                 eprintln!("conductor: linking mention to worker {worker_id} failed: {e}");
             }
         }
@@ -762,7 +827,11 @@ async fn session_spawn(
 /// `Ok(Some(warning))` for the result's `memory_warning`, critical →
 /// `Err` with code `memory_pressure`. Warned and blocked spawns are shown to
 /// the human too (`conductor:memory` toast, conductor timeline).
-async fn memory_gate(state: &HttpState, conductor_run_id: &str, force: bool) -> Result<Option<String>, String> {
+async fn memory_gate(
+    state: &HttpState,
+    conductor_run_id: &str,
+    force: bool,
+) -> Result<Option<String>, String> {
     use crate::runs::mem_pressure::{self, Pressure, SpawnContext, SpawnGate};
     let level = mem_pressure::current();
     if level == Pressure::Normal {
@@ -781,13 +850,26 @@ async fn memory_gate(state: &HttpState, conductor_run_id: &str, force: bool) -> 
         SpawnGate::Warn(m) => ("warned", m),
         SpawnGate::Block(m) => ("blocked", m),
     };
-    tracing::warn!(event = "conductor_spawn_memory", conductor_run_id, outcome, level = level.as_str(), force);
+    tracing::warn!(
+        event = "conductor_spawn_memory",
+        conductor_run_id,
+        outcome,
+        level = level.as_str(),
+        force
+    );
     let payload = json!({ "conductor_run_id": conductor_run_id, "outcome": outcome, "level": level.as_str(), "message": message });
-    let kind = if outcome == "blocked" { "memory_blocked" } else { "memory_warning" };
+    let kind = if outcome == "blocked" {
+        "memory_blocked"
+    } else {
+        "memory_warning"
+    };
     log_event(state, conductor_run_id, kind, payload.clone()).await;
     let _ = state.app.emit("conductor:memory", payload);
     if outcome == "blocked" {
-        return Err(json!({ "code": MEMORY_PRESSURE, "level": level.as_str(), "message": message }).to_string());
+        return Err(
+            json!({ "code": MEMORY_PRESSURE, "level": level.as_str(), "message": message })
+                .to_string(),
+        );
     }
     Ok(Some(message))
 }
@@ -796,21 +878,26 @@ async fn memory_gate(state: &HttpState, conductor_run_id: &str, force: bool) -> 
 pub(crate) const MEMORY_PRESSURE: &str = "memory_pressure";
 
 fn pr_key(item: &Option<ItemTarget>) -> Option<String> {
-    item.as_ref().filter(|i| i.source == ItemSource::PrInbox).map(|i| i.key.clone())
+    item.as_ref()
+        .filter(|i| i.source == ItemSource::PrInbox)
+        .map(|i| i.key.clone())
 }
 
 fn mention_key(item: &Option<ItemTarget>) -> Option<String> {
-    item.as_ref().filter(|i| i.source == ItemSource::Mention).map(|i| i.key.clone())
+    item.as_ref()
+        .filter(|i| i.source == ItemSource::Mention)
+        .map(|i| i.key.clone())
 }
 
 async fn session_list(state: &HttpState, conductor_run_id: &str) -> Result<Value, String> {
     let db = db(state);
     // run id -> mention key (the mentions' links are kept by mention).
-    let mentions: std::collections::HashMap<String, String> = crate::github_mentions::load_run_links(&db)
-        .await
-        .into_iter()
-        .map(|(key, run)| (run, key))
-        .collect();
+    let mentions: std::collections::HashMap<String, String> =
+        crate::github_mentions::load_run_links(&db)
+            .await
+            .into_iter()
+            .map(|(key, run)| (run, key))
+            .collect();
     let rows = sqlx::query(
         "SELECT r.id, r.title, r.status, r.finished_at, r.engine, r.model, r.role, p.name AS project, w.branch AS worktree_branch,
                 CASE WHEN r.type = 'review_pr' THEN lower(rp.github_owner) || '/' || lower(rp.github_repo) || '#' || r.ref_number END AS pr,
@@ -932,7 +1019,8 @@ pub(crate) fn build_wait_result(done: Vec<Value>, pending: Vec<String>, waited_m
     let awaiting: Vec<Value> = pending
         .iter()
         .filter_map(|id| {
-            awaiting_permission(id).map(|info| json!({ "worker_id": id, "awaiting_permission": info }))
+            awaiting_permission(id)
+                .map(|info| json!({ "worker_id": id, "awaiting_permission": info }))
         })
         .collect();
     let mut result = json!({
@@ -990,8 +1078,8 @@ async fn session_read(
     conductor_run_id: &str,
     args: Value,
 ) -> Result<Value, String> {
-    let worker_id = arg_str(&args, "worker_id")
-        .ok_or_else(|| "`worker_id` is required".to_string())?;
+    let worker_id =
+        arg_str(&args, "worker_id").ok_or_else(|| "`worker_id` is required".to_string())?;
     ensure_owned(state, conductor_run_id, &worker_id)?;
 
     let db = db(state);
@@ -1005,7 +1093,13 @@ async fn session_read(
     .map_err(|e| e.to_string())?;
     let status: String = row.get("status");
     let project_path: String = row.get("project_path");
-    note_seen(state, conductor_run_id, &worker_id, &status, row.get("finished_at"));
+    note_seen(
+        state,
+        conductor_run_id,
+        &worker_id,
+        &status,
+        row.get("finished_at"),
+    );
 
     let log_path = Path::new(&project_path)
         .join(".devdy")
@@ -1029,8 +1123,8 @@ async fn session_send(
     conductor_run_id: &str,
     args: Value,
 ) -> Result<Value, String> {
-    let worker_id = arg_str(&args, "worker_id")
-        .ok_or_else(|| "`worker_id` is required".to_string())?;
+    let worker_id =
+        arg_str(&args, "worker_id").ok_or_else(|| "`worker_id` is required".to_string())?;
     let text = arg_str(&args, "text").ok_or_else(|| "`text` is required".to_string())?;
     ensure_owned(state, conductor_run_id, &worker_id)?;
 
@@ -1081,7 +1175,13 @@ async fn session_send(
     )
     .await?;
 
-    log_event(state, conductor_run_id, "send", json!({ "worker_id": worker_id })).await;
+    log_event(
+        state,
+        conductor_run_id,
+        "send",
+        json!({ "worker_id": worker_id }),
+    )
+    .await;
     Ok(json!({ "worker_id": worker_id, "accepted": true, "status": "running" }))
 }
 
@@ -1090,15 +1190,17 @@ async fn session_cancel(
     conductor_run_id: &str,
     args: Value,
 ) -> Result<Value, String> {
-    let worker_id = arg_str(&args, "worker_id")
-        .ok_or_else(|| "`worker_id` is required".to_string())?;
+    let worker_id =
+        arg_str(&args, "worker_id").ok_or_else(|| "`worker_id` is required".to_string())?;
     ensure_owned(state, conductor_run_id, &worker_id)?;
 
     let db = db(state);
     // Its exit would otherwise wake this conductor to report the stop it asked for.
     let was_running = worker_status(&db, &worker_id).await? == "running";
     if was_running {
-        state.conductor.mark_cancelling(conductor_run_id, &worker_id);
+        state
+            .conductor
+            .mark_cancelling(conductor_run_id, &worker_id);
     }
     if let Err(e) =
         crate::commands::runs::cancel_run_inner(&registry(state), &db, &worker_id, false).await
@@ -1106,11 +1208,19 @@ async fn session_cancel(
         if was_running {
             // No exit is coming to consume the marker; don't let it swallow the
             // worker's next real finish.
-            state.conductor.clear_cancelling(conductor_run_id, &worker_id);
+            state
+                .conductor
+                .clear_cancelling(conductor_run_id, &worker_id);
         }
         return Err(e);
     }
-    log_event(state, conductor_run_id, "cancel", json!({ "worker_id": worker_id })).await;
+    log_event(
+        state,
+        conductor_run_id,
+        "cancel",
+        json!({ "worker_id": worker_id }),
+    )
+    .await;
     Ok(json!({ "worker_id": worker_id, "status": "cancelled" }))
 }
 
@@ -1129,7 +1239,13 @@ const CLAUDE_MODELS: &[(&str, &str)] = &[
 
 /// Curated Codex list (`src/lib/engineOptions.ts`), used until Settings has
 /// discovered the account's own catalog.
-const CODEX_MODELS: &[&str] = &["gpt-5.5", "gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.1-codex-mini"];
+const CODEX_MODELS: &[&str] = &[
+    "gpt-5.5",
+    "gpt-5.4",
+    "gpt-5.3-codex",
+    "gpt-5.2-codex",
+    "gpt-5.1-codex-mini",
+];
 
 async fn setting(db: &Db, key: &str) -> Option<String> {
     sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
@@ -1177,12 +1293,14 @@ async fn session_update(
     conductor_run_id: &str,
     args: Value,
 ) -> Result<Value, String> {
-    let worker_id = arg_str(&args, "worker_id")
-        .ok_or_else(|| "`worker_id` is required".to_string())?;
+    let worker_id =
+        arg_str(&args, "worker_id").ok_or_else(|| "`worker_id` is required".to_string())?;
     ensure_owned(state, conductor_run_id, &worker_id)?;
     // `model` present but blank / "default" / null = unpin (follow Settings).
     let Some(model_arg) = args.get("model") else {
-        return Err("nothing to update: pass `model` (a model id, or \"default\" to unpin)".to_string());
+        return Err(
+            "nothing to update: pass `model` (a model id, or \"default\" to unpin)".to_string(),
+        );
     };
     let model_arg = model_arg.as_str().map(str::to_string);
 
@@ -1241,11 +1359,7 @@ async fn requested_ids(
     }
 }
 
-fn ensure_owned(
-    state: &HttpState,
-    conductor_run_id: &str,
-    worker_id: &str,
-) -> Result<(), String> {
+fn ensure_owned(state: &HttpState, conductor_run_id: &str, worker_id: &str) -> Result<(), String> {
     if state.conductor.owns_worker(conductor_run_id, worker_id) {
         Ok(())
     } else {
@@ -1274,12 +1388,14 @@ fn cap_reached(max_workers: usize) -> String {
 
 /// A worker's status plus the `finished_at` that identifies its latest finish.
 async fn worker_finish(db: &Db, worker_id: &str) -> Result<(String, Option<String>), String> {
-    sqlx::query_as::<_, (String, Option<String>)>("SELECT status, finished_at FROM runs WHERE id = ?")
-        .bind(worker_id)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("worker {} not found", worker_id))
+    sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT status, finished_at FROM runs WHERE id = ?",
+    )
+    .bind(worker_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| format!("worker {} not found", worker_id))
 }
 
 /// The conductor just saw this worker's state through one of its tools; if it
@@ -1295,7 +1411,9 @@ fn note_seen(
         return;
     }
     if let Some(f) = finished_at {
-        state.conductor.mark_finish_seen(conductor_run_id, worker_id, &f);
+        state
+            .conductor
+            .mark_finish_seen(conductor_run_id, worker_id, &f);
     }
 }
 
@@ -1348,7 +1466,11 @@ fn extract_latest_reply(log_path: &Path) -> String {
         let start = len.saturating_sub(window);
         let mut bytes = Vec::with_capacity((len - start) as usize);
         if file.seek(SeekFrom::Start(start)).is_err()
-            || file.by_ref().take(len - start).read_to_end(&mut bytes).is_err()
+            || file
+                .by_ref()
+                .take(len - start)
+                .read_to_end(&mut bytes)
+                .is_err()
         {
             return String::new();
         }
@@ -1518,12 +1640,20 @@ async fn wake_conductor_for_worker(
     // A finish the conductor already saw for itself (its `session_wait` returned
     // it, it polled it idle) or a stop it asked for needs no nudge — that was
     // the redundant extra turn after every waited-on worker.
-    let finished_at: String = row.get::<Option<String>, _>("finished_at").unwrap_or_default();
+    let finished_at: String = row
+        .get::<Option<String>, _>("finished_at")
+        .unwrap_or_default();
     if cst.take_finish_seen(&conductor_run_id, worker_run_id, &finished_at) {
         return;
     }
 
-    wake_conductor(app, cst, &conductor_run_id, Some((worker_run_id, &finished_at))).await;
+    wake_conductor(
+        app,
+        cst,
+        &conductor_run_id,
+        Some((worker_run_id, &finished_at)),
+    )
+    .await;
 }
 
 /// Nudge a conductor to read its finished workers. Three cases:
@@ -1627,7 +1757,8 @@ mod reply_tests {
     use super::extract_latest_reply;
 
     fn write_log(lines: &[String]) -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!("devdy-reply-{}.log", uuid::Uuid::new_v4().simple()));
+        let p =
+            std::env::temp_dir().join(format!("devdy-reply-{}.log", uuid::Uuid::new_v4().simple()));
         std::fs::write(&p, lines.join("\n") + "\n").unwrap();
         p
     }
@@ -1662,7 +1793,10 @@ mod reply_tests {
     fn no_user_record_reads_the_whole_file_and_missing_file_is_empty() {
         let p = write_log(&[assistant("only")]);
         assert_eq!(extract_latest_reply(&p), "only");
-        assert_eq!(extract_latest_reply(std::path::Path::new("/nonexistent/devdy.log")), "");
+        assert_eq!(
+            extract_latest_reply(std::path::Path::new("/nonexistent/devdy.log")),
+            ""
+        );
     }
 }
 
@@ -1672,11 +1806,27 @@ mod worker_project_tests {
 
     #[test]
     fn a_todo_pins_the_worker_to_its_project() {
-        assert_eq!(worker_project("home", Some(("t", Some("shop"))), None).unwrap(), "shop");
-        assert_eq!(worker_project("home", Some(("t", Some("shop"))), Some("shop")).unwrap(), "shop");
-        assert!(worker_project("home", Some(("t", Some("shop"))), Some("admin")).unwrap_err().starts_with("wrong_project"));
-        assert_eq!(worker_project("home", Some(("t", None)), Some("admin")).unwrap(), "admin");
-        assert_eq!(worker_project("home", None, Some("admin")).unwrap(), "admin");
+        assert_eq!(
+            worker_project("home", Some(("t", Some("shop"))), None).unwrap(),
+            "shop"
+        );
+        assert_eq!(
+            worker_project("home", Some(("t", Some("shop"))), Some("shop")).unwrap(),
+            "shop"
+        );
+        assert!(
+            worker_project("home", Some(("t", Some("shop"))), Some("admin"))
+                .unwrap_err()
+                .starts_with("wrong_project")
+        );
+        assert_eq!(
+            worker_project("home", Some(("t", None)), Some("admin")).unwrap(),
+            "admin"
+        );
+        assert_eq!(
+            worker_project("home", None, Some("admin")).unwrap(),
+            "admin"
+        );
         assert_eq!(worker_project("home", None, None).unwrap(), "home");
     }
 }
@@ -1691,15 +1841,29 @@ mod pr_ref_tests {
 
     #[test]
     fn parses_urls_and_short_forms() {
-        assert_eq!(parse_pr_ref("https://github.com/Acme/web/pull/12"), pr("Acme", "web", 12));
-        assert_eq!(parse_pr_ref("https://github.com/acme/web/pull/12/files#diff"), pr("acme", "web", 12));
+        assert_eq!(
+            parse_pr_ref("https://github.com/Acme/web/pull/12"),
+            pr("Acme", "web", 12)
+        );
+        assert_eq!(
+            parse_pr_ref("https://github.com/acme/web/pull/12/files#diff"),
+            pr("acme", "web", 12)
+        );
         assert_eq!(parse_pr_ref(" acme/web#7 "), pr("acme", "web", 7));
         assert_eq!(parse_pr_ref("acme/web/pull/3"), pr("acme", "web", 3));
     }
 
     #[test]
     fn rejects_anything_else() {
-        for bad in ["", "acme/web", "web#3", "acme/web#x", "acme/web#0", "https://github.com/acme/web/issues/3", "a/b/c#1"] {
+        for bad in [
+            "",
+            "acme/web",
+            "web#3",
+            "acme/web#x",
+            "acme/web#0",
+            "https://github.com/acme/web/issues/3",
+            "a/b/c#1",
+        ] {
             assert_eq!(parse_pr_ref(bad), None, "{bad}");
         }
     }
@@ -1726,8 +1890,18 @@ mod pr_refs_tests {
             pr_refs_in("Review PR chemico-platform/pile-app#973 ([Backend][#962] fix(forge): …)"),
             vec!["chemico-platform/pile-app#973"]
         );
-        assert_eq!(pr_refs_in("`Acme/Web#12`, then acme/web#12. Also o/r#3:"), vec!["acme/web#12", "o/r#3"]);
-        for none in ["PR #12", "web#12", "#962", "src/a.rs#L3", "acme/web#x", "a/b/c#1"] {
+        assert_eq!(
+            pr_refs_in("`Acme/Web#12`, then acme/web#12. Also o/r#3:"),
+            vec!["acme/web#12", "o/r#3"]
+        );
+        for none in [
+            "PR #12",
+            "web#12",
+            "#962",
+            "src/a.rs#L3",
+            "acme/web#x",
+            "a/b/c#1",
+        ] {
             assert!(pr_refs_in(none).is_empty(), "{none}");
         }
     }
@@ -1735,9 +1909,15 @@ mod pr_refs_tests {
     #[test]
     fn repo_refs() {
         let r = |o: &str, n: &str| Some((o.to_string(), n.to_string()));
-        assert_eq!(repo_ref("chemico-platform/pile-app"), r("chemico-platform", "pile-app"));
+        assert_eq!(
+            repo_ref("chemico-platform/pile-app"),
+            r("chemico-platform", "pile-app")
+        );
         assert_eq!(repo_ref("https://github.com/acme/web/"), r("acme", "web"));
-        assert_eq!(repo_ref("https://github.com/acme/web.git"), r("acme", "web"));
+        assert_eq!(
+            repo_ref("https://github.com/acme/web.git"),
+            r("acme", "web")
+        );
         for bad in ["chemico", "", "a/b/c", "acme/web#3", "my project/x"] {
             assert_eq!(repo_ref(bad), None, "{bad}");
         }
@@ -1759,8 +1939,12 @@ mod find_mention_tests {
         ];
         assert_eq!(find_mention(&items, "a1:2").unwrap().key, "a1:2");
         assert_eq!(find_mention(&items, "Org/API#7").unwrap().key, "a1:1");
-        assert!(find_mention(&items, "org/web#3").unwrap_err().starts_with("ambiguous"));
-        assert!(find_mention(&items, "org/web#9").unwrap_err().starts_with("unknown"));
+        assert!(find_mention(&items, "org/web#3")
+            .unwrap_err()
+            .starts_with("ambiguous"));
+        assert!(find_mention(&items, "org/web#9")
+            .unwrap_err()
+            .starts_with("unknown"));
     }
 }
 
@@ -1771,7 +1955,9 @@ mod model_list_tests {
     /// The `value: '…'` ids of one engine's list in `src/lib/engineOptions.ts`.
     fn frontend_ids(engine: &str) -> Vec<String> {
         let src = include_str!("../../../src/lib/engineOptions.ts");
-        let start = src.find("export const MODEL_OPTIONS").expect("MODEL_OPTIONS");
+        let start = src
+            .find("export const MODEL_OPTIONS")
+            .expect("MODEL_OPTIONS");
         let block = &src[start..];
         let block = &block[block.find(&format!("{engine}: [")).expect("engine list")..];
         // The list closes on a line of its own (ids like `…[1m]` hold brackets).

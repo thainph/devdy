@@ -328,7 +328,11 @@ fn evaluate_terraform(argv: &[String]) -> PolicyDecision {
         }
         // `output -json/-raw` and `show -json` print sensitive values in clear
         // (the human format redacts them as `<sensitive>`).
-        "output" if flags.iter().any(|f| tf_flag_is(f, "json") || tf_flag_is(f, "raw")) => {
+        "output"
+            if flags
+                .iter()
+                .any(|f| tf_flag_is(f, "json") || tf_flag_is(f, "raw")) =>
+        {
             ask("terraform output -json/-raw prints sensitive values — needs confirmation")
         }
         "show" if flags.iter().any(|f| tf_flag_is(f, "json")) => {
@@ -341,7 +345,9 @@ fn evaluate_terraform(argv: &[String]) -> PolicyDecision {
         "state" => match sub {
             "list" | "show" => PolicyDecision::Allow,
             // `state pull` dumps the raw state, secrets included.
-            "pull" => ask("terraform state pull prints the raw state (secrets) — needs confirmation"),
+            "pull" => {
+                ask("terraform state pull prints the raw state (secrets) — needs confirmation")
+            }
             _ => ask("terraform state mutation — needs confirmation"),
         },
         "workspace" => match sub {
@@ -430,10 +436,14 @@ pub fn terraform_backend_config_kv_hits(argv: &[String]) -> Vec<String> {
             i += 1;
             argv.get(i).map(String::as_str)
         } else {
-            a.strip_prefix("-backend-config=").or_else(|| a.strip_prefix("--backend-config="))
+            a.strip_prefix("-backend-config=")
+                .or_else(|| a.strip_prefix("--backend-config="))
         };
         if let Some((key, _)) = value.and_then(|v| v.split_once('=')) {
-            let ident = key.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            let ident = key
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
                 && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             if ident && TF_AWS_LOCAL_CONFIG_KEYS.contains(&key) {
                 let label = format!("backend-config:{key}");
@@ -522,7 +532,8 @@ fn tf_flag_is(flag: &str, name: &str) -> bool {
 /// az global flags that take a value (`--output json`).
 const AZ_GLOBAL_VALUE_FLAGS: &[&str] = &["--output", "-o", "--query", "--subscription"];
 /// az global flags without a value.
-const AZ_GLOBAL_BOOL_FLAGS: &[&str] = &["--debug", "--verbose", "--only-show-errors", "--help", "-h"];
+const AZ_GLOBAL_BOOL_FLAGS: &[&str] =
+    &["--debug", "--verbose", "--only-show-errors", "--help", "-h"];
 
 /// Extract the az command path: positionals from the start of argv, skipping
 /// global flags (and the VALUE of value-taking ones, incl. `--flag=value`), up
@@ -643,7 +654,14 @@ fn evaluate_az(argv: &[String]) -> PolicyDecision {
         && matches!(command, "list" | "show" | "list-versions" | "list-deleted");
     if !keyvault_meta {
         const SECRET_WORDS: &[&str] = &[
-            "key", "secret", "credential", "password", "token", "connection", "sas", "policy",
+            "key",
+            "secret",
+            "credential",
+            "password",
+            "token",
+            "connection",
+            "sas",
+            "policy",
         ];
         let secret_path = p.iter().any(|seg| {
             // The `keyvault` group name itself is not a secret read.
@@ -660,7 +678,10 @@ fn evaluate_az(argv: &[String]) -> PolicyDecision {
     }
 
     // ---- 3. READ ALLOWLIST ----
-    if matches!(p.as_slice(), ["version"] | ["account", "show"] | ["account", "list"]) {
+    if matches!(
+        p.as_slice(),
+        ["version"] | ["account", "show"] | ["account", "list"]
+    ) {
         return PolicyDecision::Allow;
     }
     if p.len() >= 2
@@ -739,7 +760,8 @@ enum WClass {
     ContainersBuild,
 }
 
-const DENY_LOGIN: &str = "`wrangler login`/`logout`/`auth` — the Cloudflare login is managed by Devdy";
+const DENY_LOGIN: &str =
+    "`wrangler login`/`logout`/`auth` — the Cloudflare login is managed by Devdy";
 const DENY_PRINTS_SECRET: &str =
     "this wrangler command prints a secret (token, password or key) into the session — blocked";
 const DENY_PREVIEW_SECRETS: &str =
@@ -950,10 +972,16 @@ const WRANGLER_COMMANDS: &[(&str, WClass)] = {
 /// `--profile` picks a wrangler auth profile (Devdy manages credentials), and
 /// `--env-file` is inserted by the shim itself (filtered `.env`, plan §4.3).
 /// Every spelling is refused, including `--no-<flag>`.
-const WRANGLER_FORBIDDEN_FLAGS: &[&str] =
-    &["temporary", "event-code", "install-skills", "profile", "env-file"];
+const WRANGLER_FORBIDDEN_FLAGS: &[&str] = &[
+    "temporary",
+    "event-code",
+    "install-skills",
+    "profile",
+    "env-file",
+];
 /// Flags (global or forbidden) that always take a value.
-const WRANGLER_VALUE_FLAGS: &[&str] = &["cwd", "config", "env", "env-file", "profile", "event-code"];
+const WRANGLER_VALUE_FLAGS: &[&str] =
+    &["cwd", "config", "env", "env-file", "profile", "event-code"];
 /// Known boolean flags: they never take the next word as a value (except a
 /// literal `true` / `false`, which yargs reads as the boolean).
 const WRANGLER_BOOL_FLAGS: &[&str] = &[
@@ -1121,7 +1149,11 @@ fn parse_wrangler(argv: &[String]) -> WParsed {
             if letters.is_empty() || !letters.chars().all(|c| c.is_ascii_alphabetic()) {
                 // `-1`, `-n5`, `-=x`: not a flag shape we model; it never takes
                 // the next word.
-                p.flags.push(WFlag { name: tok.to_ascii_lowercase(), value: None, negated: false });
+                p.flags.push(WFlag {
+                    name: tok.to_ascii_lowercase(),
+                    value: None,
+                    negated: false,
+                });
                 continue;
             }
             let chars: Vec<char> = letters.chars().collect();
@@ -1130,7 +1162,8 @@ fn parse_wrangler(argv: &[String]) -> WParsed {
                 occ.push((short_flag_name(c), v, false, matches!(c, 'r' | 'l')));
             } else {
                 if v.is_some() || chars.iter().any(|c| matches!(c, 'c' | 'e')) {
-                    p.problems.push("ambiguous short-flag cluster — needs confirmation");
+                    p.problems
+                        .push("ambiguous short-flag cluster — needs confirmation");
                 }
                 for c in chars.iter().filter(|c| !matches!(c, 'c' | 'e')) {
                     occ.push((short_flag_name(*c), None, false, true));
@@ -1149,7 +1182,9 @@ fn parse_wrangler(argv: &[String]) -> WParsed {
                             value = Some(n.to_string());
                             i += 1;
                         }
-                        _ => p.problems.push("a wrangler flag is missing its value — needs confirmation"),
+                        _ => p
+                            .problems
+                            .push("a wrangler flag is missing its value — needs confirmation"),
                     }
                 }
             } else if value.is_none() && last && next.is_some_and(is_bool_word) {
@@ -1163,7 +1198,11 @@ fn parse_wrangler(argv: &[String]) -> WParsed {
             {
                 consumer = true;
             }
-            p.flags.push(WFlag { name, value, negated });
+            p.flags.push(WFlag {
+                name,
+                value,
+                negated,
+            });
         }
     }
     p
@@ -1306,7 +1345,10 @@ fn classify_wrangler_path(path: &[&str], p: &WParsed) -> (PolicyDecision, Creden
     if p.count("config") > 1 && !multi_config_ok {
         return merge_wrangler(
             out,
-            (ask("repeated --config — needs confirmation"), CredentialNeed::None),
+            (
+                ask("repeated --config — needs confirmation"),
+                CredentialNeed::None,
+            ),
         );
     }
     out
@@ -1330,7 +1372,11 @@ fn merge_wrangler(
     } else {
         CredentialNeed::None
     };
-    let decision = if decision_rank(&b.0) > decision_rank(&a.0) { b.0 } else { a.0 };
+    let decision = if decision_rank(&b.0) > decision_rank(&a.0) {
+        b.0
+    } else {
+        a.0
+    };
     (decision, need)
 }
 
@@ -1401,7 +1447,10 @@ fn classify_wrangler(argv: &[String]) -> (PolicyDecision, CredentialNeed) {
     let mut problems = p.problems.clone();
     // Plan §4.7 / invariant 9: wrangler only works inside the project (its
     // config, `.env*` filtering and account guard are read from there).
-    if p.flags.iter().any(|f| f.name == "cwd" && f.value.as_deref().is_some_and(wrangler_cwd_escapes)) {
+    if p.flags
+        .iter()
+        .any(|f| f.name == "cwd" && f.value.as_deref().is_some_and(wrangler_cwd_escapes))
+    {
         out = merge_wrangler(
             out,
             (
@@ -1552,7 +1601,9 @@ fn redact_wrangler(argv: &[String]) -> Vec<String> {
     // front, e.g. `-c w.toml kv key put`, must not hide it).
     let put_at = bare.iter().find(|&&k| lower(k) == "kv").and_then(|kv_at| {
         let key_at = bare.iter().find(|&&k| k > *kv_at && lower(k) == "key")?;
-        bare.iter().find(|&&k| k > *key_at && lower(k) == "put").copied()
+        bare.iter()
+            .find(|&&k| k > *key_at && lower(k) == "put")
+            .copied()
     });
     if let Some(put_at) = put_at {
         let mut key_kept = false;
@@ -1604,7 +1655,11 @@ mod tests {
 
     fn tf(a: &[&str], flag: bool) -> PolicyDecision {
         let argv = sv(a);
-        let hits = if flag { sv(&["main.tf:aws.local_config"]) } else { Vec::new() };
+        let hits = if flag {
+            sv(&["main.tf:aws.local_config"])
+        } else {
+            Vec::new()
+        };
         escalate_terraform_aws_local_config(evaluate_policy("terraform", &argv), &argv, flag, &hits)
     }
 
@@ -1615,12 +1670,21 @@ mod tests {
         assert_eq!(tf(&["init"], false), PolicyDecision::Allow);
         // `token=` etc. in the .tf files never reach Rust as a flag (the shim
         // only flags shared_*), so a plain plan with a non-AWS token is Allow.
-        assert_eq!(tf(&["-chdir=infra", "plan", "-var", "token=x"], false), PolicyDecision::Allow);
+        assert_eq!(
+            tf(&["-chdir=infra", "plan", "-var", "token=x"], false),
+            PolicyDecision::Allow
+        );
     }
 
     #[test]
     fn tf_aws_local_config_shim_flag() {
-        for a in [&["plan"][..], &["validate"], &["init"], &["state", "list"], &["-chdir=x", "plan"]] {
+        for a in [
+            &["plan"][..],
+            &["validate"],
+            &["init"],
+            &["state", "list"],
+            &["-chdir=x", "plan"],
+        ] {
             match tf(a, true) {
                 PolicyDecision::Ask { reason } => {
                     assert!(reason.contains("local AWS config"), "{reason}");
@@ -1635,20 +1699,28 @@ mod tests {
         // An existing Ask / Deny is unchanged.
         let a = sv(&["apply"]);
         let d = evaluate_policy("terraform", &a);
-        assert_eq!(escalate_terraform_aws_local_config(d.clone(), &a, true, &[]), d);
+        assert_eq!(
+            escalate_terraform_aws_local_config(d.clone(), &a, true, &[]),
+            d
+        );
     }
 
     #[test]
     fn tf_aws_local_config_backend_config_kv() {
         for a in [
-            &["init", "-backend-config=shared_config_files=[\"~/.aws/config\"]"][..],
+            &[
+                "init",
+                "-backend-config=shared_config_files=[\"~/.aws/config\"]",
+            ][..],
             &["init", "-backend-config", "shared_credentials_file=x"],
             &["-chdir=infra", "init", "--backend-config=token=x"],
             &["init", "-backend-config=access_key=x"],
             &["init", "-backend-config=secret_key=x", "-reconfigure"],
         ] {
             match tf(a, false) {
-                PolicyDecision::Ask { reason } => assert!(reason.contains("backend-config:"), "{reason}"),
+                PolicyDecision::Ask { reason } => {
+                    assert!(reason.contains("backend-config:"), "{reason}")
+                }
                 other => panic!("{a:?}: expected ask, got {other:?}"),
             }
         }
@@ -1662,14 +1734,22 @@ mod tests {
             assert_eq!(tf(a, false), PolicyDecision::Allow, "{a:?}");
         }
         assert_eq!(
-            terraform_backend_config_kv_hits(&sv(&["init", "-backend-config=token=a", "-backend-config", "token=b"])),
+            terraform_backend_config_kv_hits(&sv(&[
+                "init",
+                "-backend-config=token=a",
+                "-backend-config",
+                "token=b"
+            ])),
             vec!["backend-config:token".to_string()]
         );
     }
 
     #[test]
     fn deny_ai_traces_blocks_on_hits_only() {
-        assert_eq!(deny_ai_traces(PolicyDecision::Allow, &[]), PolicyDecision::Allow);
+        assert_eq!(
+            deny_ai_traces(PolicyDecision::Allow, &[]),
+            PolicyDecision::Allow
+        );
         let ask_d = ask("x");
         assert_eq!(deny_ai_traces(ask_d.clone(), &[]), ask_d);
         let hits = vec!["ai-trailer in --body: \"Co-Authored-By: Claude\"".to_string()];
@@ -1884,8 +1964,18 @@ mod tests {
 
     #[test]
     fn aws_credential_commands() {
-        for a in [&["configure"][..], &["configure", "set", "region", "x"][..], &["configure", "sso"][..]] {
-            assert!(matches!(evaluate_policy("aws", &argv(a)), PolicyDecision::Deny { .. }), "argv={a:?} must Deny");
+        for a in [
+            &["configure"][..],
+            &["configure", "set", "region", "x"][..],
+            &["configure", "sso"][..],
+        ] {
+            assert!(
+                matches!(
+                    evaluate_policy("aws", &argv(a)),
+                    PolicyDecision::Deny { .. }
+                ),
+                "argv={a:?} must Deny"
+            );
         }
         for a in [
             &["configure", "list"][..],
@@ -1896,7 +1986,10 @@ mod tests {
             &["sts", "get-session-token"][..],
             &["sts", "assume-role", "--role-arn", "x"][..],
         ] {
-            assert!(matches!(evaluate_policy("aws", &argv(a)), PolicyDecision::Ask { .. }), "argv={a:?} must Ask");
+            assert!(
+                matches!(evaluate_policy("aws", &argv(a)), PolicyDecision::Ask { .. }),
+                "argv={a:?} must Ask"
+            );
         }
     }
 
@@ -2017,7 +2110,12 @@ mod tests {
         // Sensitive but legitimate → Ask; no flag placement may soften it to Allow.
         for a in [
             &["account", "get-access-token"][..],
-            &["account", "get-access-token", "--resource", "https://management.azure.com"][..],
+            &[
+                "account",
+                "get-access-token",
+                "--resource",
+                "https://management.azure.com",
+            ][..],
             &["Account", "Get-Access-Token"][..],
             &["--only-show-errors", "account", "get-access-token"][..],
             &["-o", "json", "account", "get-access-token"][..],
@@ -2028,8 +2126,26 @@ mod tests {
             &["ad", "sp", "credential", "reset", "--id", "x"][..],
             &["ad", "app", "credential", "reset", "--id", "x"][..],
             &["ad", "sp", "create-for-rbac", "-n", "x"][..],
-            &["keyvault", "secret", "show", "--vault-name", "kv", "-n", "s"][..],
-            &["keyvault", "secret", "download", "--vault-name", "kv", "-n", "s", "-f", "o"][..],
+            &[
+                "keyvault",
+                "secret",
+                "show",
+                "--vault-name",
+                "kv",
+                "-n",
+                "s",
+            ][..],
+            &[
+                "keyvault",
+                "secret",
+                "download",
+                "--vault-name",
+                "kv",
+                "-n",
+                "s",
+                "-f",
+                "o",
+            ][..],
         ] {
             assert!(
                 matches!(evaluate_policy("az", &argv(a)), PolicyDecision::Ask { .. }),
@@ -2046,8 +2162,23 @@ mod tests {
             &["redis", "list-keys", "-n", "x", "-g", "rg"][..],
             &["storage", "account", "show-connection-string", "-n", "x"][..],
             &["acr", "credential", "show", "-n", "x"][..],
-            &["webapp", "deployment", "list-publishing-profiles", "-n", "x"][..],
-            &["webapp", "config", "appsettings", "list", "-n", "x", "-g", "rg"][..],
+            &[
+                "webapp",
+                "deployment",
+                "list-publishing-profiles",
+                "-n",
+                "x",
+            ][..],
+            &[
+                "webapp",
+                "config",
+                "appsettings",
+                "list",
+                "-n",
+                "x",
+                "-g",
+                "rg",
+            ][..],
             &["aks", "get-credentials", "-n", "x", "-g", "rg"][..],
             &["storage", "container", "generate-sas", "-n", "c"][..],
             &["rest", "--method", "get", "--url", "https://x"][..],
@@ -2066,7 +2197,15 @@ mod tests {
             &["staticwebapp", "secrets", "list", "-n", "x"][..],
             &["communication", "list-key", "-n", "x"][..],
             &["iot", "hub", "policy", "list", "-n", "x"][..],
-            &["keyvault", "secret", "show-deleted", "--vault-name", "kv", "-n", "s"][..],
+            &[
+                "keyvault",
+                "secret",
+                "show-deleted",
+                "--vault-name",
+                "kv",
+                "-n",
+                "s",
+            ][..],
             &["monitor", "app-insights", "component", "show", "-a", "x"][..],
             &["sql", "server", "show-connection-string", "-n", "x"][..],
             &["aks", "get-credentials", "-n", "x"][..],
@@ -2108,8 +2247,15 @@ mod tests {
 
     #[test]
     fn terraform_external_code_escalates_evaluating_commands() {
-        let hits = vec!["main.tf:data.external".to_string(), "modules/x/a.tf:local-exec".to_string()];
-        for a in [&["plan"][..], &["-chdir=env", "validate"][..], &["plan", "-out=p"][..]] {
+        let hits = vec![
+            "main.tf:data.external".to_string(),
+            "modules/x/a.tf:local-exec".to_string(),
+        ];
+        for a in [
+            &["plan"][..],
+            &["-chdir=env", "validate"][..],
+            &["plan", "-out=p"][..],
+        ] {
             let d = escalate_terraform_external_code(
                 evaluate_policy("terraform", &argv(a)),
                 &argv(a),
@@ -2135,7 +2281,12 @@ mod tests {
             PolicyDecision::Allow
         );
         // Non-evaluating commands stay Allow even with external code.
-        for c in [&["init"][..], &["fmt"][..], &["state", "list"][..], &["version"][..]] {
+        for c in [
+            &["init"][..],
+            &["fmt"][..],
+            &["state", "list"][..],
+            &["version"][..],
+        ] {
             assert_eq!(
                 escalate_terraform_external_code(PolicyDecision::Allow, &argv(c), true, &[]),
                 PolicyDecision::Allow,
@@ -2281,7 +2432,11 @@ mod wrangler_tests {
         let d = evaluate_wrangler(argv);
         let n = wrangler_credential_need(argv);
         // The dispatcher must route to the same function.
-        assert_eq!(evaluate_policy("wrangler", argv), d, "dispatch argv={argv:?}");
+        assert_eq!(
+            evaluate_policy("wrangler", argv),
+            d,
+            "dispatch argv={argv:?}"
+        );
         match (d, n) {
             (PolicyDecision::Allow, CredentialNeed::None) => E::Allow0,
             (PolicyDecision::Allow, CredentialNeed::Required) => E::AllowC,
@@ -2383,7 +2538,14 @@ mod wrangler_tests {
             "--ENV-FILE x",
             "--no-env-file",
         ];
-        let bases = ["", "whoami", "deploy", "dev --local", "types", "kv key get k --binding KV"];
+        let bases = [
+            "",
+            "whoami",
+            "deploy",
+            "dev --local",
+            "types",
+            "kv key get k --binding KV",
+        ];
         for form in forms {
             for base in bases {
                 for cmd in [format!("{form} {base}"), format!("{base} {form}")] {
@@ -2798,49 +2960,126 @@ mod wrangler_tests {
         let cases: &[(&str, &str)] = &[
             ("deploy --var API_KEY:abc", "deploy --var API_KEY:***"),
             ("deploy --var=API_KEY:abc", "deploy --var=API_KEY:***"),
-            ("deploy --var A:1 B:2 src/index.ts", "deploy --var A:*** B:*** src/index.ts"),
+            (
+                "deploy --var A:1 B:2 src/index.ts",
+                "deploy --var A:*** B:*** src/index.ts",
+            ),
             ("deploy --var NOCOLON", "deploy --var ***"),
             ("deploy --Var A:1", "deploy --Var A:***"),
             ("kv key put k1 v1", "kv key put k1 ***"),
-            ("kv key put k1 v1 --binding KV", "kv key put k1 *** --binding KV"),
-            ("kv key put --binding KV k1 v1 --metadata {}", "kv key put --binding KV k1 *** --metadata {}"),
-            ("kv key put k1 --path value.txt", "kv key put k1 --path value.txt"),
+            (
+                "kv key put k1 v1 --binding KV",
+                "kv key put k1 *** --binding KV",
+            ),
+            (
+                "kv key put --binding KV k1 v1 --metadata {}",
+                "kv key put --binding KV k1 *** --metadata {}",
+            ),
+            (
+                "kv key put k1 --path value.txt",
+                "kv key put k1 --path value.txt",
+            ),
             ("kv key put k1 -- v1", "kv key put k1 -- ***"),
-            ("-c w.toml kv key put k1 v1 --remote", "-c w.toml kv key put k1 *** --remote"),
-            ("d1 execute DB --command select", "d1 execute DB --command ***"),
-            ("d1 execute DB --command=select", "d1 execute DB --command=***"),
+            (
+                "-c w.toml kv key put k1 v1 --remote",
+                "-c w.toml kv key put k1 *** --remote",
+            ),
+            (
+                "d1 execute DB --command select",
+                "d1 execute DB --command ***",
+            ),
+            (
+                "d1 execute DB --command=select",
+                "d1 execute DB --command=***",
+            ),
             ("d1 execute DB --sql=select", "d1 execute DB --sql=***"),
-            ("d1 execute DB --COMMAND select", "d1 execute DB --COMMAND ***"),
-            ("d1 execute DB --command --remote", "d1 execute DB --command --remote"),
+            (
+                "d1 execute DB --COMMAND select",
+                "d1 execute DB --COMMAND ***",
+            ),
+            (
+                "d1 execute DB --command --remote",
+                "d1 execute DB --command --remote",
+            ),
             ("d1 execute DB --file q.sql", "d1 execute DB --file q.sql"),
             ("kv key get k1", "kv key get k1"),
             ("whoami", "whoami"),
             // secrets-store values.
-            ("secrets-store secret create S --name n --value v1 --scopes workers", "secrets-store secret create S --name n --value *** --scopes workers"),
-            ("secrets-store secret update S --secret-id i --value=v1", "secrets-store secret update S --secret-id i --value=***"),
+            (
+                "secrets-store secret create S --name n --value v1 --scopes workers",
+                "secrets-store secret create S --name n --value *** --scopes workers",
+            ),
+            (
+                "secrets-store secret update S --secret-id i --value=v1",
+                "secrets-store secret update S --secret-id i --value=***",
+            ),
             // Hyperdrive: the whole connection string (it carries the password).
-            ("hyperdrive create h --connection-string postgres://u:pw@db:5432/x", "hyperdrive create h --connection-string ***"),
-            ("hyperdrive create h --connection-string=postgres://u:pw@db/x", "hyperdrive create h --connection-string=***"),
-            ("hyperdrive update h --origin-password pw", "hyperdrive update h --origin-password ***"),
-            ("hyperdrive update h --origin-password=pw", "hyperdrive update h --origin-password=***"),
-            ("hyperdrive create h --access-client-secret cs --access-client-id id", "hyperdrive create h --access-client-secret *** --access-client-id id"),
-            ("hyperdrive create h --accessClientSecret=cs", "hyperdrive create h --accessClientSecret=***"),
+            (
+                "hyperdrive create h --connection-string postgres://u:pw@db:5432/x",
+                "hyperdrive create h --connection-string ***",
+            ),
+            (
+                "hyperdrive create h --connection-string=postgres://u:pw@db/x",
+                "hyperdrive create h --connection-string=***",
+            ),
+            (
+                "hyperdrive update h --origin-password pw",
+                "hyperdrive update h --origin-password ***",
+            ),
+            (
+                "hyperdrive update h --origin-password=pw",
+                "hyperdrive update h --origin-password=***",
+            ),
+            (
+                "hyperdrive create h --access-client-secret cs --access-client-id id",
+                "hyperdrive create h --access-client-secret *** --access-client-id id",
+            ),
+            (
+                "hyperdrive create h --accessClientSecret=cs",
+                "hyperdrive create h --accessClientSecret=***",
+            ),
             // Pipelines / R2 credentials.
-            ("pipelines create p --secret-access-key sk --access-key-id ak", "pipelines create p --secret-access-key *** --access-key-id ak"),
-            ("pipelines create p --r2-secret-access-key=sk", "pipelines create p --r2-secret-access-key=***"),
+            (
+                "pipelines create p --secret-access-key sk --access-key-id ak",
+                "pipelines create p --secret-access-key *** --access-key-id ak",
+            ),
+            (
+                "pipelines create p --r2-secret-access-key=sk",
+                "pipelines create p --r2-secret-access-key=***",
+            ),
         ];
         for (input, want) in cases {
-            assert_eq!(redacted_argv("wrangler", &sv(input)).join(" "), *want, "{input}");
+            assert_eq!(
+                redacted_argv("wrangler", &sv(input)).join(" "),
+                *want,
+                "{input}"
+            );
         }
         // No secret survives any of these shapes.
-        for flag in ["value", "connection-string", "origin-password", "access-client-secret", "secret-access-key", "r2-secret-access-key"] {
-            for argv in [sv(&format!("x --{flag} TOPSECRET")), sv(&format!("x --{flag}=TOPSECRET"))] {
+        for flag in [
+            "value",
+            "connection-string",
+            "origin-password",
+            "access-client-secret",
+            "secret-access-key",
+            "r2-secret-access-key",
+        ] {
+            for argv in [
+                sv(&format!("x --{flag} TOPSECRET")),
+                sv(&format!("x --{flag}=TOPSECRET")),
+            ] {
                 let shown = redacted_argv("wrangler", &argv).join(" ");
                 assert!(!shown.contains("TOPSECRET"), "{shown}");
             }
         }
         // Whitespace inside a value is one token.
-        let argv = vec!["d1".into(), "execute".into(), "DB".into(), "--command".into(), "DROP TABLE users".into()];
+        let argv = vec![
+            "d1".into(),
+            "execute".into(),
+            "DB".into(),
+            "--command".into(),
+            "DROP TABLE users".into(),
+        ];
         assert_eq!(redacted_argv("wrangler", &argv)[4], "***");
         // Other tools are untouched.
         for tool in ["gh", "aws", "az", "terraform", "git"] {
@@ -2855,8 +3094,22 @@ mod wrangler_tests {
         for argv in [
             vec!["auth".to_string(), "token".into(), secret.into()],
             vec!["deploy".into(), "--profile".into(), secret.into()],
-            vec!["kv".into(), "key".into(), "put".into(), "k".into(), secret.into(), "--temporary".into()],
-            vec!["d1".into(), "execute".into(), "DB".into(), "--remote".into(), "--command".into(), secret.into()],
+            vec![
+                "kv".into(),
+                "key".into(),
+                "put".into(),
+                "k".into(),
+                secret.into(),
+                "--temporary".into(),
+            ],
+            vec![
+                "d1".into(),
+                "execute".into(),
+                "DB".into(),
+                "--remote".into(),
+                "--command".into(),
+                secret.into(),
+            ],
         ] {
             match evaluate_wrangler(&argv) {
                 PolicyDecision::Deny { reason } | PolicyDecision::Ask { reason } => {

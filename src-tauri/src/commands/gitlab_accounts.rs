@@ -93,7 +93,11 @@ async fn validate_token(host: &str, pat: &str) -> Result<PatValidation, String> 
     let username = json["username"].as_str().unwrap_or("unknown").to_string();
     let email = json["email"].as_str().map(|s| s.to_string());
 
-    Ok(PatValidation { username, email, scopes: Vec::new() })
+    Ok(PatValidation {
+        username,
+        email,
+        scopes: Vec::new(),
+    })
 }
 
 #[tauri::command]
@@ -257,13 +261,14 @@ pub async fn validate_gitlab_account(
 
     // Refresh cached username/email/scopes from the live check.
     let scopes_str = validation.scopes.join(", ");
-    let _ = sqlx::query("UPDATE gitlab_accounts SET username = ?, email = ?, scopes = ? WHERE id = ?")
-        .bind(&validation.username)
-        .bind(&validation.email)
-        .bind(&scopes_str)
-        .bind(&id)
-        .execute(db.inner())
-        .await;
+    let _ =
+        sqlx::query("UPDATE gitlab_accounts SET username = ?, email = ?, scopes = ? WHERE id = ?")
+            .bind(&validation.username)
+            .bind(&validation.email)
+            .bind(&scopes_str)
+            .bind(&id)
+            .execute(db.inner())
+            .await;
 
     Ok(validation)
 }

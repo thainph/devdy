@@ -94,7 +94,10 @@ mod tests {
     fn fields() {
         assert_eq!(text("  a "), Ok("a".into()));
         assert!(text(" ").is_err());
-        assert_eq!(due_date(Some(" 2026-10-30 ")), Ok(Some("2026-10-30".into())));
+        assert_eq!(
+            due_date(Some(" 2026-10-30 ")),
+            Ok(Some("2026-10-30".into()))
+        );
         assert_eq!(due_date(Some("")), Ok(None));
         assert!(due_date(Some("2026-13-01")).is_err());
         assert_eq!(due_time(Some("23:59")), Ok(Some("23:59".into())));

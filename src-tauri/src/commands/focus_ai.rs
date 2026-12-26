@@ -57,7 +57,9 @@ impl FocusAiState {
     /// is not running (any more).
     pub async fn cancel(&self, request_id: &str) -> bool {
         let turn = {
-            let Ok(running) = self.running.lock() else { return false };
+            let Ok(running) = self.running.lock() else {
+                return false;
+            };
             let Some(r) = running.values().find(|r| r.request_id == request_id) else {
                 return false;
             };
@@ -216,7 +218,9 @@ fn local_now() -> DateTime<Local> {
 /// The translate target language (`vi` by default) for the AI's text; the UI
 /// language only drives the UI.
 async fn app_language(db: &Db) -> String {
-    crate::commands::translate::load_default_target(db).await.unwrap_or_else(|_| "vi".into())
+    crate::commands::translate::load_default_target(db)
+        .await
+        .unwrap_or_else(|_| "vi".into())
 }
 
 async fn project_name(db: &Db, id: Option<&str>) -> Option<String> {
@@ -386,7 +390,16 @@ pub async fn focus_ai_suggest(
     request_id: Option<String>,
 ) -> Result<ai::Suggestion, String> {
     let _sync = crate::sync_freeze::shared().await?;
-    suggest_inner(&app, db.inner(), state.inner(), source_url, project_id, title, request_id).await
+    suggest_inner(
+        &app,
+        db.inner(),
+        state.inner(),
+        source_url,
+        project_id,
+        title,
+        request_id,
+    )
+    .await
 }
 
 /// `focus_ai_suggest`.
@@ -450,7 +463,14 @@ pub async fn focus_start_with_ai(
     worktree: Option<bool>,
 ) -> Result<String, String> {
     let _sync = crate::sync_freeze::shared().await?;
-    start_with_ai_inner(&app, db.inner(), registry.inner(), todo_id, worktree.unwrap_or(false)).await
+    start_with_ai_inner(
+        &app,
+        db.inner(),
+        registry.inner(),
+        todo_id,
+        worktree.unwrap_or(false),
+    )
+    .await
 }
 
 /// `focus_start_with_ai`.
@@ -469,7 +489,16 @@ pub async fn start_with_ai_inner(
         .ok_or("project_required: pick a project for this todo first")?;
     // Prepared before the session row exists, so a failed fetch/setup leaves nothing behind.
     let wt = if worktree {
-        Some(crate::worktrees::create(app, &pool, &project_id, &first_line(&todo.text), Some(&todo.id)).await?)
+        Some(
+            crate::worktrees::create(
+                app,
+                &pool,
+                &project_id,
+                &first_line(&todo.text),
+                Some(&todo.id),
+            )
+            .await?,
+        )
     } else {
         None
     };
@@ -508,13 +537,8 @@ pub async fn start_with_ai_inner(
             append_system_prompt: None,
             conductor_token: None,
         };
-        crate::commands::runs::start_run_inner(
-            app.clone(),
-            pool.clone(),
-            registry.clone(),
-            payload,
-        )
-        .await
+        crate::commands::runs::start_run_inner(app.clone(), pool.clone(), registry.clone(), payload)
+            .await
     }
     .await;
     if let Err(e) = started {
@@ -573,16 +597,23 @@ mod tests {
             .await
             .unwrap();
         sqlx::migrate!("./migrations").run(&db).await.unwrap();
-        sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/tmp/p', 'c')")
-            .execute(&db)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO runs (id, project_id, type, created_at) VALUES ('r', 'p', 'session', 'c')")
-            .execute(&db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/tmp/p', 'c')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO runs (id, project_id, type, created_at) VALUES ('r', 'p', 'session', 'c')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
         discard_run(&db, "r").await;
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs").fetch_one(&db).await.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs")
+            .fetch_one(&db)
+            .await
+            .unwrap();
         assert_eq!(n, 0);
     }
 }

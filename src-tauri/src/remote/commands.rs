@@ -159,7 +159,9 @@ pub async fn remote_create_session_link(
     *state.bound.lock().await = Some(bound);
     // Wake the agent so it announces the persistent rendezvous now.
     state.announce_signal.notify_one();
-    state.connected.store(false, std::sync::atomic::Ordering::SeqCst);
+    state
+        .connected
+        .store(false, std::sync::atomic::Ordering::SeqCst);
 
     audit::audit(
         db.inner(),
@@ -291,7 +293,16 @@ pub async fn remote_set_master_password(
     } else {
         "set_master_password"
     };
-    audit::audit(db.inner(), None, None, None, action, audit::RESULT_ACCEPTED, None).await;
+    audit::audit(
+        db.inner(),
+        None,
+        None,
+        None,
+        action,
+        audit::RESULT_ACCEPTED,
+        None,
+    )
+    .await;
     Ok(())
 }
 
@@ -329,7 +340,12 @@ pub async fn remote_kick_controller(
 ) -> Result<(), String> {
     // The signed-out session's phones stop being notified (they subscribe
     // again after signing back in).
-    let secret = state.bound.lock().await.as_ref().map(|b| b.session_secret.clone());
+    let secret = state
+        .bound
+        .lock()
+        .await
+        .as_ref()
+        .map(|b| b.session_secret.clone());
     if let Some(secret) = secret {
         crate::remote::push::forget_session(db.inner(), &secret).await;
     }
@@ -343,7 +359,16 @@ pub async fn remote_kick_controller(
     if attached && state.is_running().await {
         state.kick_signal.notify_one();
     }
-    audit::audit(db.inner(), None, None, None, "kick_controller", audit::RESULT_ACCEPTED, None).await;
+    audit::audit(
+        db.inner(),
+        None,
+        None,
+        None,
+        "kick_controller",
+        audit::RESULT_ACCEPTED,
+        None,
+    )
+    .await;
     Ok(())
 }
 
@@ -387,8 +412,7 @@ pub async fn remote_status(
             None => (None, false),
         }
     };
-    let session_idle_expires_at =
-        crate::secrets::get_remote_session().map(|s| s.idle_expires_at);
+    let session_idle_expires_at = crate::secrets::get_remote_session().map(|s| s.idle_expires_at);
     // Only meaningful while a controller is actually attached; a stale focus
     // from a closed session would make the desktop mark the wrong run as live.
     let (focus_run_id, subscribed_run_ids) = if session_authenticated {

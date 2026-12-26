@@ -57,7 +57,10 @@ pub fn split_role_title(title: Option<&str>) -> (Option<String>, Option<String>)
             let role = role.trim();
             if !role.is_empty() {
                 let text = text.trim();
-                return (Some(role.to_string()), (!text.is_empty()).then(|| text.to_string()));
+                return (
+                    Some(role.to_string()),
+                    (!text.is_empty()).then(|| text.to_string()),
+                );
             }
         }
     }
@@ -67,12 +70,21 @@ pub fn split_role_title(title: Option<&str>) -> (Option<String>, Option<String>)
 /// The `conductor_workers` frame for a conductor's detail. The role comes from
 /// the worker's `spawn` event (what the conductor asked for), else from its
 /// title. `awaiting` says whether a worker has an open permission prompt.
-pub fn to_wire(conductor_run_id: &str, detail: &ConductorDetail, awaiting: impl Fn(&str) -> bool) -> StreamPayload {
+pub fn to_wire(
+    conductor_run_id: &str,
+    detail: &ConductorDetail,
+    awaiting: impl Fn(&str) -> bool,
+) -> StreamPayload {
     let spawned_roles: HashMap<&str, &str> = detail
         .events
         .iter()
         .filter(|e| e.kind == "spawn")
-        .filter_map(|e| Some((e.payload.get("worker_id")?.as_str()?, e.payload.get("role_label")?.as_str()?)))
+        .filter_map(|e| {
+            Some((
+                e.payload.get("worker_id")?.as_str()?,
+                e.payload.get("role_label")?.as_str()?,
+            ))
+        })
         .collect();
     let workers = detail
         .workers
@@ -119,7 +131,10 @@ pub async fn worker_parent(db: &Db, run_id: &str) -> Option<String> {
 
 /// Name a worker's conductor on its permission prompt (other frames pass through).
 pub fn with_conductor(mut payload: StreamPayload, conductor: Option<String>) -> StreamPayload {
-    if let StreamPayload::PermissionRequest { conductor_run_id, .. } = &mut payload {
+    if let StreamPayload::PermissionRequest {
+        conductor_run_id, ..
+    } = &mut payload
+    {
         *conductor_run_id = conductor;
     }
     payload
@@ -189,9 +204,11 @@ fn start_live(ctx: &Arc<HandlerCtx>) -> LiveConductorWorkers {
 
     // Starting a run (a spawn, a resume) re-sends the run list.
     let runs_tx = tx.clone();
-    let listener = ctx.app.listen_any(crate::remote::live_lists::RUNS_CHANGED_EVENT, move |_| {
-        let _ = runs_tx.send(None);
-    });
+    let listener = ctx
+        .app
+        .listen_any(crate::remote::live_lists::RUNS_CHANGED_EVENT, move |_| {
+            let _ = runs_tx.send(None);
+        });
     // A run ending and a prompt opening / closing come over the bus.
     if let Some(bus) = ctx.app.try_state::<RemoteBus>() {
         let mut bus_rx = bus.subscribe();
@@ -257,7 +274,12 @@ fn start_live(ctx: &Arc<HandlerCtx>) -> LiveConductorWorkers {
         .abort_handle(),
     );
 
-    LiveConductorWorkers { watched, app: ctx.app.clone(), listener, tasks }
+    LiveConductorWorkers {
+        watched,
+        app: ctx.app.clone(),
+        listener,
+        tasks,
+    }
 }
 
 // ---- Dispatch ------------------------------------------------------------------
@@ -333,14 +355,23 @@ async fn set_max_workers(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload, conductor: &st
         return;
     };
     let max = u32::try_from(max).unwrap_or(u32::MAX);
-    match crate::conductor::commands::set_max_workers_inner(&ctx.db, cst.inner(), conductor, max).await {
+    match crate::conductor::commands::set_max_workers_inner(&ctx.db, cst.inner(), conductor, max)
+        .await
+    {
         Ok(applied) => {
-            accept(ctx, action, Some(conductor), Some(&format!("max_workers={applied}"))).await;
+            accept(
+                ctx,
+                action,
+                Some(conductor),
+                Some(&format!("max_workers={applied}")),
+            )
+            .await;
             command_ack(ctx, cmd, true, None).await;
             // The desktop panel re-reads the detail on this signal.
-            let _ = ctx
-                .app
-                .emit(&format!("conductor:changed:{conductor}"), serde_json::json!({ "kind": "max_workers" }));
+            let _ = ctx.app.emit(
+                &format!("conductor:changed:{conductor}"),
+                serde_json::json!({ "kind": "max_workers" }),
+            );
             send_workers(ctx, conductor).await;
         }
         Err(e) => {
@@ -389,9 +420,18 @@ mod tests {
             split_role_title(Some("[reviewer] Check PR #4")),
             (Some("reviewer".into()), Some("Check PR #4".into()))
         );
-        assert_eq!(split_role_title(Some("[worker]")), (Some("worker".into()), None));
-        assert_eq!(split_role_title(Some("Plain title")), (None, Some("Plain title".into())));
-        assert_eq!(split_role_title(Some("[] odd")), (None, Some("[] odd".into())));
+        assert_eq!(
+            split_role_title(Some("[worker]")),
+            (Some("worker".into()), None)
+        );
+        assert_eq!(
+            split_role_title(Some("Plain title")),
+            (None, Some("Plain title".into()))
+        );
+        assert_eq!(
+            split_role_title(Some("[] odd")),
+            (None, Some("[] odd".into()))
+        );
         assert_eq!(split_role_title(Some("  ")), (None, None));
         assert_eq!(split_role_title(None), (None, None));
     }
@@ -409,7 +449,10 @@ mod tests {
                 created_at: "2026-12-01".into(),
                 finished_at: None,
             }),
-            workers: vec![worker("w1", Some("[impl] Build it"), "running"), worker("w2", None, "error")],
+            workers: vec![
+                worker("w1", Some("[impl] Build it"), "running"),
+                worker("w2", None, "error"),
+            ],
             events: vec![ConductorEvent {
                 ts: "2026-12-01".into(),
                 kind: "spawn".into(),
@@ -443,9 +486,16 @@ mod tests {
 
     #[test]
     fn a_run_without_a_session_lists_no_cap() {
-        let detail = ConductorDetail { session: None, workers: vec![], events: vec![] };
+        let detail = ConductorDetail {
+            session: None,
+            workers: vec![],
+            events: vec![],
+        };
         let v = serde_json::to_value(to_wire("r", &detail, |_| false)).unwrap();
-        assert_eq!(v, serde_json::json!({ "kind": "conductor_workers", "conductor_run_id": "r", "workers": [] }));
+        assert_eq!(
+            v,
+            serde_json::json!({ "kind": "conductor_workers", "conductor_run_id": "r", "workers": [] })
+        );
     }
 
     #[test]
@@ -461,20 +511,32 @@ mod tests {
         };
         let v = serde_json::to_value(with_conductor(req, Some("c".into()))).unwrap();
         assert_eq!(v["conductor_run_id"], "c");
-        let done = StreamPayload::Done { run_id: "w".into(), status: "done".into() };
+        let done = StreamPayload::Done {
+            run_id: "w".into(),
+            status: "done".into(),
+        };
         let v = serde_json::to_value(with_conductor(done, Some("c".into()))).unwrap();
         assert!(v.get("conductor_run_id").is_none());
     }
 
     #[tokio::test]
     async fn parents_and_ownership_come_from_the_run_rows() {
-        let db = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::migrate!("./migrations").run(&db).await.unwrap();
         sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'proj', '/tmp/p1', '2026-01-01')")
             .execute(&db)
             .await
             .unwrap();
-        for (id, parent) in [("c", None), ("w", Some("c")), ("other", None), ("blank", Some(" "))] {
+        for (id, parent) in [
+            ("c", None),
+            ("w", Some("c")),
+            ("other", None),
+            ("blank", Some(" ")),
+        ] {
             sqlx::query(
                 "INSERT INTO runs (id, project_id, type, status, engine, created_at, conductor_run_id)
                  VALUES (?, 'p1', 'session', 'done', 'claude', '2026-01-01', ?)",
@@ -490,12 +552,18 @@ mod tests {
         assert_eq!(worker_parent(&db, "blank").await, None);
         assert_eq!(worker_parent(&db, "missing").await, None);
         assert!(is_worker_of(&db, "c", "w").await);
-        assert!(!is_worker_of(&db, "other", "w").await, "a worker of another conductor");
+        assert!(
+            !is_worker_of(&db, "other", "w").await,
+            "a worker of another conductor"
+        );
         assert!(!is_worker_of(&db, "c", "other").await);
 
         // The panel's detail lists the worker with its activity time.
         let detail = conductor_detail(&db, "c").await.unwrap();
         assert_eq!(detail.workers.len(), 1);
-        assert_eq!(detail.workers[0].last_activity_at.as_deref(), Some("2026-01-01"));
+        assert_eq!(
+            detail.workers[0].last_activity_at.as_deref(),
+            Some("2026-01-01")
+        );
     }
 }

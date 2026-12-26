@@ -21,8 +21,9 @@ const session = useControllerSession()
 const s = computed(() => props.source.draft.value)
 
 function set(key: string, value: string): void {
-  props.source.draft.value = { ...props.source.draft.value, [key]: value }
-  props.source.scheduleSave()
+  const { draft, scheduleSave } = props.source
+  draft.value = { ...draft.value, [key]: value }
+  scheduleSave()
 }
 
 const withDefaultLabel = (opts: typeof MODEL_OPTIONS.claude) =>

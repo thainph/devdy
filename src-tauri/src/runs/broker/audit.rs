@@ -23,9 +23,7 @@ pub fn format_audit_line(
         Some(r) => format!(
             "broker run={run_id} tool={tool} argv=[{argv_joined}] decision={decision} reason={r}"
         ),
-        None => format!(
-            "broker run={run_id} tool={tool} argv=[{argv_joined}] decision={decision}"
-        ),
+        None => format!("broker run={run_id} tool={tool} argv=[{argv_joined}] decision={decision}"),
     }
 }
 
@@ -53,13 +51,22 @@ pub(crate) mod test_sink {
     static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     pub(super) fn record(line: &str) {
-        LINES.lock().unwrap_or_else(|e| e.into_inner()).push(line.to_string());
+        LINES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(line.to_string());
     }
 
     /// The lines of one run (`run=<run_id>`).
     pub(crate) fn lines_of(run_id: &str) -> Vec<String> {
         let tag = format!("run={run_id} ");
-        LINES.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|l| l.contains(&tag)).cloned().collect()
+        LINES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|l| l.contains(&tag))
+            .cloned()
+            .collect()
     }
 }
 
@@ -76,7 +83,10 @@ mod tests {
         let line = format_audit_line("run-1", "gh", &argv, "ask", Some("write op"));
         assert!(line.contains("decision=ask"));
         assert!(line.contains("tool=gh"));
-        assert!(!line.contains("token="), "audit line must not carry a token field");
+        assert!(
+            !line.contains("token="),
+            "audit line must not carry a token field"
+        );
     }
 
     #[test]
@@ -106,7 +116,10 @@ mod tests {
 
     #[test]
     fn audit_line_uses_the_redacted_argv() {
-        let argv: Vec<String> = ["deploy", "--var", "API_KEY:s3cret-value"].iter().map(|s| s.to_string()).collect();
+        let argv: Vec<String> = ["deploy", "--var", "API_KEY:s3cret-value"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let line = format_audit_line("run-1", "wrangler", &argv, "ask", None);
         let redacted = super::super::policy::redacted_argv("wrangler", &argv).join(" ");
         assert!(line.contains(&format!("argv=[{redacted}]")), "{line}");

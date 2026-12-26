@@ -79,7 +79,10 @@ fn sandbox_config(region: &str) -> String {
     if valid_aws_region(region) {
         format!("[default]\nregion = {region}\n")
     } else {
-        tracing::warn!(event = "aws_sandbox_invalid_region", "linked AWS account has an invalid region; sandbox written without one");
+        tracing::warn!(
+            event = "aws_sandbox_invalid_region",
+            "linked AWS account has an invalid region; sandbox written without one"
+        );
         "[default]\n".to_string()
     }
 }
@@ -141,7 +144,16 @@ mod tests {
 
     #[test]
     fn valid_region_whitelist() {
-        for ok in ["ap-northeast-1", "us-gov-west-1", "cn-north-1", "il-central-1", "eu-west-3", "ap-southeast-12", "eusc-de-east-1", "apx-northeast-1"] {
+        for ok in [
+            "ap-northeast-1",
+            "us-gov-west-1",
+            "cn-north-1",
+            "il-central-1",
+            "eu-west-3",
+            "ap-southeast-12",
+            "eusc-de-east-1",
+            "apx-northeast-1",
+        ] {
             assert!(valid_aws_region(ok), "{ok}");
         }
         for bad in [
@@ -165,7 +177,10 @@ mod tests {
 
     #[test]
     fn invalid_region_not_written() {
-        assert_eq!(sandbox_config("ap-northeast-1"), "[default]\nregion = ap-northeast-1\n");
+        assert_eq!(
+            sandbox_config("ap-northeast-1"),
+            "[default]\nregion = ap-northeast-1\n"
+        );
         let bad = sandbox_config("ap-1\ncredential_process = x");
         assert_eq!(bad, "[default]\n");
         assert!(!bad.contains("credential_process"));

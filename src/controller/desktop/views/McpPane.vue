@@ -10,7 +10,9 @@
 // with secrets), Duplicate of a stdio server and Google sign-in. Secret values
 // are write-only: a key shows "stored" only when the Host has a value for it.
 // Test connection runs on the Host against the saved target (a draft is saved
-// first).
+// first). The web turns a server ON only when it is http / sse to a public
+// https:// URL (the Host's rule, ../../mcpEnablePolicy); anything may be turned
+// off. A server created here is saved off.
 //
 // The selected row is the pane's `id` param (never anything secret); a draft
 // lives in memory only.
@@ -51,6 +53,7 @@ import { keyHasValue, serverFromWire, webCanDuplicate } from '@/lib/remoteDeskto
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 import { createMcpSource } from '../sources/mcp'
+import { webMayEnableServer } from '../../mcpEnablePolicy'
 
 const props = defineProps<PaneProps>()
 const emit = defineEmits<PaneEmits>()
@@ -140,9 +143,18 @@ const groups = computed(() =>
 
 const sorts = computed<ListSort<McpRow>[]>(() => [{ value: 'name', label: t('common.sortByName'), compare: compareMcpRows }])
 
+/** An off server the web may not turn on (the Host would refuse `desktop_only`). */
+function enableLocked(id: string): boolean {
+  const s = servers.value.find((x) => x.id === id)
+  return !!s && !s.enabled && !webMayEnableServer(s)
+}
+const enableDesktopOnly = computed(() => t('remoteDesktop.mcp.enableDesktopOnly'))
+
 /** The row's on/off switch (built-ins and the user's servers). */
-function rowSwitch(row: McpRow): { on: boolean; toggle: () => void } | null {
-  if (row.kind === 'server') return { on: row.enabled, toggle: () => void handleToggleEnabled(row.id, row.enabled) }
+function rowSwitch(row: McpRow): { on: boolean; toggle: () => void; locked?: boolean } | null {
+  if (row.kind === 'server') {
+    return { on: row.enabled, toggle: () => void handleToggleEnabled(row.id, row.enabled), locked: enableLocked(row.id) }
+  }
   const b = row.kind === 'builtin' ? builtins.value.find((x) => x.name === row.name) : undefined
   return b ? { on: b.enabled, toggle: () => void handleToggleBuiltin(b) } : null
 }
@@ -232,6 +244,8 @@ async function handleDelete(id: string, name: string) {
 }
 
 async function handleToggleEnabled(id: string, enabled: boolean) {
+  // Turning on a server the Host keeps desktop-only: say so, send nothing.
+  if (!enabled && enableLocked(id)) return toast.info(enableDesktopOnly.value)
   togglingId.value = id
   const r = await source.setEnabled(id, !enabled)
   togglingId.value = null
@@ -258,6 +272,8 @@ function handleDuplicate() {
 }
 
 function onSaved(id: string) {
+  // The Host saves a server created from the web turned off.
+  if (isNew.value) toast.info(t('remoteDesktop.mcp.createdOff'))
   if (id !== selectedId.value || isNew.value) setSelection(id)
 }
 
@@ -313,8 +329,8 @@ const lockedActions = computed(() => ({
             v-if="rowSwitch(row)"
             :checked="rowSwitch(row)!.on"
             :loading="togglingId === row.id"
-            :disabled="togglingId === row.id"
-            :label="`${rowSwitch(row)!.on ? t('mcp.list.disable') : t('mcp.list.enable')} ${row.name}`"
+            :disabled="togglingId === row.id || !!rowSwitch(row)!.locked"
+            :label="rowSwitch(row)!.locked ? `${row.name}: ${enableDesktopOnly}` : `${rowSwitch(row)!.on ? t('mcp.list.disable') : t('mcp.list.enable')} ${row.name}`"
             @toggle="rowSwitch(row)!.toggle()"
           />
         </template>

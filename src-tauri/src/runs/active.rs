@@ -127,7 +127,9 @@ async fn fetch_rows(
                 live: true,
                 account_name: row.get("account_name"),
                 repo_provider: row.get("repo_provider"),
-                repo_path: row.get::<Option<String>, _>("repo_path").filter(|s| !s.trim().is_empty()),
+                repo_path: row
+                    .get::<Option<String>, _>("repo_path")
+                    .filter(|s| !s.trim().is_empty()),
                 pinned: row.get::<i64, _>("pinned") != 0,
                 protected: row.get::<i64, _>("protected") != 0,
                 run_id,
@@ -209,10 +211,12 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        sqlx::query("UPDATE runs SET role = 'worker', conductor_run_id = 'cond' WHERE id IN ('w1', 'w2')")
-            .execute(&db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE runs SET role = 'worker', conductor_run_id = 'cond' WHERE id IN ('w1', 'w2')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
 
         let ids: Vec<String> = ["w1", "w2"].iter().map(|s| s.to_string()).collect();
         let rows = active_runs(&db, &ids, &HashMap::new()).await.unwrap();
@@ -243,6 +247,9 @@ mod tests {
         assert_eq!(pr.repo_path.as_deref(), Some("malme/api"));
         assert_eq!(pr.account_name.as_deref(), Some("Work"));
         assert!(pr.pinned && !pr.protected);
-        assert_eq!(rows.iter().find(|r| r.run_id == "s").unwrap().repo_path, None);
+        assert_eq!(
+            rows.iter().find(|r| r.run_id == "s").unwrap().repo_path,
+            None
+        );
     }
 }

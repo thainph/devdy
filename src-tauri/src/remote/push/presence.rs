@@ -19,7 +19,8 @@ fn input_idle() -> Duration {
     use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
     // `kCGAnyInputEventType`.
     let any = CGEventType(u32::MAX);
-    let secs = CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::HIDSystemState, any);
+    let secs =
+        CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::HIDSystemState, any);
     Duration::try_from_secs_f64(secs).unwrap_or(Duration::MAX)
 }
 

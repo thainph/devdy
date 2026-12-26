@@ -37,7 +37,7 @@ pub struct VpsServer {
     pub host: String,
     pub port: i64,
     pub username: String,
-    pub auth_method: String,              // 'agent' | 'key'
+    pub auth_method: String, // 'agent' | 'key'
     /// The user's own key file (`key_storage = "file"`); `None` for a Keychain-held key.
     pub private_key_path: Option<String>,
     pub tags: Option<String>,
@@ -176,7 +176,11 @@ fn validate_payload(
         "key" => {
             // BR-002: 'key' requires a newly selected key to import, a key already in the
             // Keychain, or the user's own key file.
-            let fields = |path| ValidatedFields { port, auth_method: auth_method.to_string(), private_key_path: path };
+            let fields = |path| ValidatedFields {
+                port,
+                auth_method: auth_method.to_string(),
+                private_key_path: path,
+            };
             if trimmed_optional(private_key_source_path).is_some() || stored_key {
                 return Ok(fields(None));
             }
@@ -240,15 +244,25 @@ fn read_key_source(source_path: &str) -> Result<KeySource, String> {
     if meta.len() as usize > ssh_keys::MAX_KEY_BYTES {
         return Err(ssh_keys::NotAPrivateKey.to_string());
     }
-    let data = Zeroizing::new(fs::read(&source).map_err(|e| format!("Private key file cannot be read: {e}"))?);
+    let data = Zeroizing::new(
+        fs::read(&source).map_err(|e| format!("Private key file cannot be read: {e}"))?,
+    );
     let info = ssh_keys::inspect(&data).map_err(|e| e.to_string())?;
-    Ok(KeySource { file_name: key_filename_from_source(&source), data, info })
+    Ok(KeySource {
+        file_name: key_filename_from_source(&source),
+        data,
+        info,
+    })
 }
 
 /// Store `key` in the Keychain for `server_id` and return its public key line (derived
 /// in-process, else from a throwaway agent — a legacy PEM key; `None` when neither works).
 /// Call after the server's passphrase (if any) is stored: the agent needs it.
-async fn store_key(app: &AppHandle, server_id: &str, key: &KeySource) -> Result<Option<String>, String> {
+async fn store_key(
+    app: &AppHandle,
+    server_id: &str,
+    key: &KeySource,
+) -> Result<Option<String>, String> {
     secrets::set_server_key(server_id, &key.file_name, &key.data)
         .map_err(|e| format!("Failed to store the private key in the Keychain: {e}"))?;
     Ok(match &key.info.public_key {
@@ -329,7 +343,10 @@ fn key_summary(id: &str, row: &sqlx::sqlite::SqliteRow) -> KeySummary {
             let info = key.bytes().and_then(|b| ssh_keys::inspect(&b).ok());
             summary.key_encrypted = info.as_ref().and_then(|i| i.encrypted);
             if summary.key_fingerprint.is_none() {
-                summary.key_fingerprint = info.and_then(|i| i.public_key).as_deref().and_then(ssh_keys::fingerprint);
+                summary.key_fingerprint = info
+                    .and_then(|i| i.public_key)
+                    .as_deref()
+                    .and_then(ssh_keys::fingerprint);
             }
         }
     } else {
@@ -370,11 +387,12 @@ async fn fetch_server(db: &Db, id: &str) -> Result<VpsServer, String> {
 
 /// The key location of a server row (no secret).
 async fn fetch_key_ref(db: &Db, id: &str) -> Result<KeyRef, String> {
-    let row = sqlx::query("SELECT key_storage, private_key_path, public_key FROM servers WHERE id = ?")
-        .bind(id)
-        .fetch_one(db)
-        .await
-        .map_err(|e| format!("Server not found: {}", e))?;
+    let row =
+        sqlx::query("SELECT key_storage, private_key_path, public_key FROM servers WHERE id = ?")
+            .bind(id)
+            .fetch_one(db)
+            .await
+            .map_err(|e| format!("Server not found: {}", e))?;
     Ok(KeyRef {
         key_storage: row.get("key_storage"),
         private_key_path: row.get("private_key_path"),
@@ -446,7 +464,9 @@ pub async fn create_vps_server(
                 return Err(e);
             }
         },
-        None if fields.auth_method == "key" => (Some("file"), None, fields.private_key_path.clone()),
+        None if fields.auth_method == "key" => {
+            (Some("file"), None, fields.private_key_path.clone())
+        }
         None => (None, None, None),
     };
 
@@ -516,12 +536,19 @@ pub async fn update_vps_server(
     let (key_storage, public_key, private_key_path) = if fields.auth_method != "key" {
         (None, None, None)
     } else if let Some(key) = &source {
-        (Some("keychain"), store_key(&app, &payload.id, key).await?, None)
+        (
+            Some("keychain"),
+            store_key(&app, &payload.id, key).await?,
+            None,
+        )
     } else if in_keychain && fields.private_key_path.is_none() {
         (Some("keychain"), existing.public_key.clone(), None)
     } else {
         let path = fields.private_key_path.clone();
-        let public = existing.public_key.clone().filter(|_| path == existing.private_key_path);
+        let public = existing
+            .public_key
+            .clone()
+            .filter(|_| path == existing.private_key_path);
         (Some("file"), public, path)
     };
 
@@ -568,7 +595,8 @@ pub async fn import_vps_server_key(
     if key_ref.key_storage.as_deref() == Some("keychain") {
         return fetch_server(db.inner(), &id).await;
     }
-    let path = trimmed_optional(&key_ref.private_key_path).ok_or("This server has no private key file")?;
+    let path =
+        trimmed_optional(&key_ref.private_key_path).ok_or("This server has no private key file")?;
     let mut source = read_key_source(&path)?;
     // Keep the original name (an older Devdy prefixed "<uuid>-" to its copies).
     source.file_name = strip_managed_prefix(&source.file_name);
@@ -615,7 +643,9 @@ pub async fn export_vps_server_key(
     tauri::async_runtime::spawn_blocking(move || {
         crate::local_auth::authenticate_owner(&reason).map_err(|e| e.code().to_string())?;
         // Read only after the owner said yes.
-        let key = secrets::get_server_key(&id).and_then(|k| k.bytes()).ok_or("key_missing")?;
+        let key = secrets::get_server_key(&id)
+            .and_then(|k| k.bytes())
+            .ok_or("key_missing")?;
         write_exported_key(&dest, &key).map_err(|_| "write_failed".to_string())
     })
     .await
@@ -638,10 +668,13 @@ fn write_exported_key(path: &Path, data: &[u8]) -> std::io::Result<()> {
 
 /// A managed key file's name without the `<uuid>-` prefix an older Devdy added.
 fn strip_managed_prefix(name: &str) -> String {
-    let prefixed = name.len() > 37
-        && name.as_bytes()[36] == b'-'
-        && Uuid::parse_str(&name[..36]).is_ok();
-    if prefixed { name[37..].to_string() } else { name.to_string() }
+    let prefixed =
+        name.len() > 37 && name.as_bytes()[36] == b'-' && Uuid::parse_str(&name[..36]).is_ok();
+    if prefixed {
+        name[37..].to_string()
+    } else {
+        name.to_string()
+    }
 }
 
 #[tauri::command]
@@ -713,7 +746,11 @@ pub(crate) struct KeyMigration {
 /// references any more (left behind by an older version) are wiped; empty dirs removed. A file
 /// a device sync's undo history still names is kept until that history is pruned. Does
 /// nothing while the Keychain item is unreadable. Idempotent.
-pub(crate) async fn migrate_managed_keys_in(app_data: &Path, db: &Db, store: &impl ServerKeyStore) -> KeyMigration {
+pub(crate) async fn migrate_managed_keys_in(
+    app_data: &Path,
+    db: &Db,
+    store: &impl ServerKeyStore,
+) -> KeyMigration {
     let mut report = KeyMigration::default();
     let root = app_data.join(SERVER_KEYS_DIR);
     if !root.exists() {
@@ -740,7 +777,12 @@ pub(crate) async fn migrate_managed_keys_in(app_data: &Path, db: &Db, store: &im
     )
     .fetch_all(db)
     .await
-    .map(|rows| rows.into_iter().flat_map(|(a, b)| [a, b]).flatten().collect())
+    .map(|rows| {
+        rows.into_iter()
+            .flat_map(|(a, b)| [a, b])
+            .flatten()
+            .collect()
+    })
     .unwrap_or_default();
     let undo_needs = |path: &str| in_history.iter().any(|h| h.contains(path));
     for row in rows {
@@ -760,12 +802,13 @@ pub(crate) async fn migrate_managed_keys_in(app_data: &Path, db: &Db, store: &im
         }
     }
     // Leftovers no row references (a key replaced or a server deleted by an older version).
-    let referenced: std::collections::HashSet<String> =
-        sqlx::query_scalar::<_, String>("SELECT private_key_path FROM servers WHERE private_key_path IS NOT NULL")
-            .fetch_all(db)
-            .await
-            .map(|v| v.into_iter().collect())
-            .unwrap_or_default();
+    let referenced: std::collections::HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT private_key_path FROM servers WHERE private_key_path IS NOT NULL",
+    )
+    .fetch_all(db)
+    .await
+    .map(|v| v.into_iter().collect())
+    .unwrap_or_default();
     if let Ok(dirs) = fs::read_dir(&root) {
         for dir in dirs.flatten() {
             let dir = dir.path();
@@ -785,7 +828,12 @@ pub(crate) async fn migrate_managed_keys_in(app_data: &Path, db: &Db, store: &im
     report
 }
 
-async fn migrate_one(db: &Db, store: &impl ServerKeyStore, id: &str, path: &Path) -> Result<(), ()> {
+async fn migrate_one(
+    db: &Db,
+    store: &impl ServerKeyStore,
+    id: &str,
+    path: &Path,
+) -> Result<(), ()> {
     let data = Zeroizing::new(fs::read(path).map_err(|_| ())?);
     let file_name = path
         .file_name()
@@ -823,14 +871,19 @@ pub async fn migrate_managed_keys(app_data: PathBuf, db: Db) {
     }
     let _sync = crate::sync_freeze::shared_wait().await;
     // The store's first load may prompt; it is done on a blocking thread at startup anyway.
-    let readable = tauri::async_runtime::spawn_blocking(secrets::store_readable).await.unwrap_or(false);
+    let readable = tauri::async_runtime::spawn_blocking(secrets::store_readable)
+        .await
+        .unwrap_or(false);
     if !readable {
         eprintln!("devdy: server keys not moved into the Keychain (Keychain item unreadable); retrying next start");
         return;
     }
     let r = migrate_managed_keys_in(&app_data, &db, &KeychainServerKeys).await;
     if r.moved > 0 || r.failed > 0 {
-        eprintln!("devdy: moved {} server key(s) into the Keychain ({} left for the next start)", r.moved, r.failed);
+        eprintln!(
+            "devdy: moved {} server key(s) into the Keychain ({} left for the next start)",
+            r.moved, r.failed
+        );
     }
 }
 
@@ -882,7 +935,12 @@ pub async fn test_vps_connection(
 /// real run uses — so "Test passes" ⇔ "a run can connect". The config is written to
 /// a temp dir (0700/0600) and passed with `-F`; the dir is removed when the probe
 /// finishes (success or failure).
-async fn run_ssh_probe(app: &AppHandle, db: &Db, server: &VpsServer, key_ref: &KeyRef) -> TestConnectionResult {
+async fn run_ssh_probe(
+    app: &AppHandle,
+    db: &Db,
+    server: &VpsServer,
+    key_ref: &KeyRef,
+) -> TestConnectionResult {
     use crate::runs::ssh_access::{build_ssh_config, id_alias, slugify_alias, MappedServer};
     use std::collections::HashSet;
     use tokio::process::Command;
@@ -909,11 +967,13 @@ async fn run_ssh_probe(app: &AppHandle, db: &Db, server: &VpsServer, key_ref: &K
             Ok(public_key) => {
                 // Remember a public half learnt from the agent (legacy PEM key).
                 if key_ref.public_key.is_none() {
-                    let _ = sqlx::query("UPDATE servers SET public_key = ? WHERE id = ? AND public_key IS NULL")
-                        .bind(&public_key)
-                        .bind(&server.id)
-                        .execute(db)
-                        .await;
+                    let _ = sqlx::query(
+                        "UPDATE servers SET public_key = ? WHERE id = ? AND public_key IS NULL",
+                    )
+                    .bind(&public_key)
+                    .bind(&server.id)
+                    .execute(db)
+                    .await;
                 }
                 let Some(pub_path) = probe.write_public_key(&public_key) else {
                     return fail("agent_unavailable");
@@ -928,8 +988,12 @@ async fn run_ssh_probe(app: &AppHandle, db: &Db, server: &VpsServer, key_ref: &K
     }
 
     // Capture the user's own agent socket before we set up per-host routing (SRS §3.3).
-    let user_sock = std::env::var("SSH_AUTH_SOCK").ok().filter(|s| !s.is_empty());
-    let per_run_sock = agent.as_ref().map(|(a, _)| a.sock.to_string_lossy().into_owned());
+    let user_sock = std::env::var("SSH_AUTH_SOCK")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let per_run_sock = agent
+        .as_ref()
+        .map(|(a, _)| a.sock.to_string_lossy().into_owned());
 
     // Build the same kind of ssh config a run uses: IdentitiesOnly, StrictHostKeyChecking,
     // BatchMode, per-host IdentityAgent routing — so the probe faithfully mirrors a run.
@@ -942,9 +1006,15 @@ async fn run_ssh_probe(app: &AppHandle, db: &Db, server: &VpsServer, key_ref: &K
         username: server.username.clone(),
         auth_method: server.auth_method.clone(),
         // Exactly the agent's copy of this key (its public half), like a run.
-        identity_file: agent.as_ref().map(|(_, pub_path)| pub_path.to_string_lossy().into_owned()),
+        identity_file: agent
+            .as_ref()
+            .map(|(_, pub_path)| pub_path.to_string_lossy().into_owned()),
     };
-    let config_body = build_ssh_config(&[mapped.clone()], user_sock.as_deref(), per_run_sock.as_deref());
+    let config_body = build_ssh_config(
+        &[mapped.clone()],
+        user_sock.as_deref(),
+        per_run_sock.as_deref(),
+    );
 
     // Write the config to a temp dir isolated from the user's ~/.ssh/config.
     let probe_dir = match probe_config_dir(app) {
@@ -1027,18 +1097,26 @@ fn probe_config_dir(app: &AppHandle) -> Option<PathBuf> {
 /// Map a failed ssh's stderr to a short code. Pure, so the raw output stays here.
 fn probe_failure(stderr: &str) -> &'static str {
     let s = stderr.to_ascii_lowercase();
-    if s.contains("remote host identification has changed") || s.contains("host key verification failed") {
+    if s.contains("remote host identification has changed")
+        || s.contains("host key verification failed")
+    {
         "host_key_changed"
     } else if s.contains("could not resolve hostname") {
         "dns"
     } else if s.contains("connection refused") {
         "refused"
-    } else if s.contains("timed out") || s.contains("no route to host") || s.contains("network is unreachable") {
+    } else if s.contains("timed out")
+        || s.contains("no route to host")
+        || s.contains("network is unreachable")
+    {
         "unreachable"
     } else if s.contains("load key") && s.contains("passphrase") {
         // A locked key ssh could not open in BatchMode: refined by the caller.
         "auth_failed"
-    } else if s.contains("unprotected private key file") || s.contains("load key") || s.contains("invalid format") {
+    } else if s.contains("unprotected private key file")
+        || s.contains("load key")
+        || s.contains("invalid format")
+    {
         "key_unreadable"
     } else if s.contains("permission denied") || s.contains("too many authentication failures") {
         "auth_failed"
@@ -1052,11 +1130,15 @@ fn probe_failure_message(code: &str) -> &'static str {
     match code {
         "key_missing" => "The private key is not on this machine",
         "key_unreadable" => "The private key cannot be used (invalid format)",
-        "passphrase_needed" => "The private key needs a passphrase, but none is saved on this machine",
+        "passphrase_needed" => {
+            "The private key needs a passphrase, but none is saved on this machine"
+        }
         "passphrase_rejected" => "The saved passphrase does not unlock the private key",
         "askpass_unavailable" => "Could not unlock the private key (Devdy helper unavailable)",
         "agent_unavailable" => "Could not start ssh-agent to load the private key",
-        "agent_no_key" => "Authentication failed: this machine's ssh-agent has no key the server accepts",
+        "agent_no_key" => {
+            "Authentication failed: this machine's ssh-agent has no key the server accepts"
+        }
         "auth_failed" => "Authentication failed (server rejected the user or key)",
         "host_key_changed" => "Host key changed — check ~/.ssh/known_hosts",
         "dns" => "Host name cannot be resolved",
@@ -1248,43 +1330,98 @@ mod tests {
 
     #[test]
     fn probe_failure_classifies_ssh_stderr() {
-        assert_eq!(probe_failure("root@1.2.3.4: Permission denied (publickey)."), "auth_failed");
+        assert_eq!(
+            probe_failure("root@1.2.3.4: Permission denied (publickey)."),
+            "auth_failed"
+        );
         assert_eq!(
             probe_failure("Load key \"/k\": incorrect passphrase supplied to decrypt private key\r\nroot@h: Permission denied (publickey)."),
             "auth_failed"
         );
-        assert_eq!(probe_failure("Load key \"/k\": invalid format\r\nroot@h: Permission denied"), "key_unreadable");
-        assert_eq!(probe_failure("WARNING: UNPROTECTED PRIVATE KEY FILE!"), "key_unreadable");
-        assert_eq!(probe_failure("ssh: Could not resolve hostname nope: nodename nor servname"), "dns");
-        assert_eq!(probe_failure("ssh: connect to host h port 2222: Connection refused"), "refused");
-        assert_eq!(probe_failure("ssh: connect to host h port 22: Operation timed out"), "unreachable");
-        assert_eq!(probe_failure("@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@"), "host_key_changed");
+        assert_eq!(
+            probe_failure("Load key \"/k\": invalid format\r\nroot@h: Permission denied"),
+            "key_unreadable"
+        );
+        assert_eq!(
+            probe_failure("WARNING: UNPROTECTED PRIVATE KEY FILE!"),
+            "key_unreadable"
+        );
+        assert_eq!(
+            probe_failure("ssh: Could not resolve hostname nope: nodename nor servname"),
+            "dns"
+        );
+        assert_eq!(
+            probe_failure("ssh: connect to host h port 2222: Connection refused"),
+            "refused"
+        );
+        assert_eq!(
+            probe_failure("ssh: connect to host h port 22: Operation timed out"),
+            "unreachable"
+        );
+        assert_eq!(
+            probe_failure("@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@"),
+            "host_key_changed"
+        );
         assert_eq!(probe_failure("something else"), "failed");
         assert_eq!(probe_failure_message("nope"), "Connection failed");
     }
 
     #[test]
     fn validate_key_auth_rejects_missing_key_file() {
-        let err = validate_payload("Prod", "example.com", "root", Some(22), "key", &None, &None, false)
-            .unwrap_err();
+        let err = validate_payload(
+            "Prod",
+            "example.com",
+            "root",
+            Some(22),
+            "key",
+            &None,
+            &None,
+            false,
+        )
+        .unwrap_err();
         assert!(err.contains("private key file"));
     }
 
     #[test]
     fn validate_key_auth_accepts_a_key_already_in_the_keychain() {
-        let fields = validate_payload("Prod", "example.com", "root", None, "key", &None, &None, true).unwrap();
+        let fields = validate_payload(
+            "Prod",
+            "example.com",
+            "root",
+            None,
+            "key",
+            &None,
+            &None,
+            true,
+        )
+        .unwrap();
         assert_eq!(fields.private_key_path, None);
         // A user key file is still accepted as such.
-        let fields =
-            validate_payload("Prod", "h", "root", None, "key", &Some(" /Users/u/.ssh/id ".into()), &None, false).unwrap();
+        let fields = validate_payload(
+            "Prod",
+            "h",
+            "root",
+            None,
+            "key",
+            &Some(" /Users/u/.ssh/id ".into()),
+            &None,
+            false,
+        )
+        .unwrap();
         assert_eq!(fields.private_key_path.as_deref(), Some("/Users/u/.ssh/id"));
     }
 
     #[test]
     fn strip_managed_prefix_only_strips_a_uuid() {
-        assert_eq!(strip_managed_prefix("0b7e4c1a-3c2d-4f51-9a0e-6f1d2c3b4a59-id_ed25519"), "id_ed25519");
+        assert_eq!(
+            strip_managed_prefix("0b7e4c1a-3c2d-4f51-9a0e-6f1d2c3b4a59-id_ed25519"),
+            "id_ed25519"
+        );
         assert_eq!(strip_managed_prefix("id_ed25519"), "id_ed25519");
-        assert_eq!(strip_managed_prefix("not-a-uuid-but-long-enough-to-look-like-one-id"), "not-a-uuid-but-long-enough-to-look-like-one-id");
+        assert_eq!(
+            strip_managed_prefix("not-a-uuid-but-long-enough-to-look-like-one-id"),
+            "not-a-uuid-but-long-enough-to-look-like-one-id"
+        );
     }
 
     #[test]
@@ -1317,7 +1454,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1341,12 +1481,21 @@ mod tests {
             !self.unreadable
         }
         fn set(&self, id: &str, name: &str, data: &[u8]) -> Result<(), String> {
-            let data = if self.corrupt { b"x".to_vec() } else { data.to_vec() };
-            self.keys.borrow_mut().insert(id.into(), (name.into(), data));
+            let data = if self.corrupt {
+                b"x".to_vec()
+            } else {
+                data.to_vec()
+            };
+            self.keys
+                .borrow_mut()
+                .insert(id.into(), (name.into(), data));
             Ok(())
         }
         fn get(&self, id: &str) -> Option<Zeroizing<Vec<u8>>> {
-            self.keys.borrow().get(id).map(|(_, d)| Zeroizing::new(d.clone()))
+            self.keys
+                .borrow()
+                .get(id)
+                .map(|(_, d)| Zeroizing::new(d.clone()))
         }
     }
 
@@ -1374,12 +1523,18 @@ mod tests {
     }
 
     async fn row(db: &Db, id: &str) -> (Option<String>, Option<String>, Option<String>) {
-        let r = sqlx::query("SELECT key_storage, private_key_path, public_key FROM servers WHERE id = ?")
-            .bind(id)
-            .fetch_one(db)
-            .await
-            .unwrap();
-        (r.get("key_storage"), r.get("private_key_path"), r.get("public_key"))
+        let r = sqlx::query(
+            "SELECT key_storage, private_key_path, public_key FROM servers WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        (
+            r.get("key_storage"),
+            r.get("private_key_path"),
+            r.get("public_key"),
+        )
     }
 
     /// app_data with a managed key for `s1` (+ a leftover file) and a user key file for `s2`.
@@ -1387,7 +1542,8 @@ mod tests {
         let app_data = crate::ssh_keys::tests::temp_dir("migrate");
         let keys = app_data.join(SERVER_KEYS_DIR).join("s1");
         std::fs::create_dir_all(&keys).unwrap();
-        let (private, public) = crate::ssh_keys::tests::keygen(&keys, "gen", "ed25519", None, "pw-pw", &[]);
+        let (private, public) =
+            crate::ssh_keys::tests::keygen(&keys, "gen", "ed25519", None, "pw-pw", &[]);
         std::fs::remove_file(keys.join("gen")).unwrap();
         std::fs::remove_file(keys.join("gen.pub")).unwrap();
         let managed = keys.join("0b7e4c1a-3c2d-4f51-9a0e-6f1d2c3b4a59-id_ed25519");
@@ -1408,7 +1564,14 @@ mod tests {
         let (app_data, db, managed, user_key, private, public) = setup().await;
         let store = FakeStore::default();
         let r = migrate_managed_keys_in(&app_data, &db, &store).await;
-        assert_eq!(r, KeyMigration { moved: 1, failed: 0, skipped_unreadable: false });
+        assert_eq!(
+            r,
+            KeyMigration {
+                moved: 1,
+                failed: 0,
+                skipped_unreadable: false
+            }
+        );
         // The key is in the store under its original name, the row points at it.
         let (name, data) = store.keys.borrow().get("s1").cloned().unwrap();
         assert_eq!((name.as_str(), data), ("id_ed25519", private.clone()));
@@ -1435,9 +1598,16 @@ mod tests {
     #[tokio::test]
     async fn migration_keeps_key_files_the_sync_history_still_references() {
         let (app_data, db, managed, _, _, _) = setup().await;
-        let leftover = app_data.join(SERVER_KEYS_DIR).join("s1").join("old-leftover");
-        let previous = serde_json::json!({ "label": "prod", "private_key_path": leftover.to_str().unwrap() }).to_string();
-        let current = serde_json::json!({ "label": "prod", "private_key_path": managed.to_str().unwrap() }).to_string();
+        let leftover = app_data
+            .join(SERVER_KEYS_DIR)
+            .join("s1")
+            .join("old-leftover");
+        let previous =
+            serde_json::json!({ "label": "prod", "private_key_path": leftover.to_str().unwrap() })
+                .to_string();
+        let current =
+            serde_json::json!({ "label": "prod", "private_key_path": managed.to_str().unwrap() })
+                .to_string();
         for sql in [
             "INSERT INTO device_sync_history (id, source_device_id, at, at_ms) VALUES ('h1', 'dev-a', 'now', 0)".to_string(),
         ] {
@@ -1462,7 +1632,10 @@ mod tests {
         assert!(managed.exists(), "an undo may still need the migrated file");
         assert!(leftover.exists(), "an undo may still need the leftover");
         // History pruned: the next start wipes them.
-        sqlx::query("DELETE FROM device_sync_history_items").execute(&db).await.unwrap();
+        sqlx::query("DELETE FROM device_sync_history_items")
+            .execute(&db)
+            .await
+            .unwrap();
         migrate_managed_keys_in(&app_data, &db, &store).await;
         assert!(!managed.exists() && !leftover.exists());
         let _ = std::fs::remove_dir_all(&app_data);
@@ -1471,11 +1644,21 @@ mod tests {
     #[tokio::test]
     async fn migration_waits_while_the_keychain_item_is_unreadable() {
         let (app_data, db, managed, _, _, _) = setup().await;
-        let store = FakeStore { unreadable: true, ..Default::default() };
+        let store = FakeStore {
+            unreadable: true,
+            ..Default::default()
+        };
         let r = migrate_managed_keys_in(&app_data, &db, &store).await;
         assert!(r.skipped_unreadable);
-        assert!(managed.exists(), "the file stays until the key is safely stored");
-        assert!(app_data.join(SERVER_KEYS_DIR).join("s1").join("old-leftover").exists());
+        assert!(
+            managed.exists(),
+            "the file stays until the key is safely stored"
+        );
+        assert!(app_data
+            .join(SERVER_KEYS_DIR)
+            .join("s1")
+            .join("old-leftover")
+            .exists());
         assert!(store.keys.borrow().is_empty());
         assert_eq!(row(&db, "s1").await.0.as_deref(), Some("file"));
         let _ = std::fs::remove_dir_all(&app_data);
@@ -1484,7 +1667,10 @@ mod tests {
     #[tokio::test]
     async fn migration_keeps_the_file_when_the_read_back_differs() {
         let (app_data, db, managed, _, _, _) = setup().await;
-        let store = FakeStore { corrupt: true, ..Default::default() };
+        let store = FakeStore {
+            corrupt: true,
+            ..Default::default()
+        };
         let r = migrate_managed_keys_in(&app_data, &db, &store).await;
         assert_eq!((r.moved, r.failed), (0, 1));
         assert!(managed.exists());

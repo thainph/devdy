@@ -49,7 +49,6 @@ import {
   defaultRunHistoryView,
   matchesRunHistoryStatus,
   RUN_HISTORY_DENSITIES,
-  RUN_HISTORY_STATUSES,
   runHistoryFilterSummary,
   runHistoryStatusCounts,
   runHistoryViewChanged,
@@ -111,6 +110,15 @@ import WebWorkerSidePanel from './WebWorkerSidePanel.vue'
 import WebSessionMenu from '../WebSessionMenu.vue'
 import { useRailMenu } from '../railMenu'
 import { useRunFetch } from '../runFetch'
+import {
+  HISTORY_STATUS_DOT,
+  chipModelOptions,
+  historyStatusLabelKey,
+  resolveSidePanelId,
+  revealAndFlash,
+  turnNavDirection,
+  visibleHistoryStatuses,
+} from '@/lib/runViewHelpers'
 
 const props = defineProps<PaneProps>()
 const emit = defineEmits<PaneEmits>()
@@ -244,16 +252,9 @@ function historyFlags(r: (typeof st.runList)[number]): RunHistoryFlags {
 }
 const historyCounts = computed(() => runHistoryStatusCounts(projectRuns.value.map(historyFlags)))
 /** Statuses of the menu: All and the ones with sessions, plus the picked one. */
-const historyStatuses = computed(() =>
-  RUN_HISTORY_STATUSES.filter((s) => !s || historyCounts.value[s] > 0 || historyStatus.value === s),
-)
-const HISTORY_STATUS_DOT: Partial<Record<RunHistoryStatus, string>> = {
-  waiting: 'bg-warning',
-  unread: 'bg-primary',
-  running: 'bg-success',
-}
+const historyStatuses = computed(() => visibleHistoryStatuses(historyCounts.value, historyStatus.value))
 function historyStatusLabel(s: RunHistoryStatus): string {
-  return t(`run.historyStatus.${s || 'all'}`)
+  return t(historyStatusLabelKey(s))
 }
 const historyView = computed(() => ({ status: historyStatus.value, density: density.value }))
 const historyViewChanged = computed(() => runHistoryViewChanged(historyView.value))
@@ -842,9 +843,7 @@ const defaultModelShortLabel = computed(() => {
 })
 // Per-engine chips without the Default entry.
 const modelOptionsForChips = computed<RunSelectOption[]>(() =>
-  effectiveModelOptions(engine.value, st.discoveredModels)
-    .filter((o) => o.value !== '')
-    .map((o) => ({ value: o.value, label: shortModelLabel(o.value) || o.label })),
+  chipModelOptions(effectiveModelOptions(engine.value, st.discoveredModels)),
 )
 // Engine is locked when the Host doesn't support pre_start_engine, or once the
 // run has started (fetched = ready to send first message).
@@ -1157,11 +1156,10 @@ function toLatest(): void {
 }
 // ⌘/Ctrl+⌥+↑/↓ steps between prompts, as on the desktop.
 function onTurnNavKey(e: KeyboardEvent): void {
-  if (!(e.metaKey || e.ctrlKey) || !e.altKey) return
-  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
-  if (!showTurnNav.value) return
+  const dir = turnNavDirection(e)
+  if (!dir || !showTurnNav.value) return
   e.preventDefault()
-  if (e.key === 'ArrowUp') prevTurn()
+  if (dir === 'prev') prevTurn()
   else nextTurn()
 }
 
@@ -1181,7 +1179,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onStopKey))
 // Bash panel: "Show in chat" scrolls the transcript to the call; "full output"
 // of a result cut short reads it back from the run log on the Host
 // (`run_tool_result`, host feature `tool_result`).
-const TOOL_FLASH = ['ring-2', 'ring-primary/40', 'rounded-md']
 function showToolInChat(toolId: string): void {
   const el = scroller.value?.querySelector<HTMLElement>(`[data-tool-id="${CSS.escape(toolId)}"]`) ?? null
   if (!el) {
@@ -1189,10 +1186,8 @@ function showToolInChat(toolId: string): void {
     return
   }
   const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' })
+  revealAndFlash(el, !!reduce)
   follow.onUserScrollUp()
-  el.classList.add(...TOOL_FLASH)
-  setTimeout(() => el.classList.remove(...TOOL_FLASH), 1200)
 }
 function fetchToolResult(run: string, toolId: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -1313,16 +1308,15 @@ const sidePanels = computed<SidePanelDef[]>(() => {
   return panels
 })
 // Before the user ever picks a panel, Worker opens for a session with workers.
-const sidePanelOpenId = computed<string | null>(() => {
-  let id: string | null
-  if (bodyNarrow.value) id = sideOverlay.value
-  else {
-    const chosen = uiLayout.sidePanel
-    if (chosen === undefined) id = workers.show.value && workers.items.value.length > 0 ? 'workers' : null
-    else id = chosen === 'none' ? null : chosen
-  }
-  return id && sidePanels.value.some((p) => p.id === id) ? id : null
-})
+const sidePanelOpenId = computed<string | null>(() =>
+  resolveSidePanelId({
+    narrow: bodyNarrow.value,
+    overlay: sideOverlay.value,
+    chosen: uiLayout.sidePanel,
+    defaultWorkers: workers.show.value && workers.items.value.length > 0,
+    available: sidePanels.value,
+  }),
+)
 
 // Keep the Messages highlight on the prompt in view: on open, when the prompt
 // list changes, and once scrolling settles.

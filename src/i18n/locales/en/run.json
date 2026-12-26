@@ -246,5 +246,7 @@
       "title": "{names}: not loaded, read-only access can't be enforced here",
       "hint": "The session keeps running without {names}. This machine's Claude settings don't allow the check Devdy needs."
     }
-  }
+  },
+  "backToRunTitle": "Back to AI run",
+  "backToRunLabel": "Run AI"
 }

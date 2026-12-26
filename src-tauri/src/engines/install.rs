@@ -159,7 +159,9 @@ pub fn cleanup_orphan_tmp_in(root: &Path) -> usize {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
-        let Ok(maybe_lock) = super::lease::try_lock_engine(root, engine) else { continue };
+        let Ok(maybe_lock) = super::lease::try_lock_engine(root, engine) else {
+            continue;
+        };
         let Some(_lock) = maybe_lock else { continue };
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();

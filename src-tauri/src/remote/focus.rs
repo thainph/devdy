@@ -27,7 +27,8 @@ use crate::remote::audit;
 use crate::remote::command::{MessageClaim, RejectReason};
 use crate::remote::data::{self, optional_id, source_url, valid_id, MAX_TODO_TEXT};
 use crate::remote::handler::{
-    accept, command_ack, command_ack_for, message_claim_as, reject, send_payload, ClaimResult, HandlerCtx,
+    accept, command_ack, command_ack_for, message_claim_as, reject, send_payload, ClaimResult,
+    HandlerCtx,
 };
 use crate::remote::protocol::{CmdPayload, StreamPayload};
 use serde_json::Value;
@@ -52,7 +53,9 @@ pub fn error_code(e: &str) -> &str {
         return e;
     }
     let is_code = |s: &str| {
-        !s.is_empty() && s.len() <= MAX_CODE_LEN && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        !s.is_empty()
+            && s.len() <= MAX_CODE_LEN
+            && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
     };
     match e.split_once(':') {
         Some((prefix, _)) if is_code(prefix) => prefix,
@@ -63,16 +66,26 @@ pub fn error_code(e: &str) -> &str {
 /// Settings that no longer exist (the global AI defaults and the dropped
 /// Calendar capacity replaced them; calibration is always on). An older
 /// Controller still sends them, so they are ignored on the wire, not refused.
-pub const RETIRED_SETTINGS: [&str; 5] =
-    ["ai_engine", "ai_model", "calendar_account_id", "calendar_ids", "calibration_enabled"];
+pub const RETIRED_SETTINGS: [&str; 5] = [
+    "ai_engine",
+    "ai_model",
+    "calendar_account_id",
+    "calendar_ids",
+    "calibration_enabled",
+];
 
 /// `current` with the keys of a `focus_settings_set` laid over it, so a phone
 /// that does not know a setting leaves it as it is; the [`RETIRED_SETTINGS`]
 /// are skipped. Any other unknown key or a wrongly typed
 /// value is malformed; the value rules (`FocusSettings::validated`) are checked
 /// by the caller.
-pub fn merge_settings(current: &FocusSettings, wire: Option<&Value>) -> Result<FocusSettings, RejectReason> {
-    let patch = wire.and_then(Value::as_object).ok_or(RejectReason::Malformed)?;
+pub fn merge_settings(
+    current: &FocusSettings,
+    wire: Option<&Value>,
+) -> Result<FocusSettings, RejectReason> {
+    let patch = wire
+        .and_then(Value::as_object)
+        .ok_or(RejectReason::Malformed)?;
     let Ok(Value::Object(mut merged)) = serde_json::to_value(current) else {
         return Err(RejectReason::Malformed);
     };
@@ -192,8 +205,16 @@ async fn finish(ctx: &HandlerCtx, cmd: &CmdPayload, result: Result<Option<String
             command_ack(ctx, cmd, false, Some(reason.as_str())).await;
         }
         Err(Failure::Failed(code)) => {
-            audit::audit(&ctx.db, None, Some(&ctx.room_id), None, action, audit::RESULT_REJECTED, Some(&code))
-                .await;
+            audit::audit(
+                &ctx.db,
+                None,
+                Some(&ctx.room_id),
+                None,
+                action,
+                audit::RESULT_REJECTED,
+                Some(&code),
+            )
+            .await;
             command_ack(ctx, cmd, false, Some(&code)).await;
         }
     }
@@ -221,7 +242,11 @@ pub fn suggest_input(cmd: &CmdPayload) -> Result<SuggestInput, RejectReason> {
     let request_id = valid_id(cmd.request_id.as_deref())?;
     let source_url = source_url(cmd.source_url.as_deref())?.ok_or(RejectReason::Malformed)?;
     let project_id = optional_id(cmd.project_id.as_deref())?;
-    let title = cmd.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let title = cmd
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
     if title.is_some_and(|t| t.chars().count() > MAX_TODO_TEXT) {
         return Err(RejectReason::Malformed);
     }
@@ -252,7 +277,8 @@ async fn ai_suggest(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> FocusResult {
             title,
         } = input;
         let rid = Some(engine_request_id(&request_id));
-        let out = focus_ai::suggest_inner(&app, &db, &state, source_url, project_id, title, rid).await;
+        let out =
+            focus_ai::suggest_inner(&app, &db, &state, source_url, project_id, title, rid).await;
         // The session ended meanwhile: nobody to tell.
         let Some(ctx) = weak.upgrade() else { return };
         send_payload(&ctx, suggest_result(request_id, out)).await;
@@ -261,7 +287,10 @@ async fn ai_suggest(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> FocusResult {
 }
 
 /// The `focus_ai_result` of a suggestion: the suggestion, or a short code only.
-pub fn suggest_result(request_id: String, out: Result<crate::focus::ai::Suggestion, String>) -> StreamPayload {
+pub fn suggest_result(
+    request_id: String,
+    out: Result<crate::focus::ai::Suggestion, String>,
+) -> StreamPayload {
     let out = out.and_then(|s| serde_json::to_value(s).map_err(|e| e.to_string()));
     match out {
         Ok(result) => StreamPayload::FocusAiResult {
@@ -371,8 +400,14 @@ mod tests {
     #[test]
     fn errors_reach_the_wire_as_a_code_only() {
         for (e, code) in [
-            ("project_required: pick a project for this todo first", "project_required"),
-            ("calendar_failed: Create event failed: 403 token ya29.SECRET", "calendar_failed"),
+            (
+                "project_required: pick a project for this todo first",
+                "project_required",
+            ),
+            (
+                "calendar_failed: Create event failed: 403 token ya29.SECRET",
+                "calendar_failed",
+            ),
             ("cancelled", "cancelled"),
             ("timeout", "timeout"),
             (" timeout ", "timeout"),
@@ -394,10 +429,15 @@ mod tests {
 
     #[test]
     fn settings_merge_over_the_stored_ones() {
-        let current = FocusSettings { morning_time: "08:00".into(), ..Default::default() };
+        let current = FocusSettings {
+            morning_time: "08:00".into(),
+            ..Default::default()
+        };
         let s = merge_settings(
             &current,
-            Some(&json!({ "work_start": "08:30", "work_days": [1, 2, 3], "notify_enabled": false })),
+            Some(
+                &json!({ "work_start": "08:30", "work_days": [1, 2, 3], "notify_enabled": false }),
+            ),
         )
         .unwrap();
         assert_eq!(s.work_start, "08:30");
@@ -419,14 +459,29 @@ mod tests {
             })),
         )
         .unwrap();
-        assert_eq!(s, FocusSettings { work_start: "08:30".into(), ..current.clone() });
+        assert_eq!(
+            s,
+            FocusSettings {
+                work_start: "08:30".into(),
+                ..current.clone()
+            }
+        );
 
         let bad = |v: Value| merge_settings(&current, Some(&v)).unwrap_err();
         assert_eq!(bad(json!({ "unknown": 1 })), RejectReason::Malformed);
-        assert_eq!(bad(json!({ "work_days": "weekdays" })), RejectReason::Malformed);
-        assert_eq!(bad(json!({ "notify_enabled": "yes" })), RejectReason::Malformed);
+        assert_eq!(
+            bad(json!({ "work_days": "weekdays" })),
+            RejectReason::Malformed
+        );
+        assert_eq!(
+            bad(json!({ "notify_enabled": "yes" })),
+            RejectReason::Malformed
+        );
         assert_eq!(bad(json!([1])), RejectReason::Malformed);
-        assert_eq!(merge_settings(&current, None).unwrap_err(), RejectReason::Malformed);
+        assert_eq!(
+            merge_settings(&current, None).unwrap_err(),
+            RejectReason::Malformed
+        );
         // Value rules are the desktop's: the merge itself accepts this…
         let s = merge_settings(&current, Some(&json!({ "work_end": "07:00" }))).unwrap();
         // …and `validated` (→ `invalid` on the wire) refuses it.

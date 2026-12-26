@@ -9,7 +9,8 @@ use crate::commands::runs::delete_run_tree;
 use crate::db::Db;
 use crate::runs::sidecar::{
     apply_claude_config_dir, detach_sidecar_process_group, insert_usage_from_result,
-    persist_plan_init_rate_limits, persist_plan_usage, persist_plan_rate_limit_event, resolve_sidecar,
+    persist_plan_init_rate_limits, persist_plan_rate_limit_event, persist_plan_usage,
+    resolve_sidecar,
 };
 use crate::runs::RunRegistry;
 use chrono::{Duration, Utc};
@@ -146,10 +147,12 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
          WHERE 1 = 1",
     );
     if let Some(f) = filter.from.as_ref().filter(|s| !s.is_empty()) {
-        qb.push(" AND substr(u.created_at, 1, 10) >= ").push_bind(f.clone());
+        qb.push(" AND substr(u.created_at, 1, 10) >= ")
+            .push_bind(f.clone());
     }
     if let Some(t) = filter.to.as_ref().filter(|s| !s.is_empty()) {
-        qb.push(" AND substr(u.created_at, 1, 10) <= ").push_bind(t.clone());
+        qb.push(" AND substr(u.created_at, 1, 10) <= ")
+            .push_bind(t.clone());
     }
     if let Some(e) = filter.engine.as_ref().filter(|s| !s.is_empty()) {
         qb.push(" AND u.engine = ").push_bind(e.clone());
@@ -162,7 +165,8 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
             qb.push(" AND u.engine = 'claude' AND u.claude_account_id IS NULL");
         }
         Some(a) => {
-            qb.push(" AND u.engine = 'claude' AND u.claude_account_id = ").push_bind(a.to_string());
+            qb.push(" AND u.engine = 'claude' AND u.claude_account_id = ")
+                .push_bind(a.to_string());
         }
         None => {}
     }
@@ -171,16 +175,13 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
             qb.push(" AND u.engine = 'codex' AND u.codex_account_id IS NULL");
         }
         Some(a) => {
-            qb.push(" AND u.engine = 'codex' AND u.codex_account_id = ").push_bind(a.to_string());
+            qb.push(" AND u.engine = 'codex' AND u.codex_account_id = ")
+                .push_bind(a.to_string());
         }
         None => {}
     }
 
-    let rows = qb
-        .build()
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let rows = qb.build().fetch_all(db).await.map_err(|e| e.to_string())?;
 
     let mut summary = UsageSummary::default();
     let mut all_runs: HashSet<String> = HashSet::new();
@@ -231,14 +232,20 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
         let engine_is_claude = engine == "claude";
         let engine_is_codex = engine == "codex";
         daily.entry(date).or_default().add(total, cost, &run_key);
-        by_engine.entry(engine).or_default().add(total, cost, &run_key);
+        by_engine
+            .entry(engine)
+            .or_default()
+            .add(total, cost, &run_key);
         let proj_key = project_id.clone().unwrap_or_else(|| "__none".to_string());
         let proj_entry = by_project
             .entry(proj_key)
             .or_insert_with(|| (project_name.clone(), Bucket::default()));
         proj_entry.1.add(total, cost, &run_key);
         let model_key = model.clone().unwrap_or_else(|| "__unknown".to_string());
-        by_model.entry(model_key).or_default().add(total, cost, &run_key);
+        by_model
+            .entry(model_key)
+            .or_default()
+            .add(total, cost, &run_key);
         if engine_is_claude {
             let account_id: Option<String> = row.get("claude_account_id");
             let account_label: Option<String> = row.get("account_label");
@@ -296,7 +303,11 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
     let mut by_model: Vec<ModelStat> = by_model
         .into_iter()
         .map(|(model, b)| ModelStat {
-            model: if model == "__unknown" { None } else { Some(model) },
+            model: if model == "__unknown" {
+                None
+            } else {
+                Some(model)
+            },
             tokens: b.tokens,
             cost: b.cost,
             runs: b.runs.len() as i64,
@@ -357,12 +368,11 @@ pub async fn backfill_usage(db: State<'_, Db>) -> Result<BackfillResult, String>
 
     for row in &runs {
         let run_id: String = row.get("id");
-        let existing: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM run_usage WHERE run_id = ?")
-                .bind(&run_id)
-                .fetch_one(db.inner())
-                .await
-                .unwrap_or(0);
+        let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_usage WHERE run_id = ?")
+            .bind(&run_id)
+            .fetch_one(db.inner())
+            .await
+            .unwrap_or(0);
         if existing > 0 {
             continue;
         }
@@ -381,8 +391,15 @@ pub async fn backfill_usage(db: State<'_, Db>) -> Result<BackfillResult, String>
 
         // Claude logs carry `modelUsage`: record complete per-model turns.
         if engine == "claude" {
-            match backfill_claude_run(db.inner(), &run_id, &project_id, &project_name, &created_at, &content)
-                .await
+            match backfill_claude_run(
+                db.inner(),
+                &run_id,
+                &project_id,
+                &project_name,
+                &created_at,
+                &content,
+            )
+            .await
             {
                 Ok(n) => inserted += n,
                 Err(e) => eprintln!("[usage] backfill of run {run_id} failed: {e}"),
@@ -400,9 +417,7 @@ pub async fn backfill_usage(db: State<'_, Db>) -> Result<BackfillResult, String>
                 continue;
             };
             match v.get("type").and_then(|x| x.as_str()) {
-                Some("system")
-                    if v.get("subtype").and_then(|x| x.as_str()) == Some("init") =>
-                {
+                Some("system") if v.get("subtype").and_then(|x| x.as_str()) == Some("init") => {
                     if let Some(m) = v.get("model").and_then(|x| x.as_str()) {
                         last_model = Some(m.to_string());
                     }
@@ -458,8 +473,15 @@ async fn backfill_claude_run(
     let mut tx = db.begin().await?;
     let mut n = 0;
     for t in &turns {
-        n += mu::insert_turn_rows(&mut tx, &meta, &t.per_model, t.total_cost, t.num_turns, t.duration_ms)
-            .await?;
+        n += mu::insert_turn_rows(
+            &mut tx,
+            &meta,
+            &t.per_model,
+            t.total_cost,
+            t.num_turns,
+            t.duration_ms,
+        )
+        .await?;
     }
     if let Some(b) = &baseline {
         mu::save_baseline(&mut tx, run_id, b).await?;
@@ -633,7 +655,9 @@ async fn load_plan_usage_key(db: &Db, key: &str) -> Result<Option<PlanUsage>, St
         .await
         .map_err(|e| e.to_string())?;
     match stored {
-        Some(json) => serde_json::from_str(&json).map(Some).map_err(|e| e.to_string()),
+        Some(json) => serde_json::from_str(&json)
+            .map(Some)
+            .map_err(|e| e.to_string()),
         None => Ok(None),
     }
 }
@@ -674,7 +698,11 @@ pub struct PlanUsageOverview {
 
 /// Every account of one table (`claude_accounts` | `codex_accounts`), default
 /// first, with the badge of its own snapshot key.
-async fn plan_usage_accounts(db: &Db, table: &str, key_of: fn(Option<&str>) -> String) -> Vec<PlanUsageAccount> {
+async fn plan_usage_accounts(
+    db: &Db,
+    table: &str,
+    key_of: fn(Option<&str>) -> String,
+) -> Vec<PlanUsageAccount> {
     let rows = sqlx::query(&format!(
         "SELECT id, label, is_default FROM {table} ORDER BY is_default DESC, label COLLATE NOCASE ASC"
     ))
@@ -698,8 +726,12 @@ async fn plan_usage_accounts(db: &Db, table: &str, key_of: fn(Option<&str>) -> S
 
 async fn plan_usage_overview(db: &Db) -> PlanUsageOverview {
     let claude_accounts = plan_usage_accounts(db, "claude_accounts", claude_plan_usage_key).await;
-    let codex_accounts =
-        plan_usage_accounts(db, "codex_accounts", crate::commands::codex_accounts::codex_plan_usage_key).await;
+    let codex_accounts = plan_usage_accounts(
+        db,
+        "codex_accounts",
+        crate::commands::codex_accounts::codex_plan_usage_key,
+    )
+    .await;
     let claude_key = default_claude_plan_usage_key(db).await;
     let codex_key = default_codex_plan_usage_key(db).await;
     PlanUsageOverview {
@@ -747,7 +779,14 @@ pub async fn refresh_plan_usage_overview(
         };
         if result.is_err() {
             // The reason may name local paths: log the kind only.
-            tracing::info!(event = "plan_probe_failed", provider = if t == crate::remote::quota::ProbeTarget::Codex { "codex" } else { "claude" });
+            tracing::info!(
+                event = "plan_probe_failed",
+                provider = if t == crate::remote::quota::ProbeTarget::Codex {
+                    "codex"
+                } else {
+                    "claude"
+                }
+            );
         }
     }
     Ok(plan_usage_overview(db).await)
@@ -780,16 +819,17 @@ pub async fn probe_claude_plan_usage(
         .map_err(|e| e.to_string())?;
     let sidecar_path = setting_value(&rows, "sidecar_path");
 
-    let cwd: String = sqlx::query_scalar("SELECT path FROM projects ORDER BY created_at DESC LIMIT 1")
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| {
-            std::env::current_dir()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| ".".to_string())
-        });
+    let cwd: String =
+        sqlx::query_scalar("SELECT path FROM projects ORDER BY created_at DESC LIMIT 1")
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                std::env::current_dir()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| ".".to_string())
+            });
 
     // Managed node + claude, held until the probe process is killed below.
     let launch = resolve_sidecar(app, crate::engines::Engine::Claude, &sidecar_path)?;
@@ -806,7 +846,10 @@ pub async fn probe_claude_plan_usage(
     let Some(claim) = crate::plan_probe::claim(&plan_usage_key, forced) else {
         return load_plan_usage_key(db, &plan_usage_key).await;
     };
-    apply_claude_config_dir(&mut cmd, claude_account.as_ref().map(|a| a.config_dir.as_str()));
+    apply_claude_config_dir(
+        &mut cmd,
+        claude_account.as_ref().map(|a| a.config_dir.as_str()),
+    );
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -821,7 +864,10 @@ pub async fn probe_claude_plan_usage(
         child.id(),
     );
     let mut stdin = child.stdin.take().ok_or("usage probe stdin unavailable")?;
-    let stdout = child.stdout.take().ok_or("usage probe stdout unavailable")?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("usage probe stdout unavailable")?;
     let mut lines = BufReader::new(stdout).lines();
 
     let probe = serde_json::json!({
@@ -832,7 +878,10 @@ pub async fn probe_claude_plan_usage(
         .write_all(format!("{}\n", probe).as_bytes())
         .await
         .map_err(|e| format!("write usage probe: {}", e))?;
-    stdin.flush().await.map_err(|e| format!("flush usage probe: {}", e))?;
+    stdin
+        .flush()
+        .await
+        .map_err(|e| format!("flush usage probe: {}", e))?;
 
     let db_pool = db.clone();
     let read_usage = async {
@@ -847,10 +896,16 @@ pub async fn probe_claude_plan_usage(
                             .get("rate_limits_available")
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false)
-                            && usage.get("rate_limits").and_then(|v| v.as_object()).is_some()
+                            && usage
+                                .get("rate_limits")
+                                .and_then(|v| v.as_object())
+                                .is_some()
                         {
                             if persist_plan_usage(&db_pool, &plan_usage_key, usage).await {
-                                let _ = app.emit("plan_usage_updated", serde_json::json!({ "source": "probe" }));
+                                let _ = app.emit(
+                                    "plan_usage_updated",
+                                    serde_json::json!({ "source": "probe" }),
+                                );
                                 return Ok(true);
                             }
                         }
@@ -858,13 +913,19 @@ pub async fn probe_claude_plan_usage(
                 }
                 Some("system") => {
                     if persist_plan_init_rate_limits(&db_pool, &plan_usage_key, &value).await {
-                        let _ = app.emit("plan_usage_updated", serde_json::json!({ "source": "probe" }));
+                        let _ = app.emit(
+                            "plan_usage_updated",
+                            serde_json::json!({ "source": "probe" }),
+                        );
                         return Ok(true);
                     }
                 }
                 Some("rate_limit_event") => {
                     if persist_plan_rate_limit_event(&db_pool, &plan_usage_key, &value).await {
-                        let _ = app.emit("plan_usage_updated", serde_json::json!({ "source": "probe" }));
+                        let _ = app.emit(
+                            "plan_usage_updated",
+                            serde_json::json!({ "source": "probe" }),
+                        );
                         return Ok(true);
                     }
                 }
@@ -916,10 +977,11 @@ pub async fn refresh_codex_plan_usage(
 /// The accounts a full Codex refresh probes: each managed account, or the
 /// global login (`None`) when there is none.
 async fn codex_probe_accounts(db: &Db) -> Vec<Option<String>> {
-    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM codex_accounts ORDER BY is_default DESC, created_at")
-        .fetch_all(db)
-        .await
-        .unwrap_or_default();
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM codex_accounts ORDER BY is_default DESC, created_at")
+            .fetch_all(db)
+            .await
+            .unwrap_or_default();
     if ids.is_empty() {
         vec![None]
     } else {
@@ -929,7 +991,11 @@ async fn codex_probe_accounts(db: &Db) -> Vec<Option<String>> {
 
 /// [`probe_codex_account_plan_usage`] on the default account (Remote Control's
 /// quota refresh).
-pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db, forced: bool) -> Result<Option<PlanUsage>, String> {
+pub async fn probe_codex_plan_usage(
+    app: &AppHandle,
+    db: &Db,
+    forced: bool,
+) -> Result<Option<PlanUsage>, String> {
     probe_codex_account_plan_usage(app, db, None, forced).await
 }
 
@@ -962,16 +1028,17 @@ pub async fn probe_codex_account_plan_usage(
         .map_err(|e| e.to_string())?;
     let codex_sidecar_path = setting_value(&rows, "codex_sidecar_path");
 
-    let cwd: String = sqlx::query_scalar("SELECT path FROM projects ORDER BY created_at DESC LIMIT 1")
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| {
-            std::env::current_dir()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|_| ".".to_string())
-        });
+    let cwd: String =
+        sqlx::query_scalar("SELECT path FROM projects ORDER BY created_at DESC LIMIT 1")
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                std::env::current_dir()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| ".".to_string())
+            });
 
     // Managed node + codex, held until the probe process is killed below.
     let launch = resolve_sidecar(app, crate::engines::Engine::Codex, &codex_sidecar_path)?;
@@ -979,7 +1046,10 @@ pub async fn probe_codex_account_plan_usage(
     let mut cmd = launch.command();
     cmd.current_dir(&cwd);
     cmd.env("DEVDY_CODEX_USAGE_PROBE", "1");
-    crate::commands::codex_app_server::apply_codex_home(&mut cmd, account.as_ref().map(|a| a.codex_home.as_path()));
+    crate::commands::codex_app_server::apply_codex_home(
+        &mut cmd,
+        account.as_ref().map(|a| a.codex_home.as_path()),
+    );
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -993,7 +1063,10 @@ pub async fn probe_codex_account_plan_usage(
         crate::procs::ProcSpec::new(crate::procs::ProcKind::Probe, "Usage check (codex)"),
         child.id(),
     );
-    let stdout = child.stdout.take().ok_or("codex usage probe stdout unavailable")?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("codex usage probe stdout unavailable")?;
     let mut lines = BufReader::new(stdout).lines();
 
     let db_pool = db.clone();
@@ -1005,7 +1078,13 @@ pub async fn probe_codex_account_plan_usage(
             match value.get("type").and_then(|v| v.as_str()) {
                 Some("_devdy_usage") => {
                     if let Some(rl) = value.get("usage").and_then(|u| u.get("rate_limits")) {
-                        if accounts::persist_codex_account_plan_usage(&db_pool, account_id.as_deref(), rl).await {
+                        if accounts::persist_codex_account_plan_usage(
+                            &db_pool,
+                            account_id.as_deref(),
+                            rl,
+                        )
+                        .await
+                        {
                             let _ = app.emit(
                                 "plan_usage_updated",
                                 serde_json::json!({ "provider": "codex", "account_id": account_id, "source": "probe" }),
@@ -1021,7 +1100,9 @@ pub async fn probe_codex_account_plan_usage(
                         .get("error")
                         .and_then(|v| v.as_str())
                         .unwrap_or("codex usage probe failed");
-                    if value.get("code").and_then(|c| c.as_str()) == Some(accounts::ERR_NOT_LOGGED_IN) {
+                    if value.get("code").and_then(|c| c.as_str())
+                        == Some(accounts::ERR_NOT_LOGGED_IN)
+                    {
                         if let Some(id) = account_id.as_deref() {
                             accounts::mark_codex_account_needs_login(&db_pool, id).await;
                         }
@@ -1043,7 +1124,9 @@ pub async fn probe_codex_account_plan_usage(
 
     let result = match outcome {
         Ok(Ok(true)) => load_plan_usage_key(db, &plan_usage_key).await,
-        Ok(Ok(false)) => Err("codex usage probe completed without a fresh usage snapshot".to_string()),
+        Ok(Ok(false)) => {
+            Err("codex usage probe completed without a fresh usage snapshot".to_string())
+        }
         Ok(Err(e)) => Err(e),
         Err(_) => Err("codex usage probe timed out".to_string()),
     };
@@ -1088,7 +1171,10 @@ fn weekly_window(snapshot: &serde_json::Value, stale_secs: i64) -> Option<PlanWi
     let mut best: Option<PlanWindowView> = None;
     for k in ["seven_day", "seven_day_opus", "seven_day_sonnet"] {
         if let Some(v) = plan_window_by_key(k, snapshot, stale_secs) {
-            let better = best.as_ref().map(|b| v.utilization > b.utilization).unwrap_or(true);
+            let better = best
+                .as_ref()
+                .map(|b| v.utilization > b.utilization)
+                .unwrap_or(true);
             if better {
                 best = Some(v);
             }
@@ -1097,13 +1183,27 @@ fn weekly_window(snapshot: &serde_json::Value, stale_secs: i64) -> Option<PlanWi
     best
 }
 
-fn plan_window_by_key(key: &str, snapshot: &serde_json::Value, stale_secs: i64) -> Option<PlanWindowView> {
-    if !snapshot.get("rate_limits_available").and_then(|v| v.as_bool()).unwrap_or(false) {
+fn plan_window_by_key(
+    key: &str,
+    snapshot: &serde_json::Value,
+    stale_secs: i64,
+) -> Option<PlanWindowView> {
+    if !snapshot
+        .get("rate_limits_available")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         return None;
     }
     let w = snapshot.get("windows").and_then(|w| w.get(key))?;
-    let resets_at = w.get("resets_at").and_then(|v| v.as_str()).map(|s| s.to_string());
-    let status = w.get("status").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let resets_at = w
+        .get("resets_at")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let status = w
+        .get("status")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
     let captured_at = snapshot
         .get("captured_at")
         .and_then(|v| v.as_str())
@@ -1129,7 +1229,9 @@ fn plan_window_by_key(key: &str, snapshot: &serde_json::Value, stale_secs: i64) 
     let is_stale = captured_at
         .as_deref()
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| now.signed_duration_since(dt.with_timezone(&Utc)) > Duration::seconds(stale_secs.max(1)))
+        .map(|dt| {
+            now.signed_duration_since(dt.with_timezone(&Utc)) > Duration::seconds(stale_secs.max(1))
+        })
         .unwrap_or(true);
     Some(PlanWindowView {
         utilization: util,
@@ -1207,7 +1309,12 @@ fn plan_display_view(
     snapshot: &serde_json::Value,
     stale_secs: i64,
 ) -> Option<(String, PlanWindowView)> {
-    for k in ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"] {
+    for k in [
+        "five_hour",
+        "seven_day",
+        "seven_day_opus",
+        "seven_day_sonnet",
+    ] {
         if let Some(v) = plan_window_by_key(k, snapshot, stale_secs) {
             return Some((window_key_to_period(k).to_string(), v));
         }
@@ -1303,7 +1410,8 @@ fn window_status(view: PlanWindowView) -> PlanWindowStatus {
 
 /// Both windows of a plan snapshot (pure; see [`plan_windows_status`]).
 pub(crate) fn plan_windows_from(plan_json: Option<&str>, stale_secs: i64) -> PlanWindowsStatus {
-    let Some(snapshot) = plan_json.and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok()) else {
+    let Some(snapshot) = plan_json.and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+    else {
         return PlanWindowsStatus::default();
     };
     PlanWindowsStatus {
@@ -1374,9 +1482,15 @@ pub async fn budget_status_for(
         let key: String = row.get("key");
         let value: String = row.get("value");
         match key.as_str() {
-            "budget_5h_percent" => block_5h = value.trim().parse::<i64>().unwrap_or(0).clamp(0, 100),
-            "budget_week_percent" => block_week = value.trim().parse::<i64>().unwrap_or(0).clamp(0, 100),
-            "plan_stale_secs" => stale_secs = value.trim().parse::<i64>().unwrap_or(120).clamp(10, 3600),
+            "budget_5h_percent" => {
+                block_5h = value.trim().parse::<i64>().unwrap_or(0).clamp(0, 100)
+            }
+            "budget_week_percent" => {
+                block_week = value.trim().parse::<i64>().unwrap_or(0).clamp(0, 100)
+            }
+            "plan_stale_secs" => {
+                stale_secs = value.trim().parse::<i64>().unwrap_or(120).clamp(10, 3600)
+            }
             s if s == plan_key => plan_json = Some(value),
             _ => {}
         }
@@ -1395,7 +1509,9 @@ pub async fn budget_status_for(
             // Report the window nearest to (or furthest over) its threshold; a
             // configured window always outranks an unconfigured one.
             let mut report: Option<(i64, &'static str, PlanWindowView)> = None;
-            for (view_opt, threshold, period) in [(five, block_5h, "5h"), (week, block_week, "week")] {
+            for (view_opt, threshold, period) in
+                [(five, block_5h, "5h"), (week, block_week, "week")]
+            {
                 let Some(view) = view_opt else { continue };
                 let util = view.utilization.round() as i64;
                 let blocked = view.status.as_deref() == Some("blocked");
@@ -1404,11 +1520,18 @@ pub async fn budget_status_for(
                     if util >= threshold || blocked {
                         is_over = true;
                     }
-                    if util as f64 >= threshold as f64 * GUARDRAIL_WARN_RATIO || warning_status || blocked {
+                    if util as f64 >= threshold as f64 * GUARDRAIL_WARN_RATIO
+                        || warning_status
+                        || blocked
+                    {
                         is_warning = true;
                     }
                 }
-                let rank = if threshold > 0 { util - threshold } else { util - 1000 };
+                let rank = if threshold > 0 {
+                    util - threshold
+                } else {
+                    util - 1000
+                };
                 let better = report.as_ref().map(|(r, _, _)| rank > *r).unwrap_or(true);
                 if better {
                     report = Some((rank, period, view));
@@ -1556,7 +1679,10 @@ pub async fn turn_codex_account_id(db: &Db, run_id: Option<&str>) -> Option<Stri
             if row.get::<String, _>("status") == "running" {
                 return row.get("codex_account_id");
             }
-            if row.get::<Option<String>, _>("session_id").is_some_and(|s| !s.trim().is_empty()) {
+            if row
+                .get::<Option<String>, _>("session_id")
+                .is_some_and(|s| !s.trim().is_empty())
+            {
                 return row.get("codex_account_origin");
             }
         }
@@ -1639,14 +1765,32 @@ mod account_stats_tests {
     #[tokio::test]
     async fn a_running_turn_is_gated_on_its_own_account_else_the_default() {
         let db = db().await;
-        sqlx::query("UPDATE claude_accounts SET is_default = (id = 'a2')").execute(&db).await.unwrap();
-        sqlx::query("UPDATE runs SET status = 'running' WHERE id = 'r1'").execute(&db).await.unwrap();
+        sqlx::query("UPDATE claude_accounts SET is_default = (id = 'a2')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE runs SET status = 'running' WHERE id = 'r1'")
+            .execute(&db)
+            .await
+            .unwrap();
         // Running on a1 (spawned before the default moved): a1.
-        assert_eq!(turn_claude_account_id(&db, Some("r1")).await.as_deref(), Some("a1"));
+        assert_eq!(
+            turn_claude_account_id(&db, Some("r1")).await.as_deref(),
+            Some("a1")
+        );
         // Idle: its next turn spawns on the default, whatever it used before.
-        sqlx::query("UPDATE runs SET status = 'done' WHERE id = 'r1'").execute(&db).await.unwrap();
-        assert_eq!(turn_claude_account_id(&db, Some("r1")).await.as_deref(), Some("a2"));
-        assert_eq!(turn_claude_account_id(&db, None).await.as_deref(), Some("a2"));
+        sqlx::query("UPDATE runs SET status = 'done' WHERE id = 'r1'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            turn_claude_account_id(&db, Some("r1")).await.as_deref(),
+            Some("a2")
+        );
+        assert_eq!(
+            turn_claude_account_id(&db, None).await.as_deref(),
+            Some("a2")
+        );
     }
 
     #[tokio::test]
@@ -1667,7 +1811,14 @@ mod account_stats_tests {
         let split: Vec<(Option<&str>, Option<&str>, i64, i64)> = all
             .by_account
             .iter()
-            .map(|a| (a.account_id.as_deref(), a.account_label.as_deref(), a.tokens, a.runs))
+            .map(|a| {
+                (
+                    a.account_id.as_deref(),
+                    a.account_label.as_deref(),
+                    a.tokens,
+                    a.runs,
+                )
+            })
             .collect();
         assert_eq!(
             split,
@@ -1678,15 +1829,27 @@ mod account_stats_tests {
             ]
         );
 
-        let a1 = usage_stats(&db, &StatsFilter { account_id: Some("a1".into()), ..Default::default() })
-            .await
-            .unwrap();
+        let a1 = usage_stats(
+            &db,
+            &StatsFilter {
+                account_id: Some("a1".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(a1.summary.total_tokens, 150);
 
         // "No account" is Claude-only: codex usage never lands there.
-        let none = usage_stats(&db, &StatsFilter { account_id: Some(NO_ACCOUNT.into()), ..Default::default() })
-            .await
-            .unwrap();
+        let none = usage_stats(
+            &db,
+            &StatsFilter {
+                account_id: Some(NO_ACCOUNT.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(none.summary.total_tokens, 7);
     }
 
@@ -1710,23 +1873,50 @@ mod account_stats_tests {
         let split: Vec<(Option<&str>, Option<&str>, i64)> = all
             .by_codex_account
             .iter()
-            .map(|a| (a.account_id.as_deref(), a.account_label.as_deref(), a.tokens))
+            .map(|a| {
+                (
+                    a.account_id.as_deref(),
+                    a.account_label.as_deref(),
+                    a.tokens,
+                )
+            })
             .collect();
         assert_eq!(split, vec![(Some("c1"), Some("Plus"), 40), (None, None, 2)]);
-        assert!(all.by_account.iter().all(|a| a.account_id.as_deref() != Some("c1")));
+        assert!(all
+            .by_account
+            .iter()
+            .all(|a| a.account_id.as_deref() != Some("c1")));
 
-        let c1 = usage_stats(&db, &StatsFilter { codex_account_id: Some("c1".into()), ..Default::default() })
-            .await
-            .unwrap();
+        let c1 = usage_stats(
+            &db,
+            &StatsFilter {
+                codex_account_id: Some("c1".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(c1.summary.total_tokens, 40);
-        let global = usage_stats(&db, &StatsFilter { codex_account_id: Some(NO_ACCOUNT.into()), ..Default::default() })
-            .await
-            .unwrap();
+        let global = usage_stats(
+            &db,
+            &StatsFilter {
+                codex_account_id: Some(NO_ACCOUNT.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(global.summary.total_tokens, 2);
         // A Codex id is not a Claude account filter.
-        let as_claude = usage_stats(&db, &StatsFilter { account_id: Some("c1".into()), ..Default::default() })
-            .await
-            .unwrap();
+        let as_claude = usage_stats(
+            &db,
+            &StatsFilter {
+                account_id: Some("c1".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(as_claude.summary.total_tokens, 0);
     }
 
@@ -1742,13 +1932,24 @@ mod account_stats_tests {
         ] {
             sqlx::query(q).execute(&db).await.unwrap();
         }
-        crate::commands::codex_accounts::persist_codex_account_plan_usage(&db, Some("c1"), &codex_rate_limits(30.0))
-            .await;
-        crate::commands::codex_accounts::persist_codex_account_plan_usage(&db, Some("c2"), &codex_rate_limits(60.0))
-            .await;
+        crate::commands::codex_accounts::persist_codex_account_plan_usage(
+            &db,
+            Some("c1"),
+            &codex_rate_limits(30.0),
+        )
+        .await;
+        crate::commands::codex_accounts::persist_codex_account_plan_usage(
+            &db,
+            Some("c2"),
+            &codex_rate_limits(60.0),
+        )
+        .await;
         let o = plan_usage_overview(&db).await;
-        let cards: Vec<(&str, bool, i64)> =
-            o.codex_accounts.iter().map(|a| (a.id.as_str(), a.active, a.budget.percent)).collect();
+        let cards: Vec<(&str, bool, i64)> = o
+            .codex_accounts
+            .iter()
+            .map(|a| (a.id.as_str(), a.active, a.budget.percent))
+            .collect();
         assert_eq!(cards, vec![("c2", true, 60), ("c1", false, 30)]);
         assert_eq!(o.codex.percent, 60);
         let json = serde_json::to_value(&o).unwrap();
@@ -1775,8 +1976,12 @@ mod account_stats_tests {
         let key_a = crate::commands::codex_accounts::codex_plan_usage_key(Some("ca"));
         assert_eq!(key_a, "plan_usage_codex:ca");
         assert!(
-            crate::commands::codex_sessions::persist_codex_plan_usage_at(&db, &key_a, &codex_rate_limits(95.0))
-                .await
+            crate::commands::codex_sessions::persist_codex_plan_usage_at(
+                &db,
+                &key_a,
+                &codex_rate_limits(95.0)
+            )
+            .await
         );
         assert!(
             crate::commands::codex_accounts::persist_codex_account_plan_usage(
@@ -1788,18 +1993,36 @@ mod account_stats_tests {
         );
 
         let a = budget_status_for(&db, "codex", Some("ca")).await.unwrap();
-        assert_eq!((a.source.as_str(), a.percent, a.is_over), ("plan", 95, true));
+        assert_eq!(
+            (a.source.as_str(), a.percent, a.is_over),
+            ("plan", 95, true)
+        );
         let b = budget_status_for(&db, "codex", Some("cb")).await.unwrap();
         assert_eq!((b.percent, b.is_over), (20, false));
         // The global ~/.codex snapshot is untouched (no data → inactive).
-        assert_eq!(budget_status_for(&db, "codex", None).await.unwrap().source, "disabled");
+        assert_eq!(
+            budget_status_for(&db, "codex", None).await.unwrap().source,
+            "disabled"
+        );
         // A Claude account id never reads a Codex key.
-        assert_eq!(budget_status_for(&db, "claude", Some("ca")).await.unwrap().source, "disabled");
+        assert_eq!(
+            budget_status_for(&db, "claude", Some("ca"))
+                .await
+                .unwrap()
+                .source,
+            "disabled"
+        );
 
-        let err = enforce_budget(&db, "codex", Some("ca"), false).await.unwrap_err();
+        let err = enforce_budget(&db, "codex", Some("ca"), false)
+            .await
+            .unwrap_err();
         assert!(err.starts_with("BUDGET_EXCEEDED"), "{err}");
-        enforce_budget(&db, "codex", Some("cb"), false).await.unwrap();
-        enforce_budget(&db, "codex", Some("ca"), true).await.unwrap();
+        enforce_budget(&db, "codex", Some("cb"), false)
+            .await
+            .unwrap();
+        enforce_budget(&db, "codex", Some("ca"), true)
+            .await
+            .unwrap();
     }
 }
 
@@ -1901,10 +2124,16 @@ mod plan_window_tests {
         .to_string();
         let w = plan_windows_from(Some(&json), 120);
         let five = w.five_hour.expect("5h");
-        assert_eq!((five.percent, five.is_warning, five.is_over), (100, true, true));
+        assert_eq!(
+            (five.percent, five.is_warning, five.is_over),
+            (100, true, true)
+        );
         assert_eq!(five.reset.as_deref(), Some(soon.as_str()));
         let week = w.week.expect("week");
-        assert_eq!((week.percent, week.is_warning, week.is_over), (81, true, false));
+        assert_eq!(
+            (week.percent, week.is_warning, week.is_over),
+            (81, true, false)
+        );
         assert_eq!(w.plan.as_deref(), Some("max"));
         assert!(!five.is_stale);
     }
@@ -1921,10 +2150,21 @@ mod plan_window_tests {
         .to_string();
         let w = plan_windows_from(Some(&json), 120);
         let five = w.five_hour.expect("5h");
-        assert_eq!((five.percent, five.is_warning, five.is_over, five.rolled_over), (0, false, false, true));
+        assert_eq!(
+            (
+                five.percent,
+                five.is_warning,
+                five.is_over,
+                five.rolled_over
+            ),
+            (0, false, false, true)
+        );
         assert!(w.week.is_none());
         assert_eq!(plan_windows_from(None, 120), PlanWindowsStatus::default());
-        assert_eq!(plan_windows_from(Some("not json"), 120), PlanWindowsStatus::default());
+        assert_eq!(
+            plan_windows_from(Some("not json"), 120),
+            PlanWindowsStatus::default()
+        );
         // An API-key session has no plan windows at all.
         let api = serde_json::json!({ "captured_at": now, "rate_limits_available": false, "windows": {} }).to_string();
         assert_eq!(plan_windows_from(Some(&api), 120).five_hour, None);

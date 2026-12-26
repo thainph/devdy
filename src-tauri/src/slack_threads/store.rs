@@ -694,7 +694,14 @@ pub async fn files_of(db: &Db, app_data: &Path, id: &str) -> Result<Vec<SlackFil
 }
 
 /// `(user_id, display_name, real_name, avatar_path, avatar_url, is_bot)`
-type UserRow = (String, Option<String>, Option<String>, Option<String>, Option<String>, i64);
+type UserRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+);
 
 /// A remote URL that is safe to hand to another device: https only, no
 /// credentials in it. Slack avatars / bot icons are public CDN URLs; file
@@ -1076,7 +1083,14 @@ pub async fn self_user_id(db: &Db, team_id: Option<&str>) -> Option<String> {
 pub async fn activity(db: &Db) -> Result<HashMap<String, ThreadActivity>, CodedError> {
     let users: HashMap<(String, String), UserInfo> = sqlx::query_as::<
         _,
-        (String, String, Option<String>, Option<String>, Option<String>, i64),
+        (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+        ),
     >(
         "SELECT team_id, user_id, display_name, real_name, avatar_url, is_bot FROM slack_users",
     )

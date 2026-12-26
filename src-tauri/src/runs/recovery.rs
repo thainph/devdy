@@ -36,7 +36,8 @@ pub const INTERRUPTED_CHANGED_EVENT: &str = "runs:interrupted_changed";
 
 /// Engine-facing follow-up sent to every resumed run (English on purpose: it
 /// goes to the model, not the user).
-pub const RECOVERY_MESSAGE: &str = "Your previous session was interrupted by an unexpected shutdown \
+pub const RECOVERY_MESSAGE: &str =
+    "Your previous session was interrupted by an unexpected shutdown \
 (e.g. power loss). Check the current state first (git status, files you were editing, any \
 half-finished command) and then continue the task.";
 
@@ -140,7 +141,8 @@ pub struct ResumePlan {
 /// A conductor without a session can't carry its workers: they are resumed
 /// on their own instead. Order follows the selection; duplicates are dropped.
 pub fn plan_resume(rows: &[InterruptedRun], selected: &[String]) -> ResumePlan {
-    let by_id: HashMap<&str, &InterruptedRun> = rows.iter().map(|r| (r.run_id.as_str(), r)).collect();
+    let by_id: HashMap<&str, &InterruptedRun> =
+        rows.iter().map(|r| (r.run_id.as_str(), r)).collect();
     let chosen: HashSet<&str> = selected.iter().map(String::as_str).collect();
     // Conductors that will carry their workers.
     let carriers: HashSet<&str> = selected
@@ -172,7 +174,11 @@ pub fn plan_resume(rows: &[InterruptedRun], selected: &[String]) -> ResumePlan {
             }
             continue;
         };
-        if row.conductor_run_id.as_deref().is_some_and(|c| carriers.contains(c)) {
+        if row
+            .conductor_run_id
+            .as_deref()
+            .is_some_and(|c| carriers.contains(c))
+        {
             continue; // resumed with its conductor
         }
         if !row.resumable {
@@ -190,7 +196,11 @@ pub fn plan_resume(rows: &[InterruptedRun], selected: &[String]) -> ResumePlan {
                 }
             }
         }
-        plan.groups.push(ResumeGroup { lead: id.to_string(), workers, workers_not_resumable });
+        plan.groups.push(ResumeGroup {
+            lead: id.to_string(),
+            workers,
+            workers_not_resumable,
+        });
     }
     plan
 }
@@ -198,11 +208,14 @@ pub fn plan_resume(rows: &[InterruptedRun], selected: &[String]) -> ResumePlan {
 /// The runs a dismiss of `selected` marks: each selected interrupted run, plus
 /// the interrupted workers of a selected conductor. Deduplicated, in order.
 pub fn dismiss_targets(rows: &[InterruptedRun], selected: &[String]) -> Vec<String> {
-    let by_id: HashMap<&str, &InterruptedRun> = rows.iter().map(|r| (r.run_id.as_str(), r)).collect();
+    let by_id: HashMap<&str, &InterruptedRun> =
+        rows.iter().map(|r| (r.run_id.as_str(), r)).collect();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for id in selected {
-        let Some(row) = by_id.get(id.as_str()) else { continue };
+        let Some(row) = by_id.get(id.as_str()) else {
+            continue;
+        };
         for target in std::iter::once(&row.run_id).chain(row.worker_ids.iter()) {
             if by_id.contains_key(target.as_str()) && seen.insert(target.clone()) {
                 out.push(target.clone());
@@ -216,7 +229,11 @@ pub fn dismiss_targets(rows: &[InterruptedRun], selected: &[String]) -> Vec<Stri
 /// happened to its workers. Empty lists are left out.
 pub fn conductor_message(results: &[ResumeResult]) -> String {
     let list = |outcome: ResumeOutcome| -> Vec<&str> {
-        results.iter().filter(|r| r.outcome == outcome).map(|r| r.run_id.as_str()).collect()
+        results
+            .iter()
+            .filter(|r| r.outcome == outcome)
+            .map(|r| r.run_id.as_str())
+            .collect()
     };
     let (resumed, not_resumable, capped, failed) = (
         list(ResumeOutcome::Resumed),
@@ -227,7 +244,8 @@ pub fn conductor_message(results: &[ResumeResult]) -> String {
     if results.is_empty() {
         return RECOVERY_MESSAGE.to_string();
     }
-    let mut msg = format!("{RECOVERY_MESSAGE}\n\nYour workers were interrupted by the same shutdown.");
+    let mut msg =
+        format!("{RECOVERY_MESSAGE}\n\nYour workers were interrupted by the same shutdown.");
     if !resumed.is_empty() {
         msg.push_str(&format!(
             "\n- Resumed (told to check their state and continue): {}",
@@ -267,7 +285,10 @@ pub struct WorkerStatus {
 /// Whether timestamp `a` is later than `b` (RFC 3339 compared as instants,
 /// anything else as text).
 fn later_than(a: &str, b: &str) -> bool {
-    match (chrono::DateTime::parse_from_rfc3339(a), chrono::DateTime::parse_from_rfc3339(b)) {
+    match (
+        chrono::DateTime::parse_from_rfc3339(a),
+        chrono::DateTime::parse_from_rfc3339(b),
+    ) {
         (Ok(a), Ok(b)) => a > b,
         _ => a > b,
     }
@@ -278,7 +299,10 @@ fn later_than(a: &str, b: &str) -> bool {
 /// that finished or changed since it was interrupted (`interrupted_at`) — it
 /// heard nothing of them meanwhile, the wake path skips interrupted
 /// conductors. None when it has no workers.
-pub fn worker_status_note(workers: &[WorkerStatus], interrupted_at: Option<&str>) -> Option<String> {
+pub fn worker_status_note(
+    workers: &[WorkerStatus],
+    interrupted_at: Option<&str>,
+) -> Option<String> {
     if workers.is_empty() {
         return None;
     }
@@ -303,14 +327,21 @@ pub fn worker_status_note(workers: &[WorkerStatus], interrupted_at: Option<&str>
         }
     }
     if !changed.is_empty() {
-        note.push_str(&format!("\nFinished or changed since you were interrupted: {}", changed.join(", ")));
+        note.push_str(&format!(
+            "\nFinished or changed since you were interrupted: {}",
+            changed.join(", ")
+        ));
     }
     note.push_str("\nUse session_list / session_read to check on them before continuing.");
     Some(note)
 }
 
 /// [`worker_status_note`] for `conductor_run_id`, read from the DB now.
-pub async fn conductor_status_note(db: &Db, conductor_run_id: &str, interrupted_at: Option<&str>) -> Option<String> {
+pub async fn conductor_status_note(
+    db: &Db,
+    conductor_run_id: &str,
+    interrupted_at: Option<&str>,
+) -> Option<String> {
     let rows = sqlx::query(
         "SELECT id, COALESCE(NULLIF(TRIM(title), ''), NULLIF(TRIM(ref_title), '')) AS title, status, finished_at
          FROM runs WHERE conductor_run_id = ? AND role = 'worker' ORDER BY created_at, id",
@@ -336,12 +367,14 @@ pub async fn conductor_status_note(db: &Db, conductor_run_id: &str, interrupted_
 /// (`commands::runs::resume_run_with`) and `send_user_message_inner` appends
 /// the worker status report to that next message — recovery's own message,
 /// or what the user typed in the composer.
-static PENDING_STATUS_NOTES: std::sync::Mutex<Option<HashMap<String, Option<String>>>> = std::sync::Mutex::new(None);
+static PENDING_STATUS_NOTES: std::sync::Mutex<Option<HashMap<String, Option<String>>>> =
+    std::sync::Mutex::new(None);
 
 /// Remember that `run_id` was just resumed out of `interrupted` at `interrupted_at`.
 pub fn note_resumed_from_interrupted(run_id: &str, interrupted_at: Option<String>) {
     if let Ok(mut map) = PENDING_STATUS_NOTES.lock() {
-        map.get_or_insert_with(HashMap::new).insert(run_id.to_string(), interrupted_at);
+        map.get_or_insert_with(HashMap::new)
+            .insert(run_id.to_string(), interrupted_at);
     }
 }
 
@@ -354,7 +387,10 @@ pub async fn take_status_note(db: &Db, run_id: &str) -> Option<String> {
 
 /// Parse `git status --porcelain` into counts.
 fn parse_dirty(porcelain: &str) -> GitDirty {
-    let mut dirty = GitDirty { changed: 0, untracked: 0 };
+    let mut dirty = GitDirty {
+        changed: 0,
+        untracked: 0,
+    };
     for line in porcelain.lines().filter(|l| l.len() > 2) {
         if line.starts_with("??") {
             dirty.untracked += 1;
@@ -376,7 +412,12 @@ pub async fn list_interrupted_runs_inner(db: &Db) -> Result<Vec<InterruptedRun>,
     for cwd in cwds {
         probes.spawn(async move {
             let out = if std::path::Path::new(&cwd).is_dir() {
-                crate::remote::forwarder::git_probe(&cwd, &["status", "--porcelain"], GIT_DIRTY_TIMEOUT).await
+                crate::remote::forwarder::git_probe(
+                    &cwd,
+                    &["status", "--porcelain"],
+                    GIT_DIRTY_TIMEOUT,
+                )
+                .await
             } else {
                 None
             };
@@ -441,7 +482,10 @@ pub async fn interrupted_rows(db: &Db) -> Result<Vec<InterruptedRun>, String> {
     let mut children: HashMap<String, Vec<String>> = HashMap::new();
     for r in &out {
         if let Some(c) = &r.conductor_run_id {
-            children.entry(c.clone()).or_default().push(r.run_id.clone());
+            children
+                .entry(c.clone())
+                .or_default()
+                .push(r.run_id.clone());
         }
     }
     for r in &mut out {
@@ -455,7 +499,10 @@ pub async fn interrupted_rows(db: &Db) -> Result<Vec<InterruptedRun>, String> {
 /// Mark the selected interrupted runs (and the interrupted workers of selected
 /// conductors) `cancelled`, as a user stop would have; their conductor
 /// sessions close the same way. Returns the dismissed run ids.
-pub async fn dismiss_interrupted_runs_inner(db: &Db, run_ids: &[String]) -> Result<Vec<String>, String> {
+pub async fn dismiss_interrupted_runs_inner(
+    db: &Db,
+    run_ids: &[String],
+) -> Result<Vec<String>, String> {
     // Not while a recovery is resuming these runs; the rows (and each update,
     // `AND status = 'interrupted'`) are read under the lock, so a run taken up
     // meanwhile is skipped.
@@ -464,12 +511,14 @@ pub async fn dismiss_interrupted_runs_inner(db: &Db, run_ids: &[String]) -> Resu
     let targets = dismiss_targets(&rows, run_ids);
     let mut dismissed = Vec::new();
     for id in targets {
-        let n = sqlx::query("UPDATE runs SET status = 'cancelled' WHERE id = ? AND status = 'interrupted'")
-            .bind(&id)
-            .execute(db)
-            .await
-            .map_err(|e| e.to_string())?
-            .rows_affected();
+        let n = sqlx::query(
+            "UPDATE runs SET status = 'cancelled' WHERE id = ? AND status = 'interrupted'",
+        )
+        .bind(&id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
         sqlx::query("UPDATE conductor_sessions SET status = 'cancelled' WHERE id = ? AND status = 'interrupted'")
             .bind(&id)
             .execute(db)
@@ -498,20 +547,27 @@ pub async fn resume_interrupted_runs_inner(
     // workers the first call already took up.
     let _recovery = RECOVERY_LOCK.lock().await;
     let rows = interrupted_rows(db).await?;
-    let by_id: HashMap<&str, &InterruptedRun> = rows.iter().map(|r| (r.run_id.as_str(), r)).collect();
+    let by_id: HashMap<&str, &InterruptedRun> =
+        rows.iter().map(|r| (r.run_id.as_str(), r)).collect();
     let plan = plan_resume(&rows, run_ids);
     let mut report = ResumeReport::default();
-    let result = |run_id: &str, (outcome, error): (ResumeOutcome, Option<String>), conductor_run_id: Option<&str>| ResumeResult {
+    let result = |run_id: &str,
+                  (outcome, error): (ResumeOutcome, Option<String>),
+                  conductor_run_id: Option<&str>| ResumeResult {
         run_id: run_id.to_string(),
         outcome,
         conductor_run_id: conductor_run_id.map(str::to_string),
         error,
     };
     for id in &plan.not_interrupted {
-        report.results.push(result(id, (ResumeOutcome::NotInterrupted, None), None));
+        report
+            .results
+            .push(result(id, (ResumeOutcome::NotInterrupted, None), None));
     }
     for id in &plan.not_resumable {
-        report.results.push(result(id, (ResumeOutcome::NotResumable, None), None));
+        report
+            .results
+            .push(result(id, (ResumeOutcome::NotResumable, None), None));
     }
 
     for group in plan.groups {
@@ -524,12 +580,16 @@ pub async fn resume_interrupted_runs_inner(
                 Some(parent) => {
                     let _start_guard = conductor.lock_worker_start().await;
                     if worker_slot_free(db, conductor, parent).await {
-                        resume_if_interrupted(app, db, registry, lead, RECOVERY_MESSAGE.to_string()).await
+                        resume_if_interrupted(app, db, registry, lead, RECOVERY_MESSAGE.to_string())
+                            .await
                     } else {
                         (ResumeOutcome::CapReached, None)
                     }
                 }
-                None => resume_if_interrupted(app, db, registry, lead, RECOVERY_MESSAGE.to_string()).await,
+                None => {
+                    resume_if_interrupted(app, db, registry, lead, RECOVERY_MESSAGE.to_string())
+                        .await
+                }
             };
             report.results.push(result(lead, outcome, None));
             continue;
@@ -539,17 +599,24 @@ pub async fn resume_interrupted_runs_inner(
         // finishes meanwhile does not wake it (the wake path skips interrupted
         // conductors): it always gets the recovery message, and its message
         // tells it to check on workers that may already be done.
-        let launch = match crate::conductor::commands::ensure_conductor_launch(db, conductor, lead).await {
-            Ok(Some(launch)) => launch,
-            Ok(None) => {
-                report.results.push(result(lead, (ResumeOutcome::Failed, Some("not a conductor".to_string())), None));
-                continue;
-            }
-            Err(e) => {
-                report.results.push(result(lead, (ResumeOutcome::Failed, Some(e)), None));
-                continue;
-            }
-        };
+        let launch =
+            match crate::conductor::commands::ensure_conductor_launch(db, conductor, lead).await {
+                Ok(Some(launch)) => launch,
+                Ok(None) => {
+                    report.results.push(result(
+                        lead,
+                        (ResumeOutcome::Failed, Some("not a conductor".to_string())),
+                        None,
+                    ));
+                    continue;
+                }
+                Err(e) => {
+                    report
+                        .results
+                        .push(result(lead, (ResumeOutcome::Failed, Some(e)), None));
+                    continue;
+                }
+            };
         let mut worker_results = Vec::new();
         for w in &group.workers {
             let _start_guard = conductor.lock_worker_start().await;
@@ -621,7 +688,9 @@ static RECOVERY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(())
 pub fn classify(r: Result<(), String>) -> (ResumeOutcome, Option<String>) {
     match r {
         Ok(()) => (ResumeOutcome::Resumed, None),
-        Err(e) if crate::commands::runs::is_already_active(&e) => (ResumeOutcome::NotInterrupted, None),
+        Err(e) if crate::commands::runs::is_already_active(&e) => {
+            (ResumeOutcome::NotInterrupted, None)
+        }
         Err(e) => (ResumeOutcome::Failed, Some(e)),
     }
 }
@@ -652,14 +721,16 @@ async fn resume_if_interrupted(
 async fn worker_slot_free(db: &Db, conductor: &ConductorState, conductor_run_id: &str) -> bool {
     let max = match conductor.session(conductor_run_id) {
         Some(s) => s.max_workers,
-        None => sqlx::query_scalar::<_, i64>("SELECT max_workers FROM conductor_sessions WHERE id = ?")
-            .bind(conductor_run_id)
-            .fetch_optional(db)
-            .await
-            .ok()
-            .flatten()
-            .map(|m| m.max(1) as usize)
-            .unwrap_or(crate::conductor::DEFAULT_MAX_WORKERS),
+        None => {
+            sqlx::query_scalar::<_, i64>("SELECT max_workers FROM conductor_sessions WHERE id = ?")
+                .bind(conductor_run_id)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten()
+                .map(|m| m.max(1) as usize)
+                .unwrap_or(crate::conductor::DEFAULT_MAX_WORKERS)
+        }
     };
     running_workers(db, conductor_run_id).await.unwrap_or(0) < max
 }
@@ -683,7 +754,13 @@ async fn running_workers(db: &Db, conductor_run_id: &str) -> Result<usize, Strin
 
 /// Resume one run and send it `message` — the Conductor's follow-up path
 /// (`resume_run_with` then `send_user_message_inner`). Counts as user activity.
-async fn resume_one(app: &AppHandle, db: &Db, registry: &RunRegistry, run_id: &str, message: String) -> Result<(), String> {
+async fn resume_one(
+    app: &AppHandle,
+    db: &Db,
+    registry: &RunRegistry,
+    run_id: &str,
+    message: String,
+) -> Result<(), String> {
     crate::commands::runs::resume_run_with(
         app.clone(),
         app.state::<Db>(),
@@ -759,8 +836,16 @@ mod tests {
         assert_eq!(
             plan.groups,
             vec![
-                ResumeGroup { lead: "c".into(), workers: ids(&["w1", "w3"]), workers_not_resumable: ids(&["w2"]) },
-                ResumeGroup { lead: "solo".into(), workers: vec![], workers_not_resumable: vec![] },
+                ResumeGroup {
+                    lead: "c".into(),
+                    workers: ids(&["w1", "w3"]),
+                    workers_not_resumable: ids(&["w2"])
+                },
+                ResumeGroup {
+                    lead: "solo".into(),
+                    workers: vec![],
+                    workers_not_resumable: vec![]
+                },
             ]
         );
         assert!(plan.not_resumable.is_empty());
@@ -785,7 +870,11 @@ mod tests {
 
     #[test]
     fn an_unresumable_conductor_lets_its_workers_go_alone() {
-        let rows = vec![run("c", false, None, &["w1", "w2"]), run("w1", true, Some("c"), &[]), run("w2", false, Some("c"), &[])];
+        let rows = vec![
+            run("c", false, None, &["w1", "w2"]),
+            run("w1", true, Some("c"), &[]),
+            run("w2", false, Some("c"), &[]),
+        ];
         let plan = plan_resume(&rows, &ids(&["c"]));
         assert_eq!(plan.not_resumable, ids(&["c", "w2"]));
         assert_eq!(plan.groups.len(), 1);
@@ -794,13 +883,21 @@ mod tests {
 
     #[test]
     fn dismissing_a_conductor_dismisses_its_workers() {
-        assert_eq!(dismiss_targets(&rows(), &ids(&["c", "w1", "nope", "solo"])), ids(&["c", "w1", "w2", "w3", "solo"]));
+        assert_eq!(
+            dismiss_targets(&rows(), &ids(&["c", "w1", "nope", "solo"])),
+            ids(&["c", "w1", "w2", "w3", "solo"])
+        );
         assert_eq!(dismiss_targets(&rows(), &ids(&["w2"])), ids(&["w2"]));
     }
 
     #[test]
     fn the_conductor_message_lists_worker_outcomes() {
-        let r = |id: &str, outcome| ResumeResult { run_id: id.into(), outcome, conductor_run_id: Some("c".into()), error: None };
+        let r = |id: &str, outcome| ResumeResult {
+            run_id: id.into(),
+            outcome,
+            conductor_run_id: Some("c".into()),
+            error: None,
+        };
         let msg = conductor_message(&[
             r("w1", ResumeOutcome::Resumed),
             r("w3", ResumeOutcome::Resumed),
@@ -809,7 +906,9 @@ mod tests {
         ]);
         assert!(msg.starts_with(RECOVERY_MESSAGE));
         assert!(msg.contains("Resumed (told to check their state and continue): w1, w3"));
-        assert!(msg.contains("Not resumable (no saved session; spawn a new worker if the work is still needed): w2"));
+        assert!(msg.contains(
+            "Not resumable (no saved session; spawn a new worker if the work is still needed): w2"
+        ));
         assert!(msg.contains("worker cap reached"));
         assert!(!msg.contains("Failed"));
         assert_eq!(conductor_message(&[]), RECOVERY_MESSAGE);
@@ -838,7 +937,10 @@ mod tests {
         assert!(note.contains("- old (t old): done"));
         assert!(note.contains("- still (t still): interrupted"));
         // 11:00+01:00 is 10:00Z: not after the interruption.
-        assert!(note.contains("Finished or changed since you were interrupted: after, live"), "{note}");
+        assert!(
+            note.contains("Finished or changed since you were interrupted: after, live"),
+            "{note}"
+        );
         assert!(note.contains("session_list / session_read"));
     }
 
@@ -859,7 +961,10 @@ mod tests {
         assert!(note.contains("- w1 (title w1): done"));
         assert!(note.contains("- w2 (title w2): interrupted"));
         assert!(note.contains("- w-done (title w-done): done"));
-        assert!(note.contains("Finished or changed since you were interrupted: w1\n"), "{note}");
+        assert!(
+            note.contains("Finished or changed since you were interrupted: w1\n"),
+            "{note}"
+        );
         assert_eq!(take_status_note(&db, "c").await, None, "taken once");
         // A run without workers gets no report.
         note_resumed_from_interrupted("solo", None);
@@ -872,22 +977,47 @@ mod tests {
         let guard = RECOVERY_LOCK.lock().await;
         let task = tokio::spawn({
             let db = db.clone();
-            async move { dismiss_interrupted_runs_inner(&db, &ids(&["c"])).await.unwrap() }
+            async move {
+                dismiss_interrupted_runs_inner(&db, &ids(&["c"]))
+                    .await
+                    .unwrap()
+            }
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(!task.is_finished(), "dismiss waits for the recovery in progress");
+        assert!(
+            !task.is_finished(),
+            "dismiss waits for the recovery in progress"
+        );
         // Meanwhile the recovery resumed w1.
-        sqlx::query("UPDATE runs SET status = 'running' WHERE id = 'w1'").execute(&db).await.unwrap();
+        sqlx::query("UPDATE runs SET status = 'running' WHERE id = 'w1'")
+            .execute(&db)
+            .await
+            .unwrap();
         drop(guard);
         assert_eq!(task.await.unwrap(), ids(&["c", "w2"]));
-        let w1: String = sqlx::query_scalar("SELECT status FROM runs WHERE id = 'w1'").fetch_one(&db).await.unwrap();
+        let w1: String = sqlx::query_scalar("SELECT status FROM runs WHERE id = 'w1'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
         assert_eq!(w1, "running");
     }
 
     #[test]
     fn porcelain_counts_changed_and_untracked() {
-        assert_eq!(parse_dirty(" M a.rs\n?? b.rs\nA  c.rs\n?? d/\n"), GitDirty { changed: 2, untracked: 2 });
-        assert_eq!(parse_dirty(""), GitDirty { changed: 0, untracked: 0 });
+        assert_eq!(
+            parse_dirty(" M a.rs\n?? b.rs\nA  c.rs\n?? d/\n"),
+            GitDirty {
+                changed: 2,
+                untracked: 2
+            }
+        );
+        assert_eq!(
+            parse_dirty(""),
+            GitDirty {
+                changed: 0,
+                untracked: 0
+            }
+        );
     }
 
     async fn setup() -> Db {
@@ -898,12 +1028,47 @@ mod tests {
             .await
             .unwrap();
         for (id, status, session, role, parent, finished) in [
-            ("c", "interrupted", Some("s-c"), Some("conductor"), None, "2026-01-02"),
-            ("w1", "interrupted", Some("s-w1"), Some("worker"), Some("c"), "2026-01-02"),
-            ("w2", "interrupted", None, Some("worker"), Some("c"), "2026-01-02"),
-            ("w-done", "done", Some("s-done"), Some("worker"), Some("c"), "2026-01-01"),
+            (
+                "c",
+                "interrupted",
+                Some("s-c"),
+                Some("conductor"),
+                None,
+                "2026-01-02",
+            ),
+            (
+                "w1",
+                "interrupted",
+                Some("s-w1"),
+                Some("worker"),
+                Some("c"),
+                "2026-01-02",
+            ),
+            (
+                "w2",
+                "interrupted",
+                None,
+                Some("worker"),
+                Some("c"),
+                "2026-01-02",
+            ),
+            (
+                "w-done",
+                "done",
+                Some("s-done"),
+                Some("worker"),
+                Some("c"),
+                "2026-01-01",
+            ),
             ("solo", "interrupted", Some(" "), None, None, "2026-01-03"),
-            ("other", "cancelled", Some("s-other"), None, None, "2026-01-01"),
+            (
+                "other",
+                "cancelled",
+                Some("s-other"),
+                None,
+                None,
+                "2026-01-01",
+            ),
         ] {
             sqlx::query(
                 "INSERT INTO runs (id, project_id, type, status, engine, created_at, finished_at, session_id, role, conductor_run_id, title)
@@ -943,7 +1108,9 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let n = mark_quit_cancelled(&db, &ids(&["live", "solo"])).await.unwrap();
+        let n = mark_quit_cancelled(&db, &ids(&["live", "solo"]))
+            .await
+            .unwrap();
         assert_eq!(n, 1, "an interrupted run named by mistake is left alone");
         let status = |table: &'static str, id: &'static str| {
             let db = db.clone();
@@ -957,13 +1124,19 @@ mod tests {
         };
         assert_eq!(status("runs", "live").await, "cancelled");
         assert_eq!(status("conductor_sessions", "live").await, "cancelled");
-        assert_eq!(status("runs", "other-build").await, "running", "not this app's live run");
+        assert_eq!(
+            status("runs", "other-build").await,
+            "running",
+            "not this app's live run"
+        );
         assert_eq!(status("runs", "solo").await, "interrupted");
         // The next launch then has nothing of this session to call interrupted.
-        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE id = 'live' AND status = 'running'")
-            .fetch_one(&db)
-            .await
-            .unwrap();
+        let left: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM runs WHERE id = 'live' AND status = 'running'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
         assert_eq!(left, 0);
     }
 
@@ -971,17 +1144,26 @@ mod tests {
     fn a_run_taken_up_elsewhere_is_not_a_failure() {
         assert_eq!(classify(Ok(())), (ResumeOutcome::Resumed, None));
         assert_eq!(
-            classify(Err(format!("{} (resume under way)", crate::commands::runs::RUN_ALREADY_ACTIVE))),
+            classify(Err(format!(
+                "{} (resume under way)",
+                crate::commands::runs::RUN_ALREADY_ACTIVE
+            ))),
             (ResumeOutcome::NotInterrupted, None)
         );
-        assert_eq!(classify(Err("boom".into())), (ResumeOutcome::Failed, Some("boom".into())));
+        assert_eq!(
+            classify(Err("boom".into())),
+            (ResumeOutcome::Failed, Some("boom".into()))
+        );
     }
 
     #[tokio::test]
     async fn the_wake_path_sees_an_interrupted_conductor() {
         let db = setup().await;
         assert!(crate::conductor::tools::conductor_is_interrupted(&db, "c").await);
-        sqlx::query("UPDATE runs SET status = 'running' WHERE id = 'c'").execute(&db).await.unwrap();
+        sqlx::query("UPDATE runs SET status = 'running' WHERE id = 'c'")
+            .execute(&db)
+            .await
+            .unwrap();
         assert!(!crate::conductor::tools::conductor_is_interrupted(&db, "c").await);
         assert!(!crate::conductor::tools::conductor_is_interrupted(&db, "missing").await);
     }
@@ -990,10 +1172,22 @@ mod tests {
     async fn a_worker_resumed_alone_respects_its_conductors_cap() {
         let db = setup().await;
         let cst = ConductorState::new();
-        sqlx::query("UPDATE conductor_sessions SET max_workers = 1 WHERE id = 'c'").execute(&db).await.unwrap();
-        assert!(worker_slot_free(&db, &cst, "c").await, "no worker running yet");
-        sqlx::query("UPDATE runs SET status = 'running' WHERE id = 'w-done'").execute(&db).await.unwrap();
-        assert!(!worker_slot_free(&db, &cst, "c").await, "the one slot is taken");
+        sqlx::query("UPDATE conductor_sessions SET max_workers = 1 WHERE id = 'c'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(
+            worker_slot_free(&db, &cst, "c").await,
+            "no worker running yet"
+        );
+        sqlx::query("UPDATE runs SET status = 'running' WHERE id = 'w-done'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(
+            !worker_slot_free(&db, &cst, "c").await,
+            "the one slot is taken"
+        );
         // No session row: the default cap applies.
         assert!(worker_slot_free(&db, &cst, "unknown").await);
     }
@@ -1002,8 +1196,10 @@ mod tests {
     async fn lists_interrupted_runs_with_their_workers() {
         let db = setup().await;
         let rows = interrupted_rows(&db).await.unwrap();
-        let got: Vec<(&str, bool, Vec<String>)> =
-            rows.iter().map(|r| (r.run_id.as_str(), r.resumable, r.worker_ids.clone())).collect();
+        let got: Vec<(&str, bool, Vec<String>)> = rows
+            .iter()
+            .map(|r| (r.run_id.as_str(), r.resumable, r.worker_ids.clone()))
+            .collect();
         assert_eq!(
             got,
             vec![
@@ -1021,23 +1217,37 @@ mod tests {
     #[tokio::test]
     async fn dismiss_cancels_the_conductor_its_workers_and_its_session() {
         let db = setup().await;
-        let dismissed = dismiss_interrupted_runs_inner(&db, &ids(&["c", "other"])).await.unwrap();
+        let dismissed = dismiss_interrupted_runs_inner(&db, &ids(&["c", "other"]))
+            .await
+            .unwrap();
         assert_eq!(dismissed, ids(&["c", "w1", "w2"]));
         let statuses: Vec<(String, String)> =
-            sqlx::query_as("SELECT id, status FROM runs ORDER BY id").fetch_all(&db).await.unwrap();
+            sqlx::query_as("SELECT id, status FROM runs ORDER BY id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
         let get = |id: &str| statuses.iter().find(|(i, _)| i == id).unwrap().1.clone();
-        assert_eq!((get("c"), get("w1"), get("w2")), ("cancelled".into(), "cancelled".into(), "cancelled".into()));
+        assert_eq!(
+            (get("c"), get("w1"), get("w2")),
+            ("cancelled".into(), "cancelled".into(), "cancelled".into())
+        );
         assert_eq!(get("solo"), "interrupted");
         assert_eq!(get("w-done"), "done");
-        let session: String = sqlx::query_scalar("SELECT status FROM conductor_sessions WHERE id = 'c'")
-            .fetch_one(&db)
-            .await
-            .unwrap();
+        let session: String =
+            sqlx::query_scalar("SELECT status FROM conductor_sessions WHERE id = 'c'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(session, "cancelled");
-        let finished: Option<String> = sqlx::query_scalar("SELECT finished_at FROM runs WHERE id = 'c'")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-        assert_eq!(finished.as_deref(), Some("2026-01-02"), "dismiss keeps when it stopped");
+        let finished: Option<String> =
+            sqlx::query_scalar("SELECT finished_at FROM runs WHERE id = 'c'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(
+            finished.as_deref(),
+            Some("2026-01-02"),
+            "dismiss keeps when it stopped"
+        );
     }
 }

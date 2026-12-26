@@ -57,7 +57,11 @@ pub async fn engines_disk_usage() -> Result<EngineDiskUsage, serde_json::Value> 
         .collect();
     let total: u64 = entries.iter().map(|e| e.current_bytes + e.old_bytes).sum();
     let reclaimable: u64 = entries.iter().map(|e| e.old_bytes).sum();
-    Ok(EngineDiskUsage { total_bytes: total, reclaimable_bytes: reclaimable, engines: entries })
+    Ok(EngineDiskUsage {
+        total_bytes: total,
+        reclaimable_bytes: reclaimable,
+        engines: entries,
+    })
 }
 
 /// Runs GC: removes engine versions no longer leased and older than 14 days.

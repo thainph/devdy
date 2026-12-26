@@ -49,7 +49,8 @@ pub fn login_code(alias: Option<&str>) -> String {
 pub const LOGIN_SLOT: &str = "login";
 /// Public stand-in for the link secret in the login KDF (hex of
 /// `"devdy remote login v1 public key"`). Must match the controller.
-pub const LOGIN_LINK_SECRET: &str = "64657664792072656d6f7465206c6f67696e207631207075626c6963206b6579";
+pub const LOGIN_LINK_SECRET: &str =
+    "64657664792072656d6f7465206c6f67696e207631207075626c6963206b6579";
 /// PBKDF2-HMAC-SHA256 salt and rounds. Must match the controller.
 const PBKDF2_SALT: &[u8] = b"devdy-remote-login-v1";
 pub const PBKDF2_ROUNDS: u32 = 210_000;
@@ -148,7 +149,8 @@ mod tests {
             LOGIN_PSK_VECTOR
         );
     }
-    const LOGIN_PSK_VECTOR: &str = "c2ee56d76cc322ce322e386031f956429595a64a04195e648ba9f27fa070e57f";
+    const LOGIN_PSK_VECTOR: &str =
+        "c2ee56d76cc322ce322e386031f956429595a64a04195e648ba9f27fa070e57f";
 
     #[test]
     fn login_code_appends_the_alias() {

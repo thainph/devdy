@@ -163,7 +163,9 @@ pub fn build_batch_prompt(blocks: &[Block], style_instruction: &str, target: &st
          - If a block is already {target} and contains no Japanese, copy it unchanged.\n"
         ));
     } else {
-        p.push_str(&format!("- If a block is already {target}, copy it unchanged.\n"));
+        p.push_str(&format!(
+            "- If a block is already {target}, copy it unchanged.\n"
+        ));
     }
     p.push_str("- These rules take precedence over the style below.\n");
     p.push_str(style_instruction);
@@ -384,7 +386,10 @@ pub async fn run_translation(
     let (style, target) = if prepared.is_empty() {
         (String::new(), String::new())
     } else {
-        (engine.style_instruction().await, engine.target_language().await)
+        (
+            engine.style_instruction().await,
+            engine.target_language().await,
+        )
     };
 
     let by_block: HashMap<String, usize> = prepared
