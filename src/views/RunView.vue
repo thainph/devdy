@@ -77,9 +77,6 @@ import { mergeContextModel, selectContextModel } from '@/lib/contextLimits'
 import FileTree from '@/components/FileTree.vue'
 import { nativeDropPoint, treeDropTargetAt } from '@/lib/fileTreeDnd'
 import SidePanelStrip from '@/components/sidePanels/SidePanelStrip.vue'
-import { changedFiles } from '@/lib/toolFiles'
-import { bashHistory } from '@/lib/bashHistory'
-import { memoOnTools } from '@/lib/entryCache'
 import WorkerBulkSettingsModal from '@/components/conductor/WorkerBulkSettingsModal.vue'
 import { useConductorStore } from '@/stores/conductor'
 import { useClaudeConnectorsStore } from '@/stores/claudeConnectors'
@@ -388,8 +385,9 @@ const tHasNewer = computed(() => transcriptRef.value?.hasNewer.value ?? false)
 const tLive = computed(() => transcriptRef.value?.live.value ?? false)
 const tMeta = computed(() => transcriptRef.value?.meta ?? null)
 const HISTORY_PAGE_STEP = TRANSCRIPT_PAGE_STEP
-// Whole-run tool / Bash scans for the side panels (see useRunToolScans).
-const { bashScanEntries, historyBashOffsets, withLiveTools, toolScanEntries } = useRunToolScans({ currentRunId, transcriptRef })
+// Whole-run tool / Bash scans for the side panels: "files changed" and the
+// Bash commands (see useRunToolScans).
+const { historyBashOffsets, sessionChangedFiles, sessionBashCommands } = useRunToolScans({ currentRunId, currentStatus, transcriptRef })
 
 // effectiveEngine is now a computed from currentRun.engine — no extra sync needed.
 
@@ -491,22 +489,6 @@ const {
 
 const { renderText, loadMarkdown } = useMarkdown()
 
-// Entries the "files changed" list is derived from. It must reflect the WHOLE
-// run, not the window currently on screen — otherwise a long conversation
-// silently under-reports what it changed: the backend scans the log and
-// returns the (pruned) tool records, and calls that came in live are added.
-const mentionedFileEntries = computed(() => withLiveTools(toolScanEntries.value))
-// Both derivations only read tool entries: re-run them when one changed, not
-// on every streamed text delta, and hand the side panels the same array
-// (identity) while nothing did.
-const changedFilesOf = memoOnTools(changedFiles)
-const sessionChangedFiles = computed(() => changedFilesOf(mentionedFileEntries.value))
-// The Bash panel's commands: the run's own scan, which keeps the output
-// `get_run_tool_records` strips, plus the calls that came in live.
-const bashHistoryOf = memoOnTools((entries: readonly StreamEntry[], live: boolean) => bashHistory(entries, { live }))
-const sessionBashCommands = computed(() =>
-  bashHistoryOf(withLiveTools(bashScanEntries.value), currentStatus.value === 'running'),
-)
 // Something to show in the transcript pane (else the empty state).
 const showConversation = computed(
   () => tHasStream.value || !!tLegacyText.value || tLoading.value || currentStatus.value === 'running',

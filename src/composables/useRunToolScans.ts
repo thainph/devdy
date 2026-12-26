@@ -2,16 +2,20 @@
 // records behind "files changed", and the Bash / BashOutput records (with their
 // output) behind the Bash commands panel. Refreshed when a turn ends; tool
 // calls that came in live since are added from the transcript.
-import { shallowRef, watch, type Ref, type ShallowRef } from 'vue'
+import { computed, shallowRef, watch, type Ref, type ShallowRef } from 'vue'
 import { useRunsStore } from '@/stores/runs'
 import { parseStreamLogWindow, type StreamEntry } from '@/lib/streamEvents'
 import type { RunTranscript } from '@/lib/runTranscript'
+import { changedFiles } from '@/lib/toolFiles'
+import { bashHistory } from '@/lib/bashHistory'
+import { memoOnTools } from '@/lib/entryCache'
 
 export function useRunToolScans(deps: {
   currentRunId: Readonly<Ref<string | null>>
+  currentStatus: Readonly<Ref<string>>
   transcriptRef: ShallowRef<RunTranscript | null>
 }) {
-  const { currentRunId, transcriptRef } = deps
+  const { currentRunId, currentStatus, transcriptRef } = deps
   const runsStore = useRunsStore()
 
   // Tool entries covering the WHOLE run (not just the loaded window), used only
@@ -82,5 +86,22 @@ export function useRunToolScans(deps: {
     return [...scan.filter((e) => e.kind !== 'tool' || !ids.has(e.id)), ...live]
   }
 
-  return { toolScanEntries, bashScanEntries, historyBashOffsets, withLiveTools }
+  // Entries the "files changed" list is derived from. It must reflect the WHOLE
+  // run, not the window currently on screen — otherwise a long conversation
+  // silently under-reports what it changed: the backend scans the log and
+  // returns the (pruned) tool records, and calls that came in live are added.
+  const mentionedFileEntries = computed(() => withLiveTools(toolScanEntries.value))
+  // Both derivations only read tool entries: re-run them when one changed, not
+  // on every streamed text delta, and hand the side panels the same array
+  // (identity) while nothing did.
+  const changedFilesOf = memoOnTools(changedFiles)
+  const sessionChangedFiles = computed(() => changedFilesOf(mentionedFileEntries.value))
+  // The Bash panel's commands: the run's own scan, which keeps the output
+  // `get_run_tool_records` strips, plus the calls that came in live.
+  const bashHistoryOf = memoOnTools((entries: readonly StreamEntry[], live: boolean) => bashHistory(entries, { live }))
+  const sessionBashCommands = computed(() =>
+    bashHistoryOf(withLiveTools(bashScanEntries.value), currentStatus.value === 'running'),
+  )
+
+  return { toolScanEntries, bashScanEntries, historyBashOffsets, withLiveTools, sessionChangedFiles, sessionBashCommands }
 }
