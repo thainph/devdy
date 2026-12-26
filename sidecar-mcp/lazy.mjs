@@ -138,22 +138,36 @@ const isRequest = (m) => m && typeof m.method === 'string' && m.id !== undefined
 const isNotification = (m) => m && typeof m.method === 'string' && (m.id === undefined || m.id === null)
 const isResponse = (m) => m && m.method === undefined && m.id !== undefined && ('result' in m || 'error' in m)
 
-/** Newline-delimited JSON reader over a stream. */
-function lineReader(stream, onLine) {
-  let buf = ''
+/** Newline-delimited JSON reader over a stream. Each chunk is scanned once:
+ *  only the new chunk is searched for `\n`, and a long line arriving in many
+ *  chunks is joined only when its newline shows up (linear in the input, even
+ *  for multi-MB frames). Returns a function that flushes the unterminated
+ *  rest. Exported for tests. */
+export function lineReader(stream, onLine) {
+  let partial = []
+  const emit = (raw) => {
+    const line = raw.replace(/\r$/, '')
+    if (line.trim()) onLine(line)
+  }
   stream.setEncoding('utf8')
   stream.on('data', (chunk) => {
-    buf += chunk
+    let start = 0
     let nl
-    while ((nl = buf.indexOf('\n')) !== -1) {
-      const line = buf.slice(0, nl).replace(/\r$/, '')
-      buf = buf.slice(nl + 1)
-      if (line.trim()) onLine(line)
+    while ((nl = chunk.indexOf('\n', start)) !== -1) {
+      let line = chunk.slice(start, nl)
+      start = nl + 1
+      if (partial.length) {
+        partial.push(line)
+        line = partial.join('')
+        partial = []
+      }
+      emit(line)
     }
+    if (start < chunk.length) partial.push(chunk.slice(start))
   })
   return () => {
-    const rest = buf.trim()
-    buf = ''
+    const rest = partial.join('').trim()
+    partial = []
     if (rest) onLine(rest)
   }
 }
