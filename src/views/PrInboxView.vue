@@ -39,9 +39,16 @@ import TodoCaptureModal from '@/components/focus/TodoCaptureModal.vue'
 import type { TodoPrefill } from '@/lib/focus'
 import {
   groupPrInbox,
-  isGroupCollapsedByDefault,
   type PrGroup,
 } from '@/lib/prInboxGrouping'
+import {
+  activeFilterChips as prActiveFilterChips,
+  filterOptionLabel as prFilterOptionLabel,
+  isPrGroupCollapsed,
+  prGroupLabel,
+  prTodoPrefill,
+  visiblePrRows,
+} from '@/lib/prInboxHelpers'
 import {
   ambiguousRepoNames,
   applyFilters,
@@ -57,7 +64,6 @@ import {
   normalizeLogin,
   reviewStatusOf,
   BULK_REVIEW_CAP,
-  UNMAPPED_PROJECT_VALUE,
   type PrFilterOption,
 } from '@/lib/prInboxFilters'
 import { useToast } from '@/composables/useToast'
@@ -324,34 +330,14 @@ function clearAllFilters() {
 }
 
 function filterOptionLabel(dimension: PrFilterDimension, o: PrFilterOption): string {
-  if (dimension === 'statuses') return t(`prInbox.status.${o.value}`)
-  if (dimension === 'projects' && o.value === UNMAPPED_PROJECT_VALUE) return t('prInbox.notInDevdyGroup')
-  return o.label
-}
-
-const FILTER_TITLE_KEYS: Record<PrFilterDimension, string> = {
-  projects: 'prInbox.filters.project',
-  authors: 'prInbox.filters.author',
-  accounts: 'prInbox.filters.account',
-  statuses: 'prInbox.filters.status',
+  return prFilterOptionLabel(dimension, o, t)
 }
 
 // Every filter value that currently applies (the summary line under the header).
-const activeFilterChips = computed(() => (Object.keys(FILTER_TITLE_KEYS) as PrFilterDimension[]).flatMap(dimension =>
-  (activeFilters.value[dimension] as string[]).map(value => {
-    const option = filterOptions.value[dimension].find(o => o.value === value)
-    return {
-      key: `${dimension}:${value}`,
-      dimension,
-      value,
-      title: t(FILTER_TITLE_KEYS[dimension]),
-      label: option ? filterOptionLabel(dimension, option) : value,
-    }
-  }),
-))
+const activeFilterChips = computed(() => prActiveFilterChips(activeFilters.value, filterOptions.value, t))
 
 function isCollapsed(group: PrGroup): boolean {
-  return store.collapsedGroups[group.key] ?? isGroupCollapsedByDefault(group)
+  return isPrGroupCollapsed(store.collapsedGroups, group)
 }
 
 function toggleGroup(group: PrGroup) {
@@ -359,9 +345,7 @@ function toggleGroup(group: PrGroup) {
 }
 
 function groupLabel(group: PrGroup): string {
-  if (group.kind === 'unmapped') return t('prInbox.notInDevdyGroup')
-  if (group.kind === 'bots') return t('prInbox.botsGroup')
-  return group.label || t('prInbox.unknownGroup')
+  return prGroupLabel(group, t)
 }
 
 // --- Bots ---------------------------------------------------------------------
@@ -410,11 +394,7 @@ async function copyPrLink(item: PrInboxItem) {
 const todoOpen = ref(false)
 const todoPrefill = ref<TodoPrefill>({})
 function addTodo(item: PrInboxItem) {
-  todoPrefill.value = {
-    text: t('focus.capture.reviewPr', { title: item.title, number: item.number }),
-    projectId: item.project_id,
-    sourceUrl: item.html_url,
-  }
+  todoPrefill.value = prTodoPrefill(item, t)
   todoOpen.value = true
 }
 
@@ -616,14 +596,7 @@ const scrollEl = ref<HTMLElement | null>(null)
 function rowKey(group: PrGroup, item: PrInboxItem): string {
   return `${group.key}:${prKey(item)}`
 }
-const visibleRows = computed(() => {
-  const rows = new Map<string, PrInboxItem>()
-  for (const group of grouped.value.groups) {
-    if (group.kind !== 'all' && isCollapsed(group)) continue
-    for (const item of group.items) rows.set(rowKey(group, item), item)
-  }
-  return rows
-})
+const visibleRows = computed(() => visiblePrRows(grouped.value.groups, isCollapsed, rowKey))
 function rowAction(fn: (item: PrInboxItem) => void) {
   return (key: string) => {
     const item = visibleRows.value.get(key)
