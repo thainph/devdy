@@ -11,8 +11,10 @@
 //! binary would cost more than it saves: by default only runtimes that are
 //! heavy to start (node / npx / bun / deno / python / uv / docker, or a bin
 //! installed under `mcp-packages/`) are wrapped. A per-server override
-//! (`mcp_servers.lazy`: NULL auto, 1 on, 0 off) wins. Built-in servers and HTTP
-//! / SSE servers are never wrapped.
+//! (`mcp_servers.lazy`: NULL auto, 1 on, 0 off) wins. HTTP / SSE servers are
+//! never wrapped. Of the built-ins, `devdy` (sidecar-mcp, ~60 MB, injected into
+//! every run) is always wrapped, its cache keyed by a hash of its own source
+//! ([`builtin_cache_file`]).
 //!
 //! The cache file is named after the server id plus a hash of everything that
 //! shapes the server's answers — command, args (Devdy Browser's per-run endpoint
@@ -120,6 +122,58 @@ fn safe_id(id: &str) -> String {
 
 pub fn cache_file(root: &Path, key: &CacheKey<'_>) -> PathBuf {
     root.join(format!("{}-{}.json", safe_id(key.server_id), key.digest()))
+}
+
+/// Hash of a bundled server's source: every `.mjs` under `dir` (tests, test
+/// fixtures and `node_modules` skipped), by relative path + content. A Devdy
+/// update or a dev edit of the server changes it, so its cached `tools/list`
+/// can never outlive the code that produced it. None when `dir` is unreadable.
+pub fn source_fingerprint(dir: &Path) -> Option<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = e.path();
+            if e.file_type()?.is_dir() {
+                if name != "node_modules" && name != "test-fixtures" && !name.starts_with('.') {
+                    walk(base, &path, out)?;
+                }
+            } else if name.ends_with(".mjs") && !name.starts_with("test-") {
+                let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().into_owned();
+                out.push((rel, path));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(dir, dir, &mut files).ok()?;
+    if files.is_empty() {
+        return None;
+    }
+    files.sort();
+    let mut h = Sha256::new();
+    for (rel, path) in files {
+        let body = std::fs::read(&path).ok()?;
+        h.update(rel.as_bytes());
+        h.update([0u8]);
+        h.update((body.len() as u64).to_le_bytes());
+        h.update(&body);
+    }
+    Some(hex::encode(&h.finalize()[..12]))
+}
+
+/// Cache file of a built-in server (`name` = "devdy"…) whose code is `script`:
+/// keyed by [`source_fingerprint`] of the script's directory. Cache files of
+/// older versions of that server are removed when a new one is first used.
+/// None (= don't wrap) when the source can't be fingerprinted.
+pub fn builtin_cache_file(root: &Path, name: &str, script: &Path) -> Option<PathBuf> {
+    let fp = source_fingerprint(script.parent()?)?;
+    let prefix = format!("builtin_{}", safe_id(name));
+    let file = root.join(format!("{prefix}-{fp}.json"));
+    if !file.exists() {
+        clear_cache_in(root, &prefix);
+    }
+    Some(file)
 }
 
 /// Remove every cache file of a server (edited, reinstalled, deleted).
@@ -238,6 +292,33 @@ mod tests {
         assert!(!f.exists());
         assert!(root.join("other-1.json").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn builtin_cache_follows_the_server_source() {
+        let base = std::env::temp_dir().join(format!("devdy-lazy-builtin-{}", std::process::id()));
+        let src = base.join("sidecar-mcp");
+        let root = base.join("cache");
+        std::fs::create_dir_all(src.join("lib")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let script = src.join("main.mjs");
+        std::fs::write(&script, "a").unwrap();
+        std::fs::write(src.join("lib/x.mjs"), "x").unwrap();
+        std::fs::write(src.join("test-y.mjs"), "t").unwrap();
+
+        let f1 = builtin_cache_file(&root, "devdy", &script).unwrap();
+        assert!(f1.file_name().unwrap().to_string_lossy().starts_with("builtin_devdy-"));
+        std::fs::write(&f1, "{}").unwrap();
+        // Tests don't shape the answers; a stable source keeps the cache.
+        std::fs::write(src.join("test-y.mjs"), "changed").unwrap();
+        assert_eq!(builtin_cache_file(&root, "devdy", &script).unwrap(), f1);
+        assert!(f1.exists());
+        // Any source change (here a lib file) → new file, the old one removed.
+        std::fs::write(src.join("lib/x.mjs"), "y").unwrap();
+        let f2 = builtin_cache_file(&root, "devdy", &script).unwrap();
+        assert_ne!(f1, f2);
+        assert!(!f1.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

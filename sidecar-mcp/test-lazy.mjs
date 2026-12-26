@@ -7,7 +7,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { initSignature, leakedEnvNames, listKey, parseArgs, stable } from './lazy.mjs'
+import { PassThrough } from 'node:stream'
+import { initSignature, leakedEnvNames, lineReader, listKey, parseArgs, stable } from './lazy.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const LAZY = path.join(here, 'lazy.mjs')
@@ -107,6 +108,40 @@ test('helpers: stable keys, list keys, init signature', () => {
   assert.equal(initSignature({ ...INIT, clientInfo: { name: 'x' } }), initSignature(INIT))
   assert.deepEqual(leakedEnvNames(`a ${SECRET} b`, { MY_API_KEY: SECRET, HOME: '/Users/someone' }), ['MY_API_KEY'])
   assert.deepEqual(leakedEnvNames('/Users/someone/x', { HOME: '/Users/someone' }), [])
+})
+
+test('lineReader: multi-MB lines split over many chunks, CRLF, multi-byte chars, unterminated tail', () => {
+  const s = new PassThrough()
+  const lines = []
+  const flush = lineReader(s, (l) => lines.push(l))
+  // An 8 MB frame in 16 KB chunks, a split multi-byte character, then a short line.
+  const big = JSON.stringify({ jsonrpc: '2.0', id: 1, result: { text: 'x'.repeat(8 * 1024 * 1024) + 'é' } })
+  const bytes = Buffer.from(`${big}\r\n{"id":2}\n\n{"id":3}`)
+  const t0 = Date.now()
+  for (let i = 0; i < bytes.length; i += 16 * 1024) s.write(bytes.subarray(i, i + 16 * 1024))
+  s.end()
+  return new Promise((resolve) => s.on('end', resolve)).then(() => {
+    flush()
+    const ms = Date.now() - t0
+    assert.equal(lines.length, 3)
+    assert.equal(lines[0], big, 'CR stripped, line intact')
+    assert.deepEqual(JSON.parse(lines[1]), { id: 2 })
+    assert.deepEqual(JSON.parse(lines[2]), { id: 3 }, 'tail flushed at end')
+    // The old buffer-concat + rescan reader was quadratic here (minutes);
+    // linear scanning takes well under a second.
+    assert.ok(ms < 5000, `took ${ms} ms`)
+  })
+})
+
+test('a multi-MB tools/call request passes through the wrapper', async () => {
+  const dir = tmp()
+  const w = start(dir)
+  await handshake(w)
+  const pad = 'y'.repeat(4 * 1024 * 1024)
+  const call = await w.request('big', 'tools/call', { name: 'echo', arguments: { pad } })
+  assert.equal(call.id, 'big')
+  assert.equal(JSON.parse(call.result.content[0].text).name, 'echo')
+  assert.equal(await close(w), 0)
 })
 
 test('no cache: spawns eagerly, passes through, records the cache without env values', async () => {
