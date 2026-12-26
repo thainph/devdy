@@ -918,7 +918,7 @@ pub(crate) async fn apply_group_to_all_projects_inner(
 mod tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     /// Throwaway project dir for one test, so rule artifacts land somewhere harmless.
     fn temp_project(label: &str) -> PathBuf {
@@ -930,7 +930,7 @@ mod tests {
     }
 
     /// In-memory DB with the real migrations applied, plus one project pointing at `dir`.
-    async fn setup(dir: &PathBuf) -> Db {
+    async fn setup(dir: &Path) -> Db {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -945,7 +945,7 @@ mod tests {
         pool
     }
 
-    async fn add_rule(db: &Db, id: &str, dir: &PathBuf) {
+    async fn add_rule(db: &Db, id: &str, dir: &Path) {
         let source = dir.join(format!("{}.md", id));
         std::fs::write(&source, format!("# {}\n", id)).unwrap();
         sqlx::query(

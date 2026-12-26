@@ -593,22 +593,22 @@ async fn build_pr_markdown(
         .send()
         .await
     {
-            let all = client.all_pages(first_page).await.unwrap_or_default();
-            let human_comments: Vec<_> = all
-                .iter()
-                .filter(|c| !is_bot_user(c.user.login.as_str(), c.user.r#type.as_str()))
-                .collect();
-            if !human_comments.is_empty() {
-                md.push_str("## Comments\n\n");
-                for comment in human_comments {
-                    md.push_str(&format!(
-                        "**{}** ({}): {}\n\n",
-                        comment.user.login.as_str(),
-                        comment.created_at,
-                        comment.body.as_deref().unwrap_or(""),
-                    ));
-                }
+        let all = client.all_pages(first_page).await.unwrap_or_default();
+        let human_comments: Vec<_> = all
+            .iter()
+            .filter(|c| !is_bot_user(c.user.login.as_str(), c.user.r#type.as_str()))
+            .collect();
+        if !human_comments.is_empty() {
+            md.push_str("## Comments\n\n");
+            for comment in human_comments {
+                md.push_str(&format!(
+                    "**{}** ({}): {}\n\n",
+                    comment.user.login.as_str(),
+                    comment.created_at,
+                    comment.body.as_deref().unwrap_or(""),
+                ));
             }
+        }
     }
 
     // Fetch PR reviews (the "pullrequestreview-*" entries: summary body +

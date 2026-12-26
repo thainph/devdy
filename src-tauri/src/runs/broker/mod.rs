@@ -1256,11 +1256,7 @@ fn cloudflare_account_guard(
     }
     // The id comes from a project file: echo it only in the shape of a real
     // Cloudflare account id (32 hex chars), never arbitrary text.
-    let shown = if target.len() == 32
-        && target
-            .bytes()
-            .all(|b: u8| b.is_ascii_hexdigit())
-    {
+    let shown = if target.len() == 32 && target.bytes().all(|b: u8| b.is_ascii_hexdigit()) {
         target.to_string()
     } else {
         "(invalid account_id)".to_string()

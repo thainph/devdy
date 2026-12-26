@@ -423,7 +423,8 @@ pub async fn backfill_usage(db: State<'_, Db>) -> Result<BackfillResult, String>
                     }
                 }
                 Some("result") => {
-                    if insert_usage_from_result(
+                    // Side-effecting insert kept out of a match guard on purpose.
+                    let recorded = insert_usage_from_result(
                         db.inner(),
                         &run_id,
                         &project_id,
@@ -433,8 +434,8 @@ pub async fn backfill_usage(db: State<'_, Db>) -> Result<BackfillResult, String>
                         &v,
                         &created_at,
                     )
-                    .await
-                    {
+                    .await;
+                    if recorded {
                         inserted += 1;
                     }
                 }
@@ -900,14 +901,13 @@ pub async fn probe_claude_plan_usage(
                                 .get("rate_limits")
                                 .and_then(|v| v.as_object())
                                 .is_some()
+                            && persist_plan_usage(&db_pool, &plan_usage_key, usage).await
                         {
-                            if persist_plan_usage(&db_pool, &plan_usage_key, usage).await {
-                                let _ = app.emit(
-                                    "plan_usage_updated",
-                                    serde_json::json!({ "source": "probe" }),
-                                );
-                                return Ok(true);
-                            }
+                            let _ = app.emit(
+                                "plan_usage_updated",
+                                serde_json::json!({ "source": "probe" }),
+                            );
+                            return Ok(true);
                         }
                     }
                 }

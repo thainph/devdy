@@ -8,11 +8,11 @@
 //!   old CLI output and forwarded, coalesced per ~40ms, as arrays on
 //!   `run:events:<run_id>` (see `EventBatch`).
 //! - Control messages are namespaced `_devdy_*`:
-//!     `_devdy_permission_request` → emitted on `run:permission_request:<run_id>`;
-//!         the frontend answers via `respond_permission`, which writes a
-//!         `permission_response` line back to the sidecar's stdin.
-//!     `_devdy_stderr` / `_devdy_error` → surfaced on `run:output:<run_id>`.
-//!     `_devdy_ready` / `_devdy_done` / `_devdy_closed` → lifecycle, swallowed.
+//!   - `_devdy_permission_request` → emitted on `run:permission_request:<run_id>`;
+//!     the frontend answers via `respond_permission`, which writes a
+//!     `permission_response` line back to the sidecar's stdin.
+//!   - `_devdy_stderr` / `_devdy_error` → surfaced on `run:output:<run_id>`.
+//!   - `_devdy_ready` / `_devdy_done` / `_devdy_closed` → lifecycle, swallowed.
 //!
 //! Engines: the sidecar runs on Devdy's managed node and drives the managed
 //! `claude` / `codex` binary (`engines::resolve`, see [`SidecarLaunch`]), never a
