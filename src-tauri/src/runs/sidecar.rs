@@ -632,25 +632,55 @@ pub fn kill_process_group(pid: u32) -> bool {
 /// sidecar leaves them running, and they must not outlive their leases. Other
 /// members (a dev server a tool started) are left alone, as the background
 /// process view expects.
+#[cfg(test)]
 async fn drop_turn_handles(
     kept: Option<crate::runs::RunHandles>,
     exited: bool,
     leases: &[EngineLease],
 ) {
+    let killed = release_turn_handles(kept, exited, leases).await;
+    wait_killed_gone(&killed).await;
+}
+
+/// The part of [`drop_turn_handles`] that must happen under the run's handover
+/// gate: the kills, and dropping the handles — their guards (broker
+/// registration, per-run SSH dir) are keyed by run id, so they must be gone
+/// before the run's next turn can register its own. Returns the pids signalled,
+/// for [`wait_killed_gone`] to wait out once the gate is released (before the
+/// drain releases its leases). The process lookups (`proc_listpids`,
+/// `proc_pidpath`, `canonicalize`) run on the blocking pool.
+async fn release_turn_handles(
+    kept: Option<crate::runs::RunHandles>,
+    exited: bool,
+    leases: &[EngineLease],
+) -> Vec<u32> {
+    let mut killed = Vec::new();
     if let Some(pgid) = kept.as_ref().and_then(|h| h.pgid) {
         if !exited {
             kill_process_group(pgid);
-        } else if process_group_alive(pgid) {
-            let roots: Vec<PathBuf> = leases
-                .iter()
-                .filter(|l| l.is_guarded())
-                .map(|l| l.root.canonicalize().unwrap_or_else(|_| l.root.clone()))
-                .collect();
-            let killed = kill_group_members_under(pgid, &roots);
-            wait_pids_gone(&killed, std::time::Duration::from_secs(2)).await;
+        } else {
+            // `kill_group_members_under` also matches the resolved roots.
+            let roots: Vec<PathBuf> = leases.iter().filter(|l| l.is_guarded()).map(|l| l.root.clone()).collect();
+            killed = tokio::task::spawn_blocking(move || {
+                if process_group_alive(pgid) {
+                    kill_group_members_under(pgid, &roots)
+                } else {
+                    Vec::new()
+                }
+            })
+            .await
+            .unwrap_or_default();
         }
     }
     drop(kept);
+    killed
+}
+
+/// Wait (bounded) for the processes [`release_turn_handles`] killed to be gone.
+async fn wait_killed_gone(killed: &[u32]) {
+    if !killed.is_empty() {
+        wait_pids_gone(killed, std::time::Duration::from_secs(2)).await;
+    }
 }
 
 /// SIGKILL the members of process group `pgid` whose executable lies under one
@@ -2195,7 +2225,7 @@ pub async fn drain_sidecar(
         // live worker as finished. The registry lock itself is only held to
         // unregister: it is not held across the DB write, so a slow write never
         // stalls input, cancels or permission answers of every other run.
-        let gate = crate::runs::handover_gate().lock().await;
+        let gate = crate::runs::handover_gate(&run_id).await;
         let (turn_end, kept) = crate::runs::take_turn(&mut *registry.lock().await, &run_id, generation);
         // Unregistered: nothing can find this turn's log buffer any more. Persist
         // what reached it since the final flush (a follow-up or a line appended
@@ -2208,6 +2238,10 @@ pub async fn drain_sidecar(
         // Only a warm end keeps the handles; any other end drops them here, as
         // before. A kept process is parked right away — under the gate, before
         // the status write — so a follow-up that sees this turn finished finds it.
+        // Processes killed with a dropped turn: waited for after the gate (a
+        // crashed sidecar's engine processes can take a moment to go), but
+        // before the leases go with this drain.
+        let mut killed: Vec<u32> = Vec::new();
         let parked = match (kept, warm_key.clone()) {
             (Some(mut handles), Some(key)) if warm_end => {
                 // Its input goes back with it; what it was handed so far
@@ -2232,7 +2266,7 @@ pub async fn drain_sidecar(
                 Some((handles, token, warm_ctl_rx))
             }
             (kept, _) => {
-                drop_turn_handles(kept, exit_status.is_some(), &engine_leases).await;
+                killed = release_turn_handles(kept, exit_status.is_some(), &engine_leases).await;
                 None
             }
         };
@@ -2240,6 +2274,7 @@ pub async fn drain_sidecar(
             // This turn was cancelled and a newer one already took over the run: its
             // status, events and pending prompts are no longer this drain's to touch.
             drop(gate);
+            wait_killed_gone(&killed).await;
             consume_conductor_cancel(&app, &db_pool, &run_id).await;
             return;
         }
@@ -2292,6 +2327,7 @@ pub async fn drain_sidecar(
             serde_json::json!({ "run_id": run_id, "status": final_status, "log_end": log_end }),
         );
         drop(gate);
+        wait_killed_gone(&killed).await;
         // Done, failed or stopped: the outcome waits for the user either way.
         crate::focus::sync_todo_with_run(&app, &db_pool, &run_id, false).await;
 
@@ -3628,7 +3664,7 @@ mod turn_end_input_tests {
             // As the drain, while the send waits: take_turn, then the status
             // write and `run:done`, under the gate.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            let gate = crate::runs::handover_gate().lock().await;
+            let gate = crate::runs::handover_gate("r").await;
             reg2.lock().await.remove("r");
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             running2.store(false, std::sync::atomic::Ordering::SeqCst);
