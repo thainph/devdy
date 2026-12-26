@@ -1117,7 +1117,7 @@ dependencies = [
 
 [[package]]
 name = "devdy"
-version = "1.8.0"
+version = "1.9.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
