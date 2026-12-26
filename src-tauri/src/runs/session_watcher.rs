@@ -68,29 +68,32 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
         return;
     };
     let home = PathBuf::from(home);
-    let mut roots = vec![
-        home.join(".claude").join("projects"),
-        home.join(".codex").join("sessions"),
-    ];
-    // Also watch every managed Claude account's transcript store, so external
-    // CLI/VS Code sessions run under a multi-account profile mirror in live too
-    // (AC-011). Accounts added later are still picked up by the on-open reconcile.
-    for cfg in
-        tauri::async_runtime::block_on(crate::commands::claude_accounts::account_config_dirs(&db))
-    {
-        roots.push(PathBuf::from(cfg).join("projects"));
-    }
-    // Managed Codex accounts' rollout stores (their own CODEX_HOME) are
-    // watched separately and follow account creates / deletes
-    // ([`refresh_codex_watch`]). This also primes the account list
-    // `codex_account_for_rollout` reads.
-    let codex_homes = tauri::async_runtime::block_on(async {
-        crate::commands::codex_sessions::codex_sessions_roots(&db).await;
-        crate::commands::codex_accounts::account_codex_homes(&db).await
-    });
 
+    // The setup reads the DB (account config dirs, Codex homes): done on the
+    // watcher's own thread, so app setup never blocks on it.
     std::thread::spawn(move || {
         use notify::{RecursiveMode, Watcher};
+
+        let mut roots = vec![
+            home.join(".claude").join("projects"),
+            home.join(".codex").join("sessions"),
+        ];
+        // Also watch every managed Claude account's transcript store, so external
+        // CLI/VS Code sessions run under a multi-account profile mirror in live too
+        // (AC-011). Accounts added later are still picked up by the on-open reconcile.
+        for cfg in
+            tauri::async_runtime::block_on(crate::commands::claude_accounts::account_config_dirs(&db))
+        {
+            roots.push(PathBuf::from(cfg).join("projects"));
+        }
+        // Managed Codex accounts' rollout stores (their own CODEX_HOME) are
+        // watched separately and follow account creates / deletes
+        // ([`refresh_codex_watch`]). This also primes the account list
+        // `codex_account_for_rollout` reads.
+        let codex_homes = tauri::async_runtime::block_on(async {
+            crate::commands::codex_sessions::codex_sessions_roots(&db).await;
+            crate::commands::codex_accounts::account_codex_homes(&db).await
+        });
 
         let (tx, rx) = std::sync::mpsc::channel();
         let rescan = tx.clone();
