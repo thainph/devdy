@@ -365,7 +365,6 @@ const {
 // Marks the finished run on screen as seen (see useRunMarkSeen).
 useRunMarkSeen({ currentRunId, currentStatus })
 
-
 // ── Conductor ──────────────────────────────────────────────────────────────
 // The worker sidebar's state for a conductor session (see useRunConductor).
 const conductorPanel = useRunConductor({ currentRunId, currentStatus, projectId })
@@ -397,7 +396,6 @@ const {
   runGithubUrl,
 } = historyList
 
-
 const { renderText, loadMarkdown } = useMarkdown()
 
 // Something to show in the transcript pane (else the empty state).
@@ -424,7 +422,6 @@ const resultSplitEl = ref<HTMLElement | null>(null)
 // No run is selected AND the project has none — hide the Content / AI Result
 // split entirely and show a single centered "No sessions yet" empty state.
 const noSession = computed(() => !currentRunId.value && runsStore.runs.length === 0)
-
 
 // Pre-stream logs render as Markdown.
 const legacyHtml = computed(() => (tHasStream.value ? '' : renderText(tLegacyText.value)))
@@ -502,7 +499,6 @@ const {
   openWorkerMenu: (id, e) => openWorkerMenu(id, e),
   openFile: (path, line) => openFile(path, line),
 })
-
 
 // Slack threads / todos / notes linked to this session, for the header menus.
 const linked = useRunLinkedItems(currentRunId)
@@ -625,7 +621,6 @@ const { listenExternalChanges, onAppFocus } = useRunExternalSync({
   codexNeedsLoginAccountId,
 })
 
-
 onUnmounted(() => {
   disposed = true
   // The light run listeners live in the liveRuns store and survive this view;
@@ -663,7 +658,6 @@ const {
   closeHandoffDialog,
   doHandoff,
 } = launcher
-
 
 // The project's file list (for @-mentions and file links) and opening a file
 // (see useRunProjectFiles).
@@ -747,7 +741,6 @@ const {
   projectFileApi,
 })
 
-
 // Split view: this run's permission / question prompt docked in place of the
 // composer (see useRunDock).
 const dockPromptRef = ref<InstanceType<typeof RunDock> | null>(null)
@@ -763,7 +756,6 @@ const {
 // a docked permission prompt); see useRunComposer's editAndResend.
 const canEditMessages = computed(() => composerVisible.value && !dockedRequest.value)
 
-
 // ── Native menu: File → New Session and the Session menu (lib/appMenu) ──────
 // Served by the RunView the user is looking at (see useRunNativeMenu).
 useRunNativeMenu({
@@ -775,7 +767,6 @@ useRunNativeMenu({
   handleCancel: () => handleCancel(),
   popoutSession,
 })
-
 
 // History toggle dot: some session in the list is waiting for the user while
 // the list itself is out of sight.
@@ -822,7 +813,6 @@ const {
   scrollMemory,
   popoutSession,
 })
-
 
 // Open a run in this view: its transcript (see useRunTranscript) follows the
 // run on its own — a read of its log, then its live events while it runs.
