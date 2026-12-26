@@ -207,11 +207,8 @@ jobs:
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
-      # Non-blocking: ~94 existing warnings (0 errors) need a cleanup pass
-      # before `-D warnings` can gate PRs.
       - name: Run clippy
-        continue-on-error: true
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
