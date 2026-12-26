@@ -3,11 +3,9 @@
 import { useI18n } from 'vue-i18n'
 import { Gauge } from 'lucide-vue-next'
 import { Input, Card } from '@/components/ui'
-import { useBudgetStore } from '@/stores/budget'
 import { useSettingsForm } from './settingsForm'
 
 const { t } = useI18n()
-const budget = useBudgetStore()
 const { settings } = useSettingsForm()
 </script>
 
