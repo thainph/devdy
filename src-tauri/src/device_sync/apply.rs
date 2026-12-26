@@ -691,6 +691,9 @@ pub(crate) struct WriteCtx {
     side_started: bool,
     /// What a compare-and-swap wrote (`Some(None)`: removed it), in the item's stored secret form.
     written: Option<Option<Value>>,
+    /// The item's secret was already swapped to this before its transaction (see `pre_swap`):
+    /// the writer's own swap only records it.
+    pre_swapped: Option<Option<Value>>,
     /// What a skill / rule write put in its files (`files` / `content` as the entry holds them).
     written_files: Option<Value>,
     /// File cleanup to run once the item's transaction ended (committed or rolled back).
@@ -717,6 +720,7 @@ impl WriteCtx {
     fn start_item(&mut self) {
         self.side_started = false;
         self.written = None;
+        self.pre_swapped = None;
         self.written_files = None;
         self.cleanup.clear();
     }
@@ -822,7 +826,10 @@ async fn write_item(
     // have changed (best-effort, see below) and the secret (read-only; the write itself is a
     // compare-and-swap).
     recheck_files(db, kind, key, expected).await?;
-    secret_precheck(env, db, kind, key, expected).await?;
+    // A secret swapped before the transaction was checked there (and holds the new value now).
+    if ctx.pre_swapped.is_none() {
+        secret_precheck(env, db, kind, key, expected).await?;
+    }
     if SIDE_KINDS.contains(&kind) {
         ctx.side_started = true;
     }
@@ -1580,6 +1587,9 @@ async fn swap_secret(
     if slot_of(kind).is_none() || !env.secrets {
         return Ok(());
     }
+    if take_pre_swapped(ctx) {
+        return Ok(());
+    }
     let Some(new) = secret_write(kind, secret, exact) else { return Ok(()) };
     swap_slot(env, db, kind, key, expected, Some(new), ctx).await
 }
@@ -1599,6 +1609,9 @@ async fn swap_slot(
     if !env.secrets {
         return Ok(());
     }
+    if take_pre_swapped(ctx) {
+        return Ok(());
+    }
     let Some(new) = new else { return Ok(()) };
     let want = slot_part(kind, expected.and_then(|e| e.secret.as_ref()));
     let id = match slot {
@@ -1613,6 +1626,19 @@ async fn swap_slot(
         }
         Ok(false) => Err(CHANGED.into()),
         Err(e) => Err(format!("keychain: {e}")),
+    }
+}
+
+/// The item's secret was swapped before its transaction: record it as written (side effect
+/// started) instead of swapping again. Whether it was.
+fn take_pre_swapped(ctx: &mut WriteCtx) -> bool {
+    match ctx.pre_swapped.take() {
+        Some(w) => {
+            ctx.side_started = true;
+            ctx.written = Some(w);
+            true
+        }
+        None => false,
     }
 }
 
@@ -1880,59 +1906,186 @@ async fn drop_base(db: &Db, source: &str, kind: &str, key: &str) -> Result<(), S
 
 // ---- Item transactions ---------------------------------------------------------------
 
-/// One item's transaction: a dedicated one-connection pool on the same database file, held in
+/// One item's transaction: a one-connection pool on the same database file, held in
 /// `BEGIN IMMEDIATE`. Everything about the item (freshness check, history row, write, read-back,
 /// base) runs through [`ItemTx::db`], so nothing else — this app's other connections or the
 /// `sidecar-mcp` process — can write in between: their writes wait (busy timeout) until commit.
 /// The backup writers take a `&Db`; a writer's own `begin()` becomes a savepoint of this
 /// transaction (sqlx counts the depth per connection).
 ///
-/// Keychain and file side effects (secrets, skill / rule folders, VPS keys, ~/.aws) can't join
-/// the transaction: they happen while it is held, right after the check; their previous state is
-/// saved (history row + Keychain) in an earlier committed step, and the item is re-read after
-/// them. Residual window: if the process dies after such a side effect but before the commit,
-/// the SQLite part rolls back and the side effect stays; the pending history row then lets the
-/// undo put the previous copy back (see [`recover_pending`]).
-pub(crate) struct ItemTx {
+/// The one-connection pool is the run's ([`TxConn`], kept in the [`ApplyEnv`]): opened by the
+/// first item, reused by every later one, closed with the env — not one pool per item.
+///
+/// Keychain side effects are done BEFORE the transaction where they can be (the previous secret
+/// kept for the undo; an existing item's secret swapped by compare-and-swap, see
+/// [`change_item`]), so a Keychain prompt never holds the database's write lock; the store itself
+/// is loaded before the first item ([`preload_secrets`]). What still runs inside (file side
+/// effects, the secret of an item created by this write, the undo's writes) has its previous
+/// state saved (history row + Keychain) in an earlier committed step, and the item is re-read
+/// after it. Residual window: if the process dies after such a side effect but before the
+/// commit, the SQLite part rolls back and the side effect stays; the pending history row then
+/// lets the undo put the previous copy back (see [`recover_pending`]).
+pub(crate) struct ItemTx<'e> {
     pool: Db,
+    /// The run's connection this transaction borrowed (`None`: a one-off pool, closed at the end).
+    owner: Option<&'e TxConn>,
+    finished: bool,
 }
 
-impl ItemTx {
-    pub(crate) async fn begin(db: &Db) -> Result<Self, String> {
-        use sqlx::Connection;
-        let opts = (*db.connect_options()).clone();
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(opts)
-            .await
-            .map_err(|e| e.to_string())?;
-        {
-            let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
-            let tx = conn.begin_with("BEGIN IMMEDIATE").await.map_err(|e| e.to_string())?;
-            // Leave the transaction open on the connection, which goes back to the (one
-            // connection) pool: every query through `db()` runs inside it. It ends with the
-            // explicit COMMIT / ROLLBACK below, or when the connection closes.
-            std::mem::forget(tx);
+/// The run's connection for [`ItemTx`] (see there). `Default`: not opened yet.
+#[derive(Default)]
+pub(crate) struct TxConn {
+    pool: std::sync::Mutex<Option<Db>>,
+    /// An [`ItemTx`] currently holds it (a nested one gets a one-off pool instead).
+    busy: std::sync::atomic::AtomicBool,
+}
+
+impl TxConn {
+    fn take_pool(&self) -> Option<Db> {
+        self.pool.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    fn put_pool(&self, pool: Db) {
+        *self.pool.lock().unwrap_or_else(|e| e.into_inner()) = Some(pool);
+    }
+
+    fn release(&self) {
+        self.busy.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+async fn tx_pool(db: &Db) -> Result<Db, String> {
+    let opts = (*db.connect_options()).clone();
+    sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .min_connections(0)
+        // The connection carries the open transaction between items: never swapped under it.
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .connect_with(opts)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Start `BEGIN IMMEDIATE` on the pool's connection, the transaction left open on it.
+///
+/// sqlx tracks a transaction depth per connection and only ends it through a `Transaction`: the
+/// first `BEGIN IMMEDIATE` goes through `begin_with` (depth 1, the `Transaction` forgotten), and
+/// the explicit `COMMIT` / `ROLLBACK` of [`ItemTx`] leave the depth at 1. A later item then
+/// starts its transaction with a plain `BEGIN IMMEDIATE`: at depth 1 a writer's `begin()` is a
+/// savepoint, which is right inside it.
+async fn begin_on(pool: &Db) -> Result<(), String> {
+    use sqlx::{Connection, TransactionManager};
+    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+    let depth = <sqlx::sqlite::SqliteTransactionManager as TransactionManager>::get_transaction_depth(&*conn);
+    if depth == 0 {
+        let tx = conn.begin_with("BEGIN IMMEDIATE").await.map_err(|e| e.to_string())?;
+        // Every query through `db()` runs inside it until the explicit COMMIT / ROLLBACK, or
+        // until the connection closes.
+        std::mem::forget(tx);
+    } else {
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+impl<'e> ItemTx<'e> {
+    pub(crate) async fn begin(env: &'e ApplyEnv<'_>, db: &Db) -> Result<Self, String> {
+        let conn = &env.tx;
+        if conn.busy.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            // Never expected (items run one after the other); kept working with a one-off pool.
+            let pool = tx_pool(db).await?;
+            begin_on(&pool).await?;
+            return Ok(Self { pool, owner: None, finished: false });
         }
-        Ok(Self { pool })
+        let reused = conn.take_pool().filter(|p| !p.is_closed());
+        let pool = match reused {
+            Some(p) => match begin_on(&p).await {
+                Ok(()) => Some(p),
+                // E.g. a transaction left open by a failed ROLLBACK: start over on a fresh one.
+                Err(_) => {
+                    p.close().await;
+                    None
+                }
+            },
+            None => None,
+        };
+        let pool = match pool {
+            Some(p) => p,
+            None => {
+                let fresh = async {
+                    let p = tx_pool(db).await?;
+                    begin_on(&p).await?;
+                    Ok::<_, String>(p)
+                }
+                .await;
+                match fresh {
+                    Ok(p) => p,
+                    Err(e) => {
+                        conn.release();
+                        return Err(e);
+                    }
+                }
+            }
+        };
+        Ok(Self { pool, owner: Some(conn), finished: false })
     }
 
     pub(crate) fn db(&self) -> &Db {
         &self.pool
     }
 
-    pub(crate) async fn commit(self) -> Result<(), String> {
-        let r = sqlx::query("COMMIT").execute(&self.pool).await.map(|_| ()).map_err(|e| e.to_string());
-        if r.is_err() {
-            let _ = sqlx::query("ROLLBACK").execute(&self.pool).await;
+    /// End the transaction: hand the connection back to the run when it is known to be out of
+    /// it (`clean`), else close it (closing rolls back whatever is still open).
+    async fn finish(&mut self, clean: bool) {
+        self.finished = true;
+        match self.owner {
+            Some(owner) if clean => {
+                owner.put_pool(self.pool.clone());
+                owner.release();
+            }
+            Some(owner) => {
+                self.pool.close().await;
+                owner.release();
+            }
+            None => self.pool.close().await,
         }
-        self.pool.close().await;
+    }
+
+    pub(crate) async fn commit(mut self) -> Result<(), String> {
+        let r = sqlx::query("COMMIT").execute(&self.pool).await.map(|_| ()).map_err(|e| e.to_string());
+        let clean = match &r {
+            Ok(()) => true,
+            Err(_) => sqlx::query("ROLLBACK").execute(&self.pool).await.is_ok(),
+        };
+        self.finish(clean).await;
         r
     }
 
-    pub(crate) async fn rollback(self) {
-        let _ = sqlx::query("ROLLBACK").execute(&self.pool).await;
-        self.pool.close().await;
+    pub(crate) async fn rollback(mut self) {
+        let clean = sqlx::query("ROLLBACK").execute(&self.pool).await.is_ok();
+        self.finish(clean).await;
+    }
+}
+
+impl Drop for ItemTx<'_> {
+    /// Dropped without COMMIT / ROLLBACK (an early return): the transaction may still be open on
+    /// the connection, which is never reused — dropping the last handle of its pool closes it,
+    /// and closing rolls the transaction back.
+    fn drop(&mut self) {
+        if !self.finished {
+            if let Some(owner) = self.owner {
+                owner.release();
+            }
+        }
+    }
+}
+
+/// Load the Keychain secret store (a no-op once loaded) before any item transaction, so its one
+/// possible Keychain prompt never holds the database's write lock.
+pub(crate) async fn preload_secrets(env: &ApplyEnv<'_>) {
+    if env.secrets {
+        let _ = tokio::task::spawn_blocking(secrets::preload).await;
     }
 }
 
@@ -2104,6 +2257,7 @@ pub(crate) async fn apply_plan(
     hmac: &[u8; 32],
     store: &UndoSecrets<'_>,
 ) -> Result<SyncReport, String> {
+    preload_secrets(env).await;
     let mut counts: BTreeMap<String, SyncCounts> = BTreeMap::new();
     let mut ctx = WriteCtx { explicit_secrets: plan.payload.secrets_included, ..Default::default() };
     // (index into plan.items, op, resolved side)
@@ -2339,7 +2493,7 @@ async fn base_only(
     version: &str,
     hmac: &[u8; 32],
 ) -> Result<bool, String> {
-    let tx = ItemTx::begin(db).await?;
+    let tx = ItemTx::begin(env, db).await?;
     let r: Result<bool, String> = async {
         let cur = current_item(env, tx.db(), item.kind, &item.key, hmac).await?;
         if cur.as_ref().map(|c| &c.hash) != item.b.as_ref().map(|b| &b.hash) {
@@ -2446,12 +2600,73 @@ pub(crate) fn sql_fp(kind: &str, item: Option<&Item>) -> String {
     crate::device_sync::versioning::content_hash(&v)
 }
 
+/// A secret [`change_item`] wrote before its transaction: the slot, what it held (the copy the
+/// item's step 1 checked) and what it holds now.
+struct PreSwap {
+    slot: secrets::SecretSlot,
+    id: String,
+    before: Option<Value>,
+    written: Option<Value>,
+}
+
+/// Swap the secret of an item that already exists here (its slot id is known before the write)
+/// to what its write puts there — the same value `write_item` computes — by compare-and-swap
+/// against `cur` (the copy step 1 checked). `None`: nothing to do before the transaction (no
+/// Keychain slot, a deletion, an item this write creates: those stay inside it).
+#[allow(clippy::too_many_arguments)]
+async fn pre_swap(
+    env: &ApplyEnv<'_>,
+    db: &Db,
+    kind: &str,
+    read_key: &str,
+    op: Op,
+    item: &PlannedItem,
+    cur: Option<&Item>,
+    explicit: bool,
+) -> Result<Option<PreSwap>, String> {
+    const KINDS: [&str; 6] = ["mcpServers", "vpsServers", "githubAccounts", "gitlabAccounts", "googleAccounts", "googleClient"];
+    if op != Op::Write || !env.secrets || !KINDS.contains(&kind) {
+        return Ok(None);
+    }
+    let (Some(slot), Some(a)) = (slot_of(kind), item.a.as_ref()) else { return Ok(None) };
+    let id = match slot {
+        secrets::SecretSlot::GoogleClient => String::new(),
+        _ => match local_id(db, kind, read_key).await? {
+            Some(id) => id,
+            None => return Ok(None),
+        },
+    };
+    let before = slot_part(kind, cur.and_then(|c| c.secret.as_ref()));
+    let new = match kind {
+        "vpsServers" => vps_slot_write(&de::<VpsEntry>(&a.entry)?, a.secret.as_ref(), before.as_ref(), explicit),
+        "mcpServers" => secret_write(kind, a.secret.as_ref(), explicit),
+        "googleClient" => secret_write(kind, a.secret.as_ref(), true),
+        _ => secret_write(kind, a.secret.as_ref(), false),
+    };
+    let Some(written) = new else { return Ok(None) };
+    if written != before {
+        match secrets::compare_and_swap(slot, &id, before.as_ref(), written.as_ref()) {
+            Ok(true) => {}
+            Ok(false) => return Err(CHANGED.into()),
+            Err(e) => return Err(format!("keychain: {e}")),
+        }
+    }
+    Ok(Some(PreSwap { slot, id, before, written }))
+}
+
+/// Put a [`PreSwap`]'s previous secret back (compare-and-swap): whether the slot is as before.
+fn revert_pre_swap(p: &PreSwap) -> bool {
+    p.written == p.before || matches!(secrets::compare_and_swap(p.slot, &p.id, p.written.as_ref(), p.before.as_ref()), Ok(true))
+}
+
 /// Write or delete one item, in two transactions:
 /// 1. check it is still the copy the plan saw, record its history row `pending` (previous copy,
-///    previous secret in the Keychain store first, and for a Keychain / file side effect the
-///    fingerprint it is about to write) — committed before anything changes;
-/// 2. check again that nothing changed since 1. (and, for a deletion, that it still takes along
-///    exactly what the user approved), write it (secrets by compare-and-swap) and its side
+///    previous secret kept in the Keychain store first — before the transaction, re-checked
+///    inside it — and for a Keychain / file side effect the fingerprint it is about to write) —
+///    committed before anything changes;
+/// 2. an existing item's secret is swapped (compare-and-swap) before the transaction; then check
+///    again that nothing changed since 1. (and, for a deletion, that it still takes along exactly
+///    what the user approved), write it (other secrets by compare-and-swap) and its side
 ///    effects, read it back, then set the history row `done` and the base — committed together.
 #[allow(clippy::too_many_arguments)]
 async fn change_item(
@@ -2474,31 +2689,59 @@ async fn change_item(
     let read_key = renamed_from.unwrap_or(key);
 
     // ---- 1. Freshness check + pending history row
-    let tx = match ItemTx::begin(db).await {
-        Ok(t) => t,
+    // The previous secret goes to the undo store (Keychain) BEFORE the transaction, so a Keychain
+    // prompt never holds the database's write lock: read the item first without any lock, keep
+    // its secret under a fresh history item id, then check inside the transaction that the secret
+    // is still that one. Whatever fails afterwards forgets it again; a crash in between leaves
+    // only an unreferenced copy in the undo store (never a history row without its secret).
+    let item_id = uuid::Uuid::new_v4().to_string();
+    let pre = match current_item(env, db, kind, read_key, hmac).await {
+        Ok(c) => c,
         Err(e) => return failed(e),
+    };
+    if pre.as_ref().map(|c| &c.hash) != item.b.as_ref().map(|b| &b.hash) {
+        return Outcome::Skipped("changed_meanwhile");
+    }
+    let mut secret_saved = false;
+    if let Some(s) = pre.as_ref().and_then(|c| c.secret.as_ref()) {
+        if let Err(e) = (store.save)(&item_id, &s.to_string()) {
+            return Outcome::Failed("history_failed", e);
+        }
+        secret_saved = true;
+    }
+    let forget_saved = |outcome: Outcome| {
+        if secret_saved {
+            (store.forget)(std::slice::from_ref(&item_id));
+        }
+        outcome
+    };
+    let tx = match ItemTx::begin(env, db).await {
+        Ok(t) => t,
+        Err(e) => return forget_saved(failed(e)),
     };
     let cur = match current_item(env, tx.db(), kind, read_key, hmac).await {
         Ok(c) => c,
         Err(e) => {
             tx.rollback().await;
-            return failed(e);
+            return forget_saved(failed(e));
         }
     };
-    if cur.as_ref().map(|c| &c.hash) != item.b.as_ref().map(|b| &b.hash) {
+    if cur.as_ref().map(|c| &c.hash) != item.b.as_ref().map(|b| &b.hash)
+        || cur.as_ref().and_then(|c| c.secret.as_ref()) != pre.as_ref().and_then(|c| c.secret.as_ref())
+    {
         tx.rollback().await;
-        return Outcome::Skipped("changed_meanwhile");
+        return forget_saved(Outcome::Skipped("changed_meanwhile"));
     }
     if renamed_from.is_some() {
         match current_item(env, tx.db(), kind, key, hmac).await {
             Ok(None) => {}
             Ok(Some(_)) => {
                 tx.rollback().await;
-                return Outcome::Skipped("changed_meanwhile");
+                return forget_saved(Outcome::Skipped("changed_meanwhile"));
             }
             Err(e) => {
                 tx.rollback().await;
-                return failed(e);
+                return forget_saved(failed(e));
             }
         }
     }
@@ -2507,15 +2750,14 @@ async fn change_item(
             Ok(now) if impact_approved(&now, &item.impact) => {}
             Ok(_) => {
                 tx.rollback().await;
-                return Outcome::Skipped("dependencies_changed");
+                return forget_saved(Outcome::Skipped("dependencies_changed"));
             }
             Err(e) => {
                 tx.rollback().await;
-                return failed(e);
+                return forget_saved(failed(e));
             }
         }
     }
-    let item_id = uuid::Uuid::new_v4().to_string();
     let previous_secret = cur.as_ref().and_then(|c| c.secret.clone());
     // What the Keychain / files will hold after the change (None: SQLite only, or no change).
     let side_prev = side_fp(kind, cur.as_ref());
@@ -2523,7 +2765,6 @@ async fn change_item(
     let side_expected = side_after.filter(|after| Some(after) != side_prev.as_ref());
     // A history entry created in this transaction goes if it rolls back.
     let (had_entry, seq_before) = (history.id.is_some(), history.seq);
-    let mut secret_saved = false;
     let pending: Result<(), String> = async {
         let hid = history.ensure(tx.db(), plan).await?;
         history.seq += 1;
@@ -2559,10 +2800,6 @@ async fn change_item(
         .execute(tx.db())
         .await
         .map_err(|e| e.to_string())?;
-        if let Some(s) = &previous_secret {
-            (store.save)(&item_id, &s.to_string())?;
-            secret_saved = true;
-        }
         Ok(())
     }
     .await;
@@ -2574,14 +2811,11 @@ async fn change_item(
         }
     };
     if let Err(e) = pending {
-        if secret_saved {
-            (store.forget)(std::slice::from_ref(&item_id));
-        }
         if !had_entry {
             history.id = None;
         }
         history.seq = seq_before;
-        return Outcome::Failed("history_failed", e);
+        return forget_saved(Outcome::Failed("history_failed", e));
     }
 
     // ---- 2. Change + read-back + finalisation, atomically for everything in SQLite
@@ -2596,20 +2830,46 @@ async fn change_item(
             reason
         }
     };
-    let tx = match ItemTx::begin(db).await {
+    // An existing item's secret is swapped (compare-and-swap against the copy step 1 checked)
+    // BEFORE the transaction, so a Keychain prompt never holds the database's write lock. The
+    // pending row of step 1 already covers it: a crash before the commit below leaves it pending
+    // and the recovery classifies it by its side fingerprint (exactly what the sync wrote → done,
+    // undoable). A check that fails before anything else was written swaps it back first.
+    let pre_swapped = match pre_swap(env, db, kind, read_key, op, item, cur.as_ref(), ctx.explicit_secrets).await {
+        Ok(p) => p,
+        // Changed meanwhile: nothing was written.
+        Err(e) if e == CHANGED => return drop_pending(Outcome::Skipped("changed_meanwhile")).await,
+        // A Keychain error may have left anything: the pending row stays for the recovery.
+        Err(e) => return failed(e),
+    };
+    // Nothing of the change happened (the pre-swapped secret put back): the pending row goes;
+    // else it stays for the recovery.
+    let reverted = |p: &Option<PreSwap>| p.as_ref().is_none_or(revert_pre_swap);
+    let tx = match ItemTx::begin(env, db).await {
         Ok(t) => t,
-        Err(e) => return drop_pending(failed(e)).await,
+        Err(e) if reverted(&pre_swapped) => return drop_pending(failed(e)).await,
+        Err(e) => return failed(e),
+    };
+    // Still the copy step 1 recorded — with, when it was swapped already, the secret written.
+    let unchanged = |c: &Option<Item>| match &pre_swapped {
+        None => c.as_ref().map(|c| &c.full) == cur.as_ref().map(|c| &c.full),
+        Some(p) => {
+            c.is_some() == cur.is_some()
+                && sql_fp(kind, c.as_ref()) == sql_fp(kind, cur.as_ref())
+                && matches!(secrets::slot_matches(p.slot, &p.id, p.written.as_ref()), Ok(true))
+        }
     };
     let check = current_item(env, tx.db(), kind, read_key, hmac).await;
     let fresh = match check {
-        Ok(c) if c.as_ref().map(|c| &c.full) == cur.as_ref().map(|c| &c.full) => c,
+        Ok(c) if unchanged(&c) => c,
         Ok(_) => {
             tx.rollback().await;
-            return drop_pending(Outcome::Skipped("changed_meanwhile")).await;
+            let skipped = Outcome::Skipped("changed_meanwhile");
+            return if reverted(&pre_swapped) { drop_pending(skipped).await } else { skipped };
         }
         Err(e) => {
             tx.rollback().await;
-            return drop_pending(failed(e)).await;
+            return if reverted(&pre_swapped) { drop_pending(failed(e)).await } else { failed(e) };
         }
     };
     if op == Op::Delete && !matches!(impact_of(tx.db(), kind, key).await, Ok(now) if impact_approved(&now, &item.impact)) {
@@ -2618,6 +2878,10 @@ async fn change_item(
     }
     after_check();
     ctx.start_item();
+    if let Some(p) = &pre_swapped {
+        ctx.side_started = true;
+        ctx.pre_swapped = Some(p.written.clone());
+    }
 
     let done: Result<Outcome, String> = async {
         let links = if op == Op::Delete { capture_links(tx.db(), kind, key).await? } else { None };
@@ -2844,7 +3108,7 @@ pub(crate) enum Recovered {
 /// - Keychain / file side effect: the current side fingerprint must be exactly the expected one
 ///   (→ done) or the previous one (→ dropped); anything else → `needs_attention`.
 pub(crate) async fn recover_row(env: &ApplyEnv<'_>, db: &Db, hmac: &[u8; 32], id: &str) -> Result<Recovered, String> {
-    let tx = ItemTx::begin(db).await?;
+    let tx = ItemTx::begin(env, db).await?;
     let r: Result<Recovered, String> = async {
         #[allow(clippy::type_complexity)]
         let row: Option<(String, String, String, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
@@ -2931,6 +3195,7 @@ pub(crate) async fn recover_pending(
     history: Option<&str>,
     store: &UndoSecrets<'_>,
 ) -> Result<usize, String> {
+    preload_secrets(env).await;
     let rows: Vec<(String, String, i64)> = sqlx::query_as(
         "SELECT id, history_id, has_secret FROM device_sync_history_items \
          WHERE state = 'pending' AND (? IS NULL OR history_id = ?)",
@@ -3184,6 +3449,7 @@ pub(crate) async fn undo_sync(
     hmac: &[u8; 32],
     store: &UndoSecrets<'_>,
 ) -> Result<UndoReport, String> {
+    preload_secrets(env).await;
     let err = |e: sqlx::Error| e.to_string();
     let head: Option<(String, i64, Option<String>)> =
         sqlx::query_as("SELECT source_device_id, at_ms, undone_at FROM device_sync_history WHERE id = ?")
@@ -3345,6 +3611,7 @@ async fn set_undo_state(db: &Db, id: &str, from: Option<&str>, to: &str) -> Resu
 /// one whose Keychain / file part is still exactly as before, had nothing applied → back to
 /// "not undone" (the undo can be run again); anything else → `needs_attention`.
 pub(crate) async fn recover_undo(env: &ApplyEnv<'_>, db: &Db, hmac: &[u8; 32], history: Option<&str>) -> Result<usize, String> {
+    preload_secrets(env).await;
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM device_sync_history_items WHERE undo_state = 'pending' AND (? IS NULL OR history_id = ?)",
     )
@@ -3354,7 +3621,7 @@ pub(crate) async fn recover_undo(env: &ApplyEnv<'_>, db: &Db, hmac: &[u8; 32], h
     .await
     .map_err(|e| e.to_string())?;
     for id in &ids {
-        let tx = ItemTx::begin(db).await?;
+        let tx = ItemTx::begin(env, db).await?;
         let r: Result<bool, String> = async {
             #[allow(clippy::type_complexity)]
             let row: Option<(String, String, Option<String>, Option<String>, Option<String>, i64)> = sqlx::query_as(
@@ -3463,7 +3730,7 @@ async fn undo_item(
     let (kind, key) = (row.kind, row.key);
 
     // ---- 1. Check + decide + pending journal
-    let tx = match ItemTx::begin(db).await {
+    let tx = match ItemTx::begin(env, db).await {
         Ok(t) => t,
         Err(e) => return Undone::Skipped("item_failed", Some(e)),
     };
@@ -3576,7 +3843,7 @@ async fn undo_item(
         Undone::Skipped(code, None)
     };
     between_undo_steps();
-    let tx = match ItemTx::begin(db).await {
+    let tx = match ItemTx::begin(env, db).await {
         Ok(t) => t,
         Err(e) => {
             let _ = set_undo_state(db, row.item_id, Some("pending"), released).await;

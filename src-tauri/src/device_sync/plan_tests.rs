@@ -70,6 +70,7 @@ fn env(dir: &std::path::Path) -> ApplyEnv<'static> {
         app: None,
         app_data: Some(dir.to_path_buf()),
         secrets: false,
+        tx: Default::default(),
     }
 }
 
@@ -1402,7 +1403,7 @@ async fn vps_sync_writes_the_managed_key_to_the_keychain_and_undo_restores_it() 
     crate::secrets::use_memory_store_for_tests();
     let db = test_db().await;
     let dir = temp_dir();
-    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true };
+    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true, tx: Default::default() };
     let store = UndoSecrets { save: &keep_mem, get: &kept_mem, forget: &forget_none };
     // Unique ids / labels: the secret store is global to the test binary.
     let (id, label) = (format!("s-{}", uuid::Uuid::new_v4()), format!("prod-{}", uuid::Uuid::new_v4()));
@@ -1867,7 +1868,7 @@ async fn r7_undo_interrupted_after_the_token_swap_is_completed() {
     crate::secrets::use_memory_store_for_tests();
     let db = test_db().await;
     let dir = temp_dir();
-    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true };
+    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true, tx: Default::default() };
     let store = UndoSecrets { save: &keep_mem, get: &kept_mem, forget: &forget_none };
     // A local account whose token / username the source changes. Unique ids: the store is global.
     let (id, label) = (format!("g-{}", uuid::Uuid::new_v4()), format!("work-{}", uuid::Uuid::new_v4()));
@@ -1940,7 +1941,7 @@ async fn final_a_resumed_undo_changed_between_steps_keeps_its_marker() {
     crate::secrets::use_memory_store_for_tests();
     let db = test_db().await;
     let dir = temp_dir();
-    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true };
+    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true, tx: Default::default() };
     let store = UndoSecrets { save: &keep_mem, get: &kept_mem, forget: &forget_none };
     let id = format!("g-{}", uuid::Uuid::new_v4());
     let label = format!("work-{}", uuid::Uuid::new_v4());
@@ -3278,7 +3279,7 @@ async fn r6_a_key_the_source_could_not_read_keeps_the_keychain_key_here() {
     crate::secrets::use_memory_store_for_tests();
     let db = test_db().await;
     let dir = temp_dir();
-    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true };
+    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true, tx: Default::default() };
     let store = UndoSecrets { save: &keep_mem, get: &kept_mem, forget: &forget_none };
     let (id, label) = (format!("s-{}", uuid::Uuid::new_v4()), format!("kept-{}", uuid::Uuid::new_v4()));
     exec(&db, &[format!(

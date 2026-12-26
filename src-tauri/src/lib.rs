@@ -19,6 +19,7 @@ mod http;
 mod inbox_api;
 mod item_links;
 mod local_auth;
+mod maintenance;
 mod plan_probe;
 mod my_prs;
 mod pr_inbox;
@@ -321,6 +322,8 @@ pub fn run() {
                     remote::uploads::sweep_all(&db).await;
                 });
             }
+            // Old run logs + database compaction: a few minutes after startup, then daily.
+            maintenance::start(db.clone());
             // Devdy-managed SSH key files from older versions → the Keychain
             // (release builds only; retried at the next start until it works).
             {
