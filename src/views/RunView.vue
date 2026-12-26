@@ -38,10 +38,9 @@ import { useRunMarkSeen } from '@/composables/useRunMarkSeen'
 import { useRunProjectOpeners } from '@/composables/useRunProjectOpeners'
 import { useRunNavigation } from '@/composables/useRunNavigation'
 import { useRunExternalSync } from '@/composables/useRunExternalSync'
+import { useRunComposerListeners } from '@/composables/useRunComposerListeners'
 import { HISTORY_STATUS_DOT } from '@/lib/runViewHelpers'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { getCurrentWebview } from '@tauri-apps/api/webview'
 import {
   GitPullRequest, Cpu, Terminal, FileText, RotateCcw, MessageSquare,
   Trash2, Languages, StickyNote, ListTodo, Loader2,
@@ -71,7 +70,6 @@ import { useEnginesStore } from '@/stores/engines'
 import type { EngineId } from '@/stores/engines'
 import { mergeContextModel, selectContextModel } from '@/lib/contextLimits'
 import FileTree from '@/components/FileTree.vue'
-import { nativeDropPoint, treeDropTargetAt } from '@/lib/fileTreeDnd'
 import SidePanelStrip from '@/components/sidePanels/SidePanelStrip.vue'
 import WorkerBulkSettingsModal from '@/components/conductor/WorkerBulkSettingsModal.vue'
 import { useConductorStore } from '@/stores/conductor'
@@ -94,7 +92,6 @@ import ListMenuCheck from '@/components/listDetail/ListMenuCheck.vue'
 import { RUN_HISTORY_DENSITIES } from '@/lib/runHistoryView'
 import { openSurface } from '@/lib/surfaceOpen'
 import { IS_SESSION_WINDOW } from '@/lib/windowMode'
-import { FILE_MENTION_EVENT } from '@/lib/fileEvents'
 import { useMarkdown } from '@/lib/markdown'
 import {
   type StreamEntry,
@@ -624,40 +621,15 @@ onMounted(async () => {
   window.addEventListener('focus', onAppFocus)
   window.addEventListener('mouseup', onSelectionMouseUp)
   window.addEventListener('keydown', onTurnNavKey)
-  setupMentionBridge()
+  setupMentionBridge(() => disposed)
 
-  // Drag-and-drop files into the composer. Tauri intercepts OS file drops at the
-  // native layer (dragDropEnabled defaults on), so the webview's HTML5 `drop`
-  // carries no paths — we must use the native event, which gives absolute paths.
-  // Drops landing on the file explorer belong to it (copied into the folder
-  // under the cursor), so the composer ignores those positions.
-  const unlistenDragDrop = await getCurrentWebview().onDragDropEvent((event) => {
-    if (!composerVisible.value) return
-    const p = event.payload
-    const overTree = p.type !== 'leave' && (() => {
-      const { x, y } = nativeDropPoint(p.position)
-      return treeDropTargetAt(x, y) !== null
-    })()
-    if (p.type === 'enter' || p.type === 'over') {
-      isDraggingFile.value = !overTree
-    } else if (p.type === 'leave') {
-      isDraggingFile.value = false
-    } else if (p.type === 'drop') {
-      isDraggingFile.value = false
-      if (!overTree) void addDroppedPaths(p.paths)
-    }
-  })
-  if (disposed) {
-    unlistenDragDrop()
-    return
-  }
-  dragDropUnlisten = unlistenDragDrop
+  // Files dropped from the OS onto the composer (see useRunComposerListeners).
+  if (!(await listenFileDrops(() => disposed))) return
 
   // Sessions changed outside Devdy, and lapsed Codex logins (see useRunExternalSync).
   await listenExternalChanges(() => disposed)
 })
 
-let dragDropUnlisten: UnlistenFn | null = null
 // Keeping the run on screen in step with changes made outside Devdy (see
 // useRunExternalSync).
 const { listenExternalChanges, onAppFocus } = useRunExternalSync({
@@ -677,10 +649,6 @@ onUnmounted(() => {
   document.removeEventListener('mousedown', onRunSettingsPointerDown)
   window.removeEventListener('mouseup', onSelectionMouseUp)
   window.removeEventListener('keydown', onTurnNavKey)
-  dragDropUnlisten?.()
-  dragDropUnlisten = null
-  mentionUnlisten?.()
-  mentionUnlisten = null
 })
 
 // Starting a run: the budget preflight, a fresh session, the first message
@@ -827,25 +795,15 @@ useRunNativeMenu({
 // the list itself is out of sight.
 const anyRunWaiting = computed(() => runsStore.runs.some((r) => !!pendingRequest(r.id)))
 
-// A file menu anywhere (including another webview) asking for an @mention here.
-let mentionUnlisten: UnlistenFn | null = null
-async function setupMentionBridge() {
-  try {
-    const unlisten = await listen<{ projectPath: string; path: string }>(
-      FILE_MENTION_EVENT,
-      (e) => {
-        const payload = e.payload
-        // Ignore files from a project this screen isn't showing.
-        if (!payload?.path || (payload.projectPath && payload.projectPath !== project.value?.path)) return
-        mentionFileInComposer(payload.path)
-      },
-    )
-    if (disposed) unlisten()
-    else mentionUnlisten = unlisten
-  } catch {
-    /* running outside the Tauri shell */
-  }
-}
+// The composer's app-wide inputs: @mention requests from file menus and files
+// dropped from the OS (see useRunComposerListeners).
+const { setupMentionBridge, listenFileDrops } = useRunComposerListeners({
+  project,
+  composerVisible,
+  isDraggingFile,
+  addDroppedPaths,
+  mentionFileInComposer,
+})
 
 // A run's actions: Stop, the History row / worker right-click menu
 // (RunActionItems), inline rename, pin / protect / delete, Clear all
