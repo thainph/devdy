@@ -29,6 +29,11 @@ pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 /// Translate/SlackTranslate sidecars still need to be watched for exit, but not
 /// at 5 s — 60 s is plenty.
 const INFRA_SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
+/// When the only user-work processes left are warm sidecars parked between
+/// turns (idle, waiting for a follow-up), run ps this often: nothing is
+/// working, so the 5 s pace only costs a system-wide `ps` for no news. A turn
+/// borrowing one back stops it being parked, and the next tick samples.
+const PARKED_SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
 /// Number of aggregate CPU/RSS samples kept for sparkline history.
 pub const HISTORY_SAMPLES: usize = 12;
 
@@ -408,6 +413,25 @@ impl ProcTracker {
         !inner.entries.is_empty() && inner.entries.values().all(|e| e.kind.is_infra())
     }
 
+    /// The run ids of the Run entries, when every other entry is infra and each
+    /// Run entry is an active one of this session with a run id. None when some
+    /// entry needs the normal pace (a leftover, an orphan, a released run, a
+    /// Run entry without a run id).
+    fn active_run_ids(&self) -> Option<Vec<String>> {
+        let inner = self.lock();
+        let mut ids = Vec::new();
+        for e in inner.entries.values() {
+            if e.kind.is_infra() {
+                continue;
+            }
+            if e.session != inner.session || e.released.is_some() {
+                return None;
+            }
+            ids.push(e.run_id.clone()?);
+        }
+        Some(ids)
+    }
+
     pub fn counts(&self) -> Counts {
         let inner = self.lock();
         counts_of(&inner, Instant::now())
@@ -745,15 +769,27 @@ fn history_totals(view: &[EntryView]) -> (f32, u64) {
     (rows().map(|p| p.cpu).sum(), rows().map(|p| p.rss_kb).sum())
 }
 
+/// The slower interval the sampler may use while nothing tracked is working,
+/// or None for the normal [`SAMPLE_INTERVAL`] pace.
+fn slow_pace(tracker: &ProcTracker) -> Option<Duration> {
+    if tracker.all_infra() {
+        return Some(INFRA_SAMPLE_INTERVAL);
+    }
+    // Asked outside the tracker lock (the warm pool has a lock of its own).
+    let runs = tracker.active_run_ids()?;
+    (!runs.is_empty() && runs.iter().all(|id| crate::runs::warm::is_warm(id)))
+        .then_some(PARKED_SAMPLE_INTERVAL)
+}
+
 /// Periodic sampler: keeps the live view fresh and emits [`CHANGED_EVENT`].
 pub fn start_sampler<R: tauri::Runtime>(app: AppHandle<R>, tracker: ProcTracker) {
     tauri::async_runtime::spawn(async move {
         let kick = tracker.lock().kick.clone();
         let mut tick = tokio::time::interval(SAMPLE_INTERVAL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Track when we last sampled an infra-only snapshot so we can slow down
-        // the ps poll rate when no user sessions are running.
-        let mut last_infra_sample = tokio::time::Instant::now()
+        // When we last ran ps, so the poll rate can slow down while no user
+        // session is working (infra only, or only parked warm sidecars).
+        let mut last_sample = tokio::time::Instant::now()
             .checked_sub(INFRA_SAMPLE_INTERVAL)
             .unwrap_or_else(tokio::time::Instant::now);
         loop {
@@ -775,10 +811,13 @@ pub fn start_sampler<R: tauri::Runtime>(app: AppHandle<R>, tracker: ProcTracker)
                 }
                 continue;
             }
-            // Only infra processes (translate sidecars, ssh-agents, probes):
-            // skip the expensive ps scan unless INFRA_SAMPLE_INTERVAL has passed.
-            if tracker.all_infra() && last_infra_sample.elapsed() < INFRA_SAMPLE_INTERVAL {
-                continue;
+            // Only infra processes (translate sidecars, ssh-agents, probes), or
+            // besides them only warm sidecars parked between turns: skip the
+            // expensive ps scan until the slower interval has passed.
+            if let Some(every) = slow_pace(&tracker) {
+                if last_sample.elapsed() < every {
+                    continue;
+                }
             }
             let rows = tokio::task::spawn_blocking(ps::snapshot)
                 .await
@@ -794,9 +833,7 @@ pub fn start_sampler<R: tauri::Runtime>(app: AppHandle<R>, tracker: ProcTracker)
                     let (cpu, rss_kb) = history_totals(&tracker.view());
                     hist.push(cpu, rss_kb);
                 }
-                if tracker.all_infra() {
-                    last_infra_sample = tokio::time::Instant::now();
-                }
+                last_sample = tokio::time::Instant::now();
             }
         }
     });
