@@ -639,7 +639,6 @@ async fn todo_add(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
         priority,
         estimate_min,
         source_url,
-        ..Default::default()
     };
     let todo = todos::add_todo_inner(&ctx.app, &ctx.db, input)
         .await

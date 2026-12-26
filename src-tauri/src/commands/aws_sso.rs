@@ -2166,7 +2166,7 @@ aws_session_token = tok
                 access_key_id: id.into(),
                 secret_access_key: secret.into(),
             };
-            let err = merge_credentials("", "malme", &k).err().expect("rejected");
+            let err = merge_credentials("", "malme", &k).expect_err("rejected");
             assert!(secret.is_empty() || !err.contains("Zq9"), "{err}");
             assert!(!err.contains(id), "{err}");
         }

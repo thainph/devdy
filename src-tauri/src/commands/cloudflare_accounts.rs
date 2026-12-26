@@ -1002,7 +1002,7 @@ mod tests {
         std::fs::set_permissions(&cfg_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
         let r = cloudflare_logout_inner(&db, &root, &a.id, w.as_ref()).await;
         std::fs::set_permissions(&cfg_dir, before).unwrap();
-        let e = r.err().expect("local removal failure must be an error");
+        let e = r.expect_err("local removal failure must be an error");
         assert!(e.contains("could not remove the local session"), "{e}");
         assert!(sandbox::is_logged_in(&dir));
         let _ = std::fs::remove_dir_all(root);

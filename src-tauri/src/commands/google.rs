@@ -189,7 +189,7 @@ p{{color:#9ca3af;font-size:14px;line-height:1.5}}</style></head>\
     );
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        html.as_bytes().len(),
+        html.len(),
         html
     )
 }

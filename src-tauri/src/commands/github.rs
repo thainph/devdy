@@ -290,7 +290,7 @@ async fn build_issue_markdown(
         issue_number,
         issue.title.as_str(),
         issue.user.login.as_str(),
-        issue.created_at.to_string(),
+        issue.created_at,
         issue.labels.iter().map(|l| l.name.clone()).collect::<Vec<_>>().join(", "),
         chrono::Utc::now().to_rfc3339(),
         issue.title.as_str(),
@@ -304,7 +304,7 @@ async fn build_issue_markdown(
         md.push_str(&format!(
             "---\n\n**Comment by {}** ({})\n\n{}\n\n",
             comment.user.login.as_str(),
-            comment.created_at.to_string(),
+            comment.created_at,
             comment.body.as_deref().unwrap_or(""),
         ));
     }
@@ -608,7 +608,7 @@ async fn build_pr_markdown(
                     md.push_str(&format!(
                         "**{}** ({}): {}\n\n",
                         comment.user.login.as_str(),
-                        comment.created_at.to_string(),
+                        comment.created_at,
                         comment.body.as_deref().unwrap_or(""),
                     ));
                 }
@@ -703,7 +703,7 @@ async fn build_pr_markdown(
                 "**{}** on {} ({}):\n\n{}\n\n",
                 login,
                 location,
-                comment.created_at.to_string(),
+                comment.created_at,
                 comment.body.trim(),
             ));
         }

@@ -1532,7 +1532,7 @@ mod tests {
 
         // The rest arrives without its newline yet: a whole JSON object, taken.
         let mut h = fs::OpenOptions::new().append(true).open(&f).unwrap();
-        std::io::Write::write_all(&mut h, line2[30..].as_bytes()).unwrap();
+        std::io::Write::write_all(&mut h, &line2.as_bytes()[30..]).unwrap();
         let len = fs::metadata(&f).unwrap().len();
         let off = convert_range(&f, off, len, "/proj", CLAUDE_FORMAT, &mut st, &mut log).unwrap();
         assert_eq!(off, len);
