@@ -286,7 +286,7 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
             runs: b.runs.len() as i64,
         })
         .collect();
-    by_engine.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    by_engine.sort_by_key(|x| std::cmp::Reverse(x.tokens));
 
     let mut by_project: Vec<ProjectStat> = by_project
         .into_iter()
@@ -298,7 +298,7 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
             runs: b.runs.len() as i64,
         })
         .collect();
-    by_project.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    by_project.sort_by_key(|x| std::cmp::Reverse(x.tokens));
 
     let mut by_model: Vec<ModelStat> = by_model
         .into_iter()
@@ -313,7 +313,7 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
             runs: b.runs.len() as i64,
         })
         .collect();
-    by_model.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    by_model.sort_by_key(|x| std::cmp::Reverse(x.tokens));
 
     let by_account = account_stats(by_account);
     let by_codex_account = account_stats(by_codex_account);
@@ -340,7 +340,7 @@ fn account_stats(buckets: HashMap<String, (Option<String>, Bucket)>) -> Vec<Acco
             runs: b.runs.len() as i64,
         })
         .collect();
-    out.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    out.sort_by_key(|x| std::cmp::Reverse(x.tokens));
     out
 }
 
