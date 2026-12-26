@@ -301,22 +301,26 @@ test.describe('settings', () => {
     expect(cmd.item_id).toBe('cl-2')
   })
 
-  test('Engine Paths: the desktop card, values left to the desktop', async ({ page }) => {
+  // Engine Paths were replaced by the read-only Engines status card (spec §6.3:
+  // no path fields); it only shows when the Host advertises `engines_status`,
+  // which this fixture does not — nothing editable is offered either way.
+  test('Engines: no path fields; hidden when the Host lacks engines_status', async ({ page }) => {
     await section(page, 'engine')
-    const card = page.locator('[data-settings-card="engine"]')
-    await expect(card).toContainText('Claude binary path')
-    await expect(card.locator('input, [data-setting]')).toHaveCount(0)
+    await expect(page.locator('[data-settings-section="engine"]')).toBeVisible()
+    await expect(page.locator('[data-settings-card="engine"]')).toHaveCount(0)
+    await expect(page.locator('[data-pane-key="settings"] input')).toHaveCount(0)
   })
 
-  test('Working hours: the desktop card (no phone back button), saved to the Host', async ({ page }) => {
+  // Working hours auto-save (no Save button): a valid change goes to the Host.
+  test('Working hours: the desktop card (no phone back button), auto-saved to the Host', async ({ page }) => {
     await section(page, 'focus')
     const card = page.locator('[data-settings-card="focus"]')
     await expect(card).toBeVisible()
     await expect(page.locator('[data-pane-key="settings"]').getByRole('button', { name: 'Back', exact: true })).toHaveCount(0)
-    const save = card.getByRole('button', { name: 'Save' })
-    await expect(save).toBeDisabled()
-    await card.getByRole('button', { name: 'Sat' }).click()
-    await save.click()
+    await expect(card.getByRole('button', { name: 'Save' })).toHaveCount(0)
+    const sat = card.getByRole('button', { name: 'Sat' })
+    await expect(sat).toBeEnabled()
+    await sat.click()
     await expect.poll(async () => (await sent(page, 'focus_settings_set')).length).toBe(1)
     expect(((await sent(page, 'focus_settings_set'))[0].settings as { work_days: number[] }).work_days).toEqual([1, 2, 3, 4, 5, 6])
   })
