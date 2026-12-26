@@ -22,12 +22,20 @@ export interface ProjectFolder {
 
 export interface WorktreeGitState {
   dirty: boolean | null
+  /** Ignored files outside build-artifact folders (first few), lost on delete; null = unknown. */
+  ignoredFiles: string[] | null
+  ignoredCount: number
+  /** Commits on no branch / remote / tag of the project's repository (block a delete). */
   uniqueCommits: number | null
+  /** Commits only its own branch holds (kept there after a delete). */
+  branchOnlyCommits: number | null
   branch: string | null
   gitReadable: boolean
+  /** A repository of its own (a clone): never proven safe. */
+  standaloneRepo: boolean
 }
 
-export type WorktreeBlocker = 'uncommitted_changes' | 'unique_commits' | 'cannot_verify'
+export type WorktreeBlocker = 'standalone_repo' | 'uncommitted_changes' | 'ignored_files' | 'unique_commits' | 'cannot_verify'
 
 export interface AbandonedWorktree {
   projectId: string
@@ -36,6 +44,8 @@ export interface AbandonedWorktree {
   name: string
   usage: Usage
   artifacts: Usage
+  /** Artifact-named folders kept because git could not confirm they are build output. */
+  artifactsSkipped: number
   git: WorktreeGitState
   deleteBlocker: WorktreeBlocker | null
 }
@@ -131,8 +141,19 @@ export function reclaimable(report: StorageReport): Usage {
   ])
 }
 
+/** Run logs without a session row are kept this many days (the dev and release builds share
+ *  the runs folder but not their databases). Mirrors `maintenance::ORPHAN_MIN_AGE`. */
+export const ORPHAN_MIN_AGE_DAYS = 7
+
+/** The ignored files a worktree would lose, as one short list ("a, b, c +2"). */
+export function ignoredSummary(git: WorktreeGitState): string {
+  const shown = git.ignoredFiles ?? []
+  const more = git.ignoredCount - shown.length
+  return more > 0 ? `${shown.join(', ')} +${more}` : shown.join(', ')
+}
+
 /** Error codes the cleanup can return that have their own message. */
-const KNOWN_ERRORS = ['not_abandoned', 'uncommitted_changes', 'unique_commits', 'cannot_verify', 'out_of_scope', 'symlink', 'denied', 'missing'] as const
+const KNOWN_ERRORS = ['not_abandoned', 'standalone_repo', 'uncommitted_changes', 'ignored_files', 'unique_commits', 'cannot_verify', 'out_of_scope', 'symlink', 'denied', 'missing'] as const
 export type CleanErrorCode = (typeof KNOWN_ERRORS)[number] | 'other'
 
 export function cleanErrorCode(e: unknown): CleanErrorCode {

@@ -2,13 +2,14 @@
 // Run: node --test src/lib/__tests__/storage.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanErrorCode, cleanPreview, reclaimable, reportTotal, sumUsage, RETENTION_OPTIONS, DEFAULT_RETENTION_DAYS } from '../storage.ts'
+import { cleanErrorCode, cleanPreview, ignoredSummary, reclaimable, reportTotal, sumUsage, RETENTION_OPTIONS, DEFAULT_RETENTION_DAYS } from '../storage.ts'
 import { formatBytes } from '../engines.ts'
 
 const u = (bytes, files) => ({ bytes, files })
 const wt = (path, usage, artifacts, deleteBlocker = null) => ({
   projectId: 'p1', projectName: 'Shop', path, name: path.split('/').pop(), usage, artifacts,
-  git: { dirty: false, uniqueCommits: 0, branch: null, gitReadable: false }, deleteBlocker,
+  artifactsSkipped: 0,
+  git: { dirty: false, ignoredFiles: [], ignoredCount: 0, uniqueCommits: 0, branchOnlyCommits: 0, branch: null, gitReadable: false, standaloneRepo: false }, deleteBlocker,
 })
 const report = {
   runLogs: [
@@ -67,4 +68,13 @@ test('size formatting', () => {
   assert.equal(formatBytes(1536), '1.5 KB')
   assert.equal(formatBytes(5 * 1024 * 1024), '5 MB')
   assert.equal(formatBytes(3 * 1024 ** 3), '3.00 GB')
+})
+
+test('ignored files a delete would lose are listed briefly', () => {
+  const git = { ignoredFiles: ['.env.local', 'notes.md'], ignoredCount: 2 }
+  assert.equal(ignoredSummary(git), '.env.local, notes.md')
+  assert.equal(ignoredSummary({ ignoredFiles: ['a', 'b', 'c', 'd', 'e'], ignoredCount: 8 }), 'a, b, c, d, e +3')
+  assert.equal(ignoredSummary({ ignoredFiles: null, ignoredCount: 0 }), '')
+  assert.equal(cleanErrorCode('ignored_files'), 'ignored_files')
+  assert.equal(cleanErrorCode('standalone_repo'), 'standalone_repo')
 })

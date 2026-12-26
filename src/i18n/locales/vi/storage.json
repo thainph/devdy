@@ -16,26 +16,29 @@
     "worktreeDeleteTitle": "Xoá worktree “{name}”?",
     "worktreeDeleteMessage": "Thao tác này xoá vĩnh viễn thư mục ({files} tệp, {size}) rồi chạy git worktree prune. Nhánh của nó được giữ lại.",
     "artifactsTitle": "Xoá build artifact của “{name}”?",
-    "artifactsMessage": "Thao tác này xoá target/, node_modules/ và dist/ bên trong: {files} tệp ({size})."
+    "artifactsMessage": "Thao tác này xoá target/, node_modules/ và dist/ bên trong: {files} tệp ({size}).",
+    "runLogsNote": "Log không còn phiên nhưng mới hơn {days} ngày vẫn được giữ."
   },
   "cleaned": "Đã giải phóng {size} ({files} tệp)",
   "errors": {
     "not_abandoned": "Worktree này đang được dùng lại hoặc không còn nữa. Hãy làm mới rồi thử lại.",
     "uncommitted_changes": "Còn thay đổi chưa commit.",
-    "unique_commits": "Có commit không nằm trên nhánh nào khác.",
+    "unique_commits": "Có commit không nằm trên nhánh, nhánh remote hay tag nào.",
     "cannot_verify": "Git không còn xác định được liệu có mất gì không.",
     "out_of_scope": "Từ chối: đường dẫn nằm ngoài thư mục của Devdy.",
     "symlink": "Từ chối: đường dẫn là symbolic link.",
     "denied": "Từ chối: thư mục này không bao giờ được dọn.",
     "missing": "Đã không còn.",
-    "other": "Dọn dẹp thất bại."
+    "other": "Dọn dẹp thất bại.",
+    "standalone_repo": "Thư mục chứa repository riêng (bản clone): các nhánh của nó sẽ mất theo.",
+    "ignored_files": "Có tệp bị gitignore sẽ bị mất."
   },
   "groups": {
     "devdyFiles": "Tệp của Devdy",
     "runLogs": "Log phiên chạy",
-    "runLogsHint": "Log phiên trong .devdy/runs của từng dự án. Dọn sẽ xoá log của phiên đã bị xoá và log quá thời hạn lưu; phiên được ghim/bảo vệ luôn được giữ.",
+    "runLogsHint": "Log phiên trong .devdy/runs của từng dự án. Dọn sẽ xoá log quá thời hạn lưu và log của phiên đã bị xoá cũ hơn {days} ngày (bản dev và bản release dùng chung thư mục này); phiên được ghim/bảo vệ luôn được giữ.",
     "syncBackup": "Bản sao lưu sync cũ",
-    "syncBackupHint": "<project>/.devdy/sync-backup do phiên bản cũ tạo ra, nay không còn dùng.",
+    "syncBackupHint": "<project>/.devdy/sync-backup do phiên bản cũ tạo ra, nay không còn dùng. Mục cũ hơn 30 ngày được tự xoá.",
     "worktrees": "Worktree bị bỏ rơi",
     "worktreesHint": "Thư mục trong .devdy/worktrees mà cả Devdy lẫn git đều không còn biết. Không bao giờ tự xoá.",
     "worktreesNone": "Không có worktree bị bỏ rơi.",
@@ -67,6 +70,10 @@
     "dirty": "Có thay đổi chưa commit",
     "uniqueCommits": "{n} commit không nằm trên nhánh nào khác",
     "unknown": "Không rõ trạng thái",
-    "clean": "Không có thay đổi, không có gì chưa merge"
+    "clean": "Không có thay đổi, không có gì chưa merge",
+    "ignoredFiles": "Sẽ mất: {files}",
+    "branchKeeps": "{n} commit được giữ trên nhánh {branch}",
+    "standalone": "Repository riêng",
+    "artifactsSkipped": "Giữ lại {n} thư mục: git không xác nhận được là build output"
   }
 }

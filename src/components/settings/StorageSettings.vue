@@ -10,8 +10,8 @@ import { AppSelect, Badge, Button, Card, Skeleton } from '@/components/ui'
 import { invoke } from '@/lib/tauri'
 import { formatBytes } from '@/lib/engines'
 import {
-  cleanErrorCode, cleanPreview, reclaimable, reportTotal,
-  RETENTION_OPTIONS, RETENTION_SETTING,
+  cleanErrorCode, cleanPreview, ignoredSummary, reclaimable, reportTotal,
+  ORPHAN_MIN_AGE_DAYS, RETENTION_OPTIONS, RETENTION_SETTING,
   type AbandonedWorktree, type CleanTarget, type StorageReport, type Usage,
 } from '@/lib/storage'
 import { useConfirm } from '@/composables/useConfirm'
@@ -69,7 +69,9 @@ async function clean(target: CleanTarget, title: string, message: string) {
 function cleanGroup(target: CleanTarget, groupLabel: string) {
   if (!report.value) return
   const u = cleanPreview(report.value, target)
-  void clean(target, t('storage.confirm.title', { group: groupLabel }), t('storage.confirm.message', { files: u.files, size: size(u) }))
+  let message = t('storage.confirm.message', { files: u.files, size: size(u) })
+  if (target.kind === 'run_logs') message += `\n${t('storage.confirm.runLogsNote', { days: ORPHAN_MIN_AGE_DAYS })}`
+  void clean(target, t('storage.confirm.title', { group: groupLabel }), message)
 }
 
 function cleanArtifacts(w: AbandonedWorktree) {
@@ -140,6 +142,8 @@ const runLogsCleanable = computed<Usage>(() =>
 )
 
 function worktreeState(w: AbandonedWorktree): { tone: 'warning' | 'neutral' | 'success'; text: string } {
+  if (w.deleteBlocker === 'standalone_repo') return { tone: 'warning', text: t('storage.worktree.standalone') }
+  if (w.deleteBlocker === 'ignored_files') return { tone: 'warning', text: t('storage.worktree.ignoredFiles', { files: ignoredSummary(w.git) }) }
   if (w.deleteBlocker === 'uncommitted_changes') return { tone: 'warning', text: t('storage.worktree.dirty') }
   if (w.deleteBlocker === 'unique_commits') return { tone: 'warning', text: t('storage.worktree.uniqueCommits', { n: w.git.uniqueCommits ?? 0 }) }
   if (w.deleteBlocker === 'cannot_verify') return { tone: 'neutral', text: t('storage.worktree.unknown') }
@@ -187,7 +191,7 @@ function worktreeState(w: AbandonedWorktree): { tone: 'warning' | 'neutral' | 's
             {{ runLogsCleanable.files ? `${t('storage.clean')} · ${size(runLogsCleanable)}` : t('storage.nothingToClean') }}
           </Button>
         </template>
-        <p class="text-meta text-muted-foreground leading-relaxed">{{ t('storage.groups.runLogsHint') }}</p>
+        <p class="text-meta text-muted-foreground leading-relaxed">{{ t('storage.groups.runLogsHint', { days: ORPHAN_MIN_AGE_DAYS }) }}</p>
         <div class="space-y-1.5">
           <div class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('storage.retention.label') }}</div>
           <AppSelect v-model="retention" size="sm" :options="retentionOptions" />
@@ -235,6 +239,12 @@ function worktreeState(w: AbandonedWorktree): { tone: 'warning' | 'neutral' | 's
               <span v-if="w.git.branch" class="font-mono text-caption">{{ t('storage.worktree.branch', { branch: w.git.branch }) }}</span>
               <span v-if="w.artifacts.files">· {{ t('storage.worktree.artifacts', { size: size(w.artifacts) }) }}</span>
             </div>
+            <p v-if="w.git.branch && w.git.branchOnlyCommits" class="text-meta text-muted-foreground">
+              {{ t('storage.worktree.branchKeeps', { n: w.git.branchOnlyCommits, branch: w.git.branch }) }}
+            </p>
+            <p v-if="w.artifactsSkipped" class="text-meta text-muted-foreground">
+              {{ t('storage.worktree.artifactsSkipped', { n: w.artifactsSkipped }) }}
+            </p>
             <div class="flex flex-wrap items-center justify-end gap-1.5">
               <Button
                 size="xs"

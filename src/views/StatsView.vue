@@ -6,6 +6,7 @@
 // beside the engine split, three ranked breakdowns side by side, storage last.
 import { ref, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import {
   Chart as ChartJS,
   Tooltip,
@@ -15,7 +16,7 @@ import {
   LinearScale,
 } from 'chart.js'
 import { Bar } from 'vue-chartjs'
-import { Coins, RefreshCw, Trash2, Loader2, Info, AlertTriangle } from 'lucide-vue-next'
+import { Coins, RefreshCw, Trash2, Loader2, Info, AlertTriangle, Settings2 } from 'lucide-vue-next'
 import { Button, Input, Card, AppSelect, PageHeader, PageHeaderButton, SegmentedControl, type SegmentedOption } from '@/components/ui'
 import RankedTable, { type RankedRow } from '@/components/stats/RankedTable.vue'
 import QuotaOverview from '@/components/stats/QuotaOverview.vue'
@@ -277,6 +278,11 @@ async function doReset() {
 
 // ── storage: disk usage (read-only; space is freed by deleting sessions) ───────
 const storage = ref<StorageStats | null>(null)
+const router = useRouter()
+/** Cleanups live in Settings → Storage; this tile only measures. */
+function openStorageSettings() {
+  router.push({ path: '/settings', query: { section: 'storage' } }).catch(() => {})
+}
 const storageLoading = ref(false)
 
 function fmtBytes(n: number): string {
@@ -452,7 +458,11 @@ async function loadStorage() {
             {{ t('stats.storage.title') }}
             <span v-if="storage" class="font-normal">{{ t('stats.storage.totalSuffix', { bytes: fmtBytes(storage.total_bytes) }) }}</span>
           </h2>
-          <Button variant="ghost" size="xs" class="ml-auto" :disabled="storageLoading" @click="loadStorage">
+          <Button variant="ghost" size="xs" class="ml-auto" data-testid="stats-open-storage-settings" @click="openStorageSettings">
+            <Settings2 class="h-3 w-3" :stroke-width="2" />
+            {{ t('stats.storage.manage') }}
+          </Button>
+          <Button variant="ghost" size="xs" :disabled="storageLoading" @click="loadStorage">
             <Loader2 v-if="storageLoading" class="h-3 w-3 animate-spin" />
             <RefreshCw v-else class="h-3 w-3" :stroke-width="2" />
             {{ t('stats.storage.rescan') }}

@@ -26,8 +26,13 @@ use crate::maintenance;
 use scope::Scope;
 use worktrees::GitState;
 
-/// A run log with no run row is offered for manual cleanup once it is this old.
-const MANUAL_ORPHAN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// A run log with no run row is cleaned (manually too) only once it is this old: the dev and
+/// release builds share `<project>/.devdy/runs` but not their databases, so a young log
+/// without a row may well be the other build's live session.
+const ORPHAN_AGE: Duration = maintenance::ORPHAN_MIN_AGE;
+/// Entries of the old `sync-backup` folders are deleted by the daily maintenance once their
+/// mtime is this old.
+pub(crate) const SYNC_BACKUP_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const SYNC_BACKUP_DIR: &str = "sync-backup";
 const LEGACY_BACKUPS_DIR: &str = "legacy-backups";
 const DB_BACKUP_PREFIX: &str = "data.db.bak-";
@@ -114,8 +119,10 @@ pub struct AbandonedWorktree {
     pub path: String,
     pub name: String,
     pub usage: Usage,
-    /// `target/`, `node_modules/`, `dist/` inside it.
+    /// `target/`, `node_modules/`, `dist/` inside it that git confirms are build output.
     pub artifacts: Usage,
+    /// Artifact-named folders left out because that could not be confirmed.
+    pub artifacts_skipped: u32,
     pub git: GitState,
     /// Why "delete entirely" is not offered (`uncommitted_changes` | `unique_commits` |
     /// `cannot_verify`); `None` = it can be.
@@ -209,10 +216,59 @@ async fn abandoned_of(project: &Path, known: &HashSet<PathBuf>) -> Vec<PathBuf> 
     let Some(registered) = worktrees::registered(project).await else {
         return Vec::new();
     };
-    worktrees::abandoned(&dirs, known, &registered)
-        .into_iter()
-        .cloned()
+    let mut out = Vec::new();
+    for d in worktrees::abandoned(&dirs, known, &registered) {
+        // Its own `.git` still leads to the project's repository: a live worktree that git
+        // listed under another spelling (case / Unicode form). In doubt, not flagged.
+        if !worktrees::is_live_worktree(project, d).await {
+            out.push(d.clone());
+        }
+    }
+    out
+}
+
+/// Entries directly in a `sync-backup` folder whose own mtime is older than `max_age`. Pure.
+pub(crate) fn old_entries(
+    entries: &[(PathBuf, std::time::SystemTime)],
+    now: std::time::SystemTime,
+    max_age: Duration,
+) -> Vec<PathBuf> {
+    entries
+        .iter()
+        .filter(|(_, m)| now.duration_since(*m).is_ok_and(|d| d >= max_age))
+        .map(|(p, _)| p.clone())
         .collect()
+}
+
+/// Entries of `<project>/.devdy/sync-backup` (lstat: a symlink is listed as itself and then
+/// refused by the scope check, never followed) with their mtime.
+fn sync_backup_entries(dir: &Path) -> Vec<(PathBuf, std::time::SystemTime)> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .filter_map(|e| {
+            let m = std::fs::symlink_metadata(e.path()).ok()?;
+            Some((e.path(), m.modified().ok()?))
+        })
+        .collect()
+}
+
+/// Delete the sync-backup entries older than `max_age` in every project (blocking).
+fn sweep_sync_backups(scope: &Scope, projects: &[PathBuf], max_age: Duration) -> Usage {
+    let now = std::time::SystemTime::now();
+    let mut freed = Usage::default();
+    for p in projects {
+        let dir = p.join(".devdy").join(SYNC_BACKUP_DIR);
+        // The folder itself must be a real directory inside the project's .devdy.
+        if scope.check(&dir).is_err() {
+            continue;
+        }
+        for e in old_entries(&sync_backup_entries(&dir), now, max_age) {
+            freed.add(remove_checked(scope, &e));
+        }
+    }
+    freed
 }
 
 fn db_backup_files(app_data: &Path) -> Vec<PathBuf> {
@@ -263,7 +319,7 @@ pub async fn scan(db: &Db, app_data: &Path) -> Result<StorageReport, String> {
         let devdy = p.path.join(".devdy");
         let runs_dir = devdy.join("runs");
         let total = blocking(move || tree_usage(&runs_dir)).await?;
-        let plan = maintenance::plan_run_logs(db, &p.path, MANUAL_ORPHAN_AGE, retention).await?;
+        let plan = maintenance::plan_run_logs(db, &p.path, ORPHAN_AGE, retention).await?;
         let cleanable = Usage {
             bytes: plan.iter().map(|(_, s, _)| s).sum(),
             files: plan.len() as u64,
@@ -289,11 +345,12 @@ pub async fn scan(db: &Db, app_data: &Path) -> Result<StorageReport, String> {
             });
         }
         for dir in abandoned_of(&p.path, &known).await {
+            let (found, skipped) = worktrees::artifacts(&p.path, &dir).await;
             let d = dir.clone();
             let (usage, artifacts) = blocking(move || {
                 let mut a = Usage::default();
-                for x in worktrees::artifact_dirs(&d) {
-                    a.add(tree_usage(&x));
+                for x in &found {
+                    a.add(tree_usage(x));
                 }
                 (tree_usage(&d), a)
             })
@@ -309,6 +366,7 @@ pub async fn scan(db: &Db, app_data: &Path) -> Result<StorageReport, String> {
                 path: dir.display().to_string(),
                 usage,
                 artifacts,
+                artifacts_skipped: skipped as u32,
                 delete_blocker: worktrees::delete_blocker(&git).map(str::to_string),
                 git,
             });
@@ -439,8 +497,7 @@ pub async fn clean(db: &Db, app_data: &Path, target: CleanTarget) -> Result<Usag
                 .iter()
                 .filter(|p| project_id.as_ref().is_none_or(|id| *id == p.id))
             {
-                let plan =
-                    maintenance::plan_run_logs(db, &p.path, MANUAL_ORPHAN_AGE, retention).await?;
+                let plan = maintenance::plan_run_logs(db, &p.path, ORPHAN_AGE, retention).await?;
                 // Only logs still inside the project's .devdy.
                 let plan: Vec<_> = plan
                     .into_iter()
@@ -495,11 +552,19 @@ pub async fn clean(db: &Db, app_data: &Path, target: CleanTarget) -> Result<Usag
             blocking(move || remove_checked(&scope, &dir)).await?
         }
         CleanTarget::WorktreeArtifacts { path } => {
-            let (_, dir) = find_abandoned(db, &projects, &path).await?;
+            let (project, dir) = find_abandoned(db, &projects, &path).await?;
             scope.check(&dir).map_err(|e| e.code().to_string())?;
+            let (found, skipped) = worktrees::artifacts(&project, &dir).await;
+            if skipped > 0 {
+                tracing::info!(
+                    event = "storage_artifacts_skipped",
+                    folders = skipped,
+                    "artifact-named folders kept (not confirmed as build output)"
+                );
+            }
             blocking(move || {
                 let mut f = Usage::default();
-                for a in worktrees::artifact_dirs(&dir) {
+                for a in found {
                     f.add(remove_checked(&scope, &a));
                 }
                 f
@@ -531,13 +596,15 @@ pub async fn clean(db: &Db, app_data: &Path, target: CleanTarget) -> Result<Usag
 
 // ---- Daily maintenance --------------------------------------------------------------------
 
-/// Part of the daily maintenance: trim app logs past the cap; report abandoned worktrees
-/// (counts and bytes only, never deleted).
+/// Part of the daily maintenance: trim app logs past the cap, delete `sync-backup` entries
+/// older than [`SYNC_BACKUP_MAX_AGE`], report abandoned worktrees (counts and bytes only,
+/// never deleted).
 pub async fn maintenance_pass(db: &Db, app_data: &Path) {
     let Ok(projects) = projects(db).await else {
         return;
     };
     let scope = make_scope(&projects, app_data);
+    let sb_scope = scope.clone();
     let logs_dir = app_data.join("logs");
     let trimmed = blocking(move || {
         let files = app_logs::list(&logs_dir);
@@ -561,6 +628,19 @@ pub async fn maintenance_pass(db: &Db, app_data: &Path) {
             files = trimmed.files,
             bytes = trimmed.bytes,
             "deleted app logs past the cap"
+        );
+    }
+    let project_paths: Vec<PathBuf> = projects.iter().map(|p| p.path.clone()).collect();
+    let swept =
+        blocking(move || sweep_sync_backups(&sb_scope, &project_paths, SYNC_BACKUP_MAX_AGE))
+            .await
+            .unwrap_or_default();
+    if swept.files > 0 || swept.bytes > 0 {
+        tracing::info!(
+            event = "sync_backups_swept",
+            files = swept.files,
+            bytes = swept.bytes,
+            "deleted old sync-backup entries"
         );
     }
     let Ok(known) = known_paths(db).await else {
@@ -669,5 +749,62 @@ mod tests {
             serde_json::from_str(r#"{"kind":"worktree_delete","path":"/p/.devdy/worktrees/a"}"#)
                 .unwrap();
         assert!(matches!(t, CleanTarget::WorktreeDelete { .. }));
+    }
+
+    #[test]
+    fn sync_backup_entries_past_thirty_days() {
+        let day = Duration::from_secs(86_400);
+        let now = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let entries = vec![
+            (PathBuf::from("/a"), now - 31 * day),
+            (PathBuf::from("/b"), now - 29 * day),
+            (PathBuf::from("/c"), now + day),
+        ];
+        assert_eq!(
+            old_entries(&entries, now, SYNC_BACKUP_MAX_AGE),
+            vec![PathBuf::from("/a")]
+        );
+    }
+
+    #[test]
+    fn sync_backup_sweep_deletes_old_entries_only_and_never_follows_links() {
+        let base = test_dir("sync-sweep");
+        let project = base.join("proj");
+        let sb = project.join(".devdy").join(SYNC_BACKUP_DIR);
+        let outside = base.join("outside");
+        std::fs::create_dir_all(sb.join("old/nested")).unwrap();
+        std::fs::create_dir_all(sb.join("new")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(sb.join("old/nested/f"), b"12345").unwrap();
+        std::fs::write(sb.join("old-file"), b"12").unwrap();
+        std::fs::write(sb.join("new/g"), b"1").unwrap();
+        std::fs::write(outside.join("keep"), b"keep").unwrap();
+        std::os::unix::fs::symlink(&outside, sb.join("link")).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(40 * 86_400);
+        for e in ["old", "old-file"] {
+            std::fs::File::open(sb.join(e))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        // The link's own mtime can't be set portably; its target is old too.
+        std::fs::File::open(&outside)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let scope = Scope::new(std::slice::from_ref(&project), None, None);
+        let freed = sweep_sync_backups(&scope, std::slice::from_ref(&project), SYNC_BACKUP_MAX_AGE);
+        assert_eq!(freed, Usage { bytes: 7, files: 2 });
+        assert!(!sb.join("old").exists());
+        assert!(!sb.join("old-file").exists());
+        assert!(sb.join("new/g").exists());
+        assert!(outside.join("keep").exists());
+        // A sync-backup that is itself a symlink out of .devdy is skipped whole.
+        std::fs::remove_dir_all(&sb).unwrap();
+        std::os::unix::fs::symlink(&outside, &sb).unwrap();
+        let freed = sweep_sync_backups(&scope, std::slice::from_ref(&project), Duration::ZERO);
+        assert_eq!(freed, Usage::default());
+        assert!(outside.join("keep").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
