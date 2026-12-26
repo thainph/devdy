@@ -36,6 +36,7 @@ import { useRunMetaSync } from '@/composables/useRunMetaSync'
 import { useRunToolScans } from '@/composables/useRunToolScans'
 import { useRunConductor } from '@/composables/useRunConductor'
 import { useRunHistoryList } from '@/composables/useRunHistoryList'
+import { useRunSelectionActions } from '@/composables/useRunSelectionActions'
 import { HISTORY_STATUS_DOT } from '@/lib/runViewHelpers'
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -99,7 +100,6 @@ import { promptsBefore } from '@/lib/remoteDesktop/promptNav'
 import { useConfirm } from '@/composables/useConfirm'
 import { usePrompt } from '@/composables/usePrompt'
 import { useToast } from '@/composables/useToast'
-import { openItemCreate, type ItemKind } from '@/lib/itemWindow'
 import { vMermaid } from '@/lib/mermaid'
 import { vCopyCode } from '@/lib/copyCode'
 import { matchProjectFile, parseLineRef, decorateFileLinks } from '@/lib/fileLinks'
@@ -636,6 +636,21 @@ function stopResize() {
 // Pre-stream logs render as Markdown.
 const legacyHtml = computed(() => (tHasStream.value ? '' : renderText(tLegacyText.value)))
 
+// Floating actions on a text selection in the output: translate, or capture it
+// as a note / todo of this run (see useRunSelectionActions).
+const {
+  translateTrigger,
+  activeTranslation,
+  defaultTranslateLang,
+  clearTranslateTrigger,
+  onSelectionMouseUp,
+  openTranslate,
+  closeTranslate,
+  openQuickCapture,
+  captureSelectionAsNote,
+  captureSelectionAsTodo,
+} = useRunSelectionActions({ convEl, projectId, project, currentRunId, currentRun })
+
 // Scroll behaviour: the output follows (stays pinned to the bottom) only while
 // the user is in "follow mode" — enabled by opening a run at its latest output,
 // sending a message or clicking the jump-to-latest button, disabled the moment
@@ -1106,19 +1121,6 @@ async function showToolInChat(toolId: string) {
   setTimeout(() => target.classList.remove(...TOOL_FLASH), 1200)
 }
 
-// ── Translate selection ─────────────────────────────────────────────────────
-// Drag-selecting text inside the AI-result output (live or history) surfaces a
-// small floating "Dịch" button; clicking it opens a TranslatePopover that calls
-// the one-shot `translate_text` backend command. Detection is a window mouseup
-// listener that checks the selection lands inside the output/history container.
-const translateTrigger = ref<{ text: string; x: number; y: number } | null>(null)
-const activeTranslation = ref<{ text: string; x: number; y: number } | null>(null)
-const defaultTranslateLang = computed(() => appSettings.settings?.translate_target_lang || 'vi')
-
-function clearTranslateTrigger() {
-  translateTrigger.value = null
-}
-
 // Auto-load the history window as the reader approaches either edge: older
 // records when near the top, newer ones when near the bottom. Held off briefly
 // right after a jump (the programmatic scroll would otherwise instantly prepend).
@@ -1169,74 +1171,8 @@ function onConvScroll() {
   }
 }
 
-function nodeInOutput(node: Node | null): boolean {
-  if (!node) return false
-  return !!convEl.value?.contains(node)
-}
-
-function onSelectionMouseUp() {
-  const sel = window.getSelection()
-  if (!sel || sel.isCollapsed) { translateTrigger.value = null; return }
-  const text = sel.toString().trim()
-  if (text.length < 2) { translateTrigger.value = null; return }
-  if (!nodeInOutput(sel.anchorNode) && !nodeInOutput(sel.focusNode)) {
-    translateTrigger.value = null
-    return
-  }
-  let rect: DOMRect | null = null
-  try { rect = sel.getRangeAt(0).getBoundingClientRect() } catch { rect = null }
-  if (!rect || (rect.width === 0 && rect.height === 0)) { translateTrigger.value = null; return }
-  translateTrigger.value = { text, x: rect.left, y: rect.bottom + 6 }
-  // Warm the translation sidecar now, while the user reaches for the button, so
-  // the first translation isn't paying Node/SDK cold-start.
-  void invoke('prewarm_translate').catch(() => {})
-}
-
-function openTranslate() {
-  const t = translateTrigger.value
-  if (!t) return
-  activeTranslation.value = { ...t }
-  translateTrigger.value = null
-}
-
-function closeTranslate() {
-  activeTranslation.value = null
-}
-
-// ── Quick capture from a run ────────────────────────────────────────────────
-// Jotting a thought down mid-run must not cost the user this screen: the capture
-// opens in the standalone item window (its own OS window, so no route change and
-// no overlay — the stream keeps its scroll and every open panel survives),
-// pre-filed under this project and run.
-function captureContext() {
-  return { projectId: projectId.value, runId: currentRunId.value }
-}
-
-function openQuickCapture(kind: ItemKind) {
-  openItemCreate(kind, captureContext())
-}
-
 // Slack threads / todos / notes linked to this session, for the header menus.
 const linked = useRunLinkedItems(currentRunId)
-
-/** Turn the current output selection into a pre-filled note. */
-function captureSelectionAsNote() {
-  const trigger = translateTrigger.value
-  if (!trigger) return
-  openItemCreate('note', captureContext(), {
-    title: currentRun.value?.title ?? project.value?.name ?? '',
-    content: trigger.text,
-  })
-  translateTrigger.value = null
-}
-
-/** Turn the current output selection into a pre-filled todo. */
-function captureSelectionAsTodo() {
-  const trigger = translateTrigger.value
-  if (!trigger) return
-  openItemCreate('todo', captureContext(), { content: trigger.text })
-  translateTrigger.value = null
-}
 
 /** Show a run just opened at its latest output and follow it, or where the
  * reader just left it (see `lib/sessionLanding.ts`). */
