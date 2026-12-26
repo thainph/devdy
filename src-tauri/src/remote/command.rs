@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 177] = [
+pub const ALLOW_LIST: [&str; 181] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -270,6 +270,13 @@ pub const ALLOW_LIST: [&str; 177] = [
     "interrupted_runs_list",
     "interrupted_runs_resume",
     "interrupted_runs_dismiss",
+    // Pull from another online Devdy desktop (host feature `device_sync`, see
+    // remote::device_sync); refused unless the client advertised `data` and
+    // browses every run. All on the command budget (a listing dials the relay).
+    "device_sync_devices",
+    "device_sync_analyze",
+    "device_sync_apply",
+    "device_sync_discard",
 ];
 
 /// The file-tree mutation actions (host feature
@@ -1220,6 +1227,14 @@ mod tests {
             is_read_only_action("engines.status"),
             "must use the read budget"
         );
+    }
+
+    #[test]
+    fn device_sync_actions_are_allowed_on_the_command_budget() {
+        for a in crate::remote::device_sync::ACTIONS {
+            assert!(is_allowed_action(a), "{a} must be allow-listed");
+            assert!(!is_read_only_action(a), "{a} stays on the command budget");
+        }
     }
 
     #[test]

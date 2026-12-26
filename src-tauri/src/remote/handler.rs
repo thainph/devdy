@@ -467,6 +467,8 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         || (is_file_ops_action(action) && (!ctx.data || !ctx.multi_run))
         // Settings mirror: data + multi_run (host-wide, not run-scoped).
         || !crate::remote::settings_mirror::permitted(action, ctx.data, ctx.multi_run)
+        // Device sync: data + multi_run (Host-wide data).
+        || !crate::remote::device_sync::permitted(action, ctx.data, ctx.multi_run)
     {
         reject(ctx, action, None, RejectReason::NotAllowed).await;
         command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
@@ -588,6 +590,12 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         None
     };
 
+    // Device sync is NOT under the shared freeze above: applying takes the exclusive one
+    // itself (holding a shared guard here would wait on ourselves).
+    if crate::remote::device_sync::is_action(action) {
+        crate::remote::device_sync::handle(ctx, &cmd).await;
+        return;
+    }
     if is_data_action(action) {
         crate::remote::data::handle(ctx, &cmd).await;
         return;

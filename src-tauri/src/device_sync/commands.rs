@@ -1,5 +1,7 @@
-//! Tauri commands of the pulling side. Only the local UI can call them: the web
-//! controller has no channel to invoke Tauri commands on the host.
+//! The pulling side: the Tauri commands of the local UI, and the core they share with the
+//! Remote Control web client (`crate::remote::device_sync`). The web reaches only a compact
+//! subset (list devices, analyze with a remembered key, apply, discard, last sync) through its
+//! own host actions, never these Tauri commands; the wrappers here stay thin.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,10 +72,19 @@ impl LastSync {
 /// The last successful pull on this device, if any.
 #[tauri::command]
 pub async fn device_sync_last(db: State<'_, Db>) -> Result<Option<LastSync>, String> {
-    Ok(remote::get_setting(db.inner(), KEY_LAST_SYNC)
-        .await
-        .and_then(|v| serde_json::from_str(&v).ok()))
+    Ok(last_sync(db.inner()).await)
 }
+
+/// The last successful pull on this device, if any (shared with Remote Control).
+pub(crate) async fn last_sync(db: &Db) -> Option<LastSync> {
+    remote::get_setting(db, KEY_LAST_SYNC)
+        .await
+        .and_then(|v| serde_json::from_str(&v).ok())
+}
+
+/// How a caller hears of a pull's progress: a Tauri event for the local UI, a sealed frame for
+/// the web client.
+pub(crate) type EmitProgress<'a> = &'a (dyn Fn(Progress) + Send + Sync);
 
 /// This device's relay URL, host token and device id; B needs no running
 /// Remote Control agent, only its configuration.
@@ -90,7 +101,12 @@ async fn relay_identity(db: &Db) -> Result<(String, String, String), String> {
 /// Other Devdy desktops of the owner online on the relay.
 #[tauri::command]
 pub async fn device_sync_list_devices(db: State<'_, Db>) -> Result<Vec<OnlineDevice>, String> {
-    let (url, token, device_id) = relay_identity(db.inner()).await?;
+    list_devices(db.inner()).await
+}
+
+/// Other Devdy desktops of the owner online on the relay (shared with Remote Control).
+pub(crate) async fn list_devices(db: &Db) -> Result<Vec<OnlineDevice>, String> {
+    let (url, token, device_id) = relay_identity(db).await?;
     transport::list_devices(&url, &token, &device_id).await
 }
 
@@ -153,11 +169,14 @@ pub const ERR_PASSWORD_REQUIRED: &str = "password_required";
 /// (Keychain; never the values).
 #[tauri::command]
 pub async fn device_sync_saved_keys() -> Result<Vec<String>, String> {
-    Ok(
-        tokio::task::spawn_blocking(crate::secrets::device_sync_key_ids)
-            .await
-            .unwrap_or_default(),
-    )
+    Ok(saved_key_ids().await)
+}
+
+/// Ids of the source devices whose key this machine remembers (never the keys).
+pub(crate) async fn saved_key_ids() -> Vec<String> {
+    tokio::task::spawn_blocking(crate::secrets::device_sync_key_ids)
+        .await
+        .unwrap_or_default()
 }
 
 /// Forget the remembered master password of `device_id`.
@@ -262,24 +281,44 @@ pub async fn device_sync_analyze(
     remember: Option<bool>,
     source_alias: Option<String>,
 ) -> Result<PlanSummary, String> {
-    let remember = remember.unwrap_or(true);
-    let (psk, source) = pull_key(&device_id, password.unwrap_or_default()).await?;
-    let result = analyze_with_key(
+    let emit = |p: Progress| {
+        let _ = app.emit(PROGRESS_EVENT, p);
+    };
+    analyze(
         &app,
         db.inner(),
         &device_id,
         &categories,
-        &psk,
+        password,
+        remember.unwrap_or(true),
         source_alias,
+        &emit,
     )
-    .await;
+    .await
+}
+
+/// The core of [`device_sync_analyze`], shared with Remote Control (which passes no
+/// `password`: only a remembered key is used there).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn analyze(
+    app: &AppHandle,
+    db: &Db,
+    device_id: &str,
+    categories: &SyncCategories,
+    password: Option<String>,
+    remember: bool,
+    source_alias: Option<String>,
+    emit: EmitProgress<'_>,
+) -> Result<PlanSummary, String> {
+    let (psk, source) = pull_key(device_id, password.unwrap_or_default()).await?;
+    let result = analyze_with_key(app, db, device_id, categories, &psk, source_alias, emit).await;
     // Only the pull proves the key; an error after it (local read) says nothing against it.
     let outcome = match &result {
         Ok(_) => Ok(()),
         Err(AnalyzeError::Pull(e)) => Err(e.as_str()),
         Err(AnalyzeError::Local(_)) => Ok(()),
     };
-    settle_key(&device_id, psk, source, remember, outcome).await;
+    settle_key(device_id, psk, source, remember, outcome).await;
     match result {
         Ok(summary) => Ok(summary),
         Err(AnalyzeError::Pull(e))
@@ -305,6 +344,7 @@ async fn analyze_with_key(
     categories: &SyncCategories,
     psk: &[u8; 32],
     source_alias: Option<String>,
+    emit: EmitProgress<'_>,
 ) -> Result<PlanSummary, AnalyzeError> {
     use AnalyzeError::*;
     let Some(_guard) = try_guard() else {
@@ -314,14 +354,11 @@ async fn analyze_with_key(
     if device_id == my_id {
         return Err(Pull(transport::ERR_DEVICE_OFFLINE.to_string()));
     }
-    let emit = |p: Progress| {
-        let _ = app.emit(PROGRESS_EVENT, p);
-    };
     let puller = Puller {
         device_id: my_id,
         alias: remote::device_alias(db).await.unwrap_or_default(),
     };
-    let pulled = transport::pull(&url, device_id, &puller, categories, psk, &emit)
+    let pulled = transport::pull(&url, device_id, &puller, categories, psk, emit)
         .await
         .map_err(Pull)?;
     let total = pulled.bytes.len() as u64;
@@ -372,17 +409,35 @@ pub async fn device_sync_apply(
     plan_id: String,
     choices: HashMap<String, Side>,
 ) -> Result<SyncReport, String> {
+    let emit = |p: Progress| {
+        let _ = app.emit(PROGRESS_EVENT, p);
+    };
+    apply(&app, db.inner(), plan_id, choices, &|_| Ok(()), &emit).await
+}
+
+/// A check of the plan right before it is applied (Remote Control refuses some plans); an
+/// `Err` code puts the plan back untouched.
+pub(crate) type PlanCheck<'a> = &'a (dyn Fn(&plan::Plan) -> Result<(), String> + Send + Sync);
+
+/// The core of [`device_sync_apply`], shared with Remote Control.
+pub(crate) async fn apply(
+    app: &AppHandle,
+    db: &Db,
+    plan_id: String,
+    choices: HashMap<String, Side>,
+    check: PlanCheck<'_>,
+    emit: EmitProgress<'_>,
+) -> Result<SyncReport, String> {
     let Some(_guard) = try_guard() else {
         return Err("busy".to_string());
     };
-    let db = db.inner();
     // Every Devdy write waits while the sync applies, in this process and in sidecar-mcp (see
     // `sync_freeze`); one already running finishes first.
     crate::sync_freeze::frozen(
-        Some(&app),
+        Some(app),
         db,
         FREEZE_WAIT,
-        apply_frozen(&app, db, plan_id, choices),
+        apply_frozen(app, db, plan_id, choices, check, emit),
     )
     .await
 }
@@ -392,8 +447,14 @@ async fn apply_frozen(
     db: &Db,
     plan_id: String,
     choices: HashMap<String, Side>,
+    check: PlanCheck<'_>,
+    emit: EmitProgress<'_>,
 ) -> Result<SyncReport, String> {
     let plan = plan::take_plan(&plan_id).ok_or_else(|| ERR_PLAN_EXPIRED.to_string())?;
+    if let Err(code) = check(&plan) {
+        plan::store_plan(plan);
+        return Err(code);
+    }
     let my_id = remote::ensure_device_id(db).await?;
     let hmac = hmac_key().await?;
     let env = ApplyEnv::for_app(app);
@@ -402,14 +463,11 @@ async fn apply_frozen(
         plan.source_alias.clone(),
         plan.cats.clone(),
     );
-    let _ = app.emit(
-        PROGRESS_EVENT,
-        Progress {
-            phase: Phase::Applying,
-            received: 0,
-            total: 0,
-        },
-    );
+    emit(Progress {
+        phase: Phase::Applying,
+        received: 0,
+        total: 0,
+    });
     // Each previous secret goes to the Keychain store before its item is changed; a failure
     // leaves that item unapplied (reported), never applied without its undo.
     let report =
@@ -422,14 +480,11 @@ async fn apply_frozen(
             tracing::warn!(event = "device_sync_last_write_failed", error = %e);
         }
     }
-    let _ = app.emit(
-        PROGRESS_EVENT,
-        Progress {
-            phase: Phase::Done,
-            received: 0,
-            total: 0,
-        },
-    );
+    emit(Progress {
+        phase: Phase::Done,
+        received: 0,
+        total: 0,
+    });
     tracing::info!(
         event = "device_sync_applied",
         changes = report.history_id.is_some()
@@ -488,8 +543,13 @@ pub const ERR_PLAN_EXPIRED: &str = "plan_expired";
 /// Drop an analysed plan (the user cancelled): nothing is written.
 #[tauri::command]
 pub async fn device_sync_discard(plan_id: String) -> Result<(), String> {
-    plan::discard_plan(&plan_id);
+    discard(&plan_id);
     Ok(())
+}
+
+/// Drop an analysed plan (shared with Remote Control).
+pub(crate) fn discard(plan_id: &str) {
+    plan::discard_plan(plan_id);
 }
 
 /// The syncs that can still be undone, newest first.
