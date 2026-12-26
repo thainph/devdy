@@ -15,6 +15,34 @@ import { hostHas, linkedRunLinkCmd, noteListCmd, runLinksListCmd, type LinkKindW
 import { toCaptureNote, toCaptureTodo, toDesktopThread, toRunLinkedItem } from '@/lib/remoteDesktop/captureRows'
 import type { ControllerSession } from '../../session'
 
+/** A `run_links_list` still unanswered after this long is assumed lost. */
+const LINKS_IN_FLIGHT_MS = 5_000
+/** A `run_links` answer this recent is reused instead of asking again. */
+const LINKS_FRESH_MS = 1_500
+
+/** `run_links_list` requests shared by every capture source of a session (the
+ * phone screen and each desktop run pane make one, and each re-asks after
+ * every run list): one request in flight per run, a fresh answer reused. */
+interface RunLinksRequests {
+  inFlight: Map<string, number>
+  answered: Map<string, { at: number; frame: RunLinksKind }>
+}
+const runLinksRequests = new WeakMap<ControllerSession, RunLinksRequests>()
+
+function runLinksRequestsOf(session: ControllerSession): RunLinksRequests {
+  let reqs = runLinksRequests.get(session)
+  if (!reqs) {
+    const r: RunLinksRequests = { inFlight: new Map(), answered: new Map() }
+    // Lives as long as the session (one listener per session, never per source).
+    session.onFrame('run_links', (p) => {
+      r.inFlight.delete(p.run_id)
+      r.answered.set(p.run_id, { at: Date.now(), frame: p })
+    })
+    runLinksRequests.set(session, (reqs = r))
+  }
+  return reqs
+}
+
 export function createCaptureSource(session: ControllerSession, opts: { runId: Readonly<Ref<string | null>> }) {
   const has = (f: Parameters<typeof hostHas>[1]) => hostHas(session.hostFeatures.value, f)
 
@@ -40,7 +68,18 @@ export function createCaptureSource(session: ControllerSession, opts: { runId: R
   const canLink = computed(() => has('run_links'))
   function loadLinks(): void {
     const id = opts.runId.value
-    if (id && canLink.value) session.send(runLinksListCmd(id))
+    if (!id || !canLink.value) return
+    const reqs = runLinksRequestsOf(session)
+    const now = Date.now()
+    const sentAt = reqs.inFlight.get(id)
+    // Another source already asked: its answer reaches this one too.
+    if (sentAt !== undefined && now - sentAt < LINKS_IN_FLIGHT_MS) return
+    const fresh = reqs.answered.get(id)
+    if (fresh && now - fresh.at < LINKS_FRESH_MS) {
+      linked.value = fresh.frame
+      return
+    }
+    if (session.send(runLinksListCmd(id))) reqs.inFlight.set(id, now)
   }
   watch([opts.runId, canLink], () => {
     linked.value = null
