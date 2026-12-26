@@ -1,6 +1,6 @@
 use anyhow::Result;
 use sqlx::{
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqliteSynchronous},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
     Pool, Sqlite,
 };
 use std::path::Path;
@@ -22,12 +22,19 @@ pub async fn init_db(db_path: &Path) -> Result<Db> {
     // per commit) would, at ~5 ms per commit, so it is left off — but
     // checkpoints use it (`checkpoint_fullfsync`, rare and cheap), so the
     // database file itself is never written ahead of a WAL the drive dropped.
+    //
+    // `cache_size`: SQLite's page cache is per connection (default 2 MB); 4 MB each keeps the hot
+    // pages of this small database cached on every connection while the pool's total stays at
+    // most ~20 MB.
     let options = SqliteConnectOptions::from_str(&db_url)?
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Full)
         .pragma("checkpoint_fullfsync", "ON")
+        .pragma("cache_size", "-4000")
         .busy_timeout(std::time::Duration::from_secs(5));
-    let pool = SqlitePool::connect_with(options).await?;
+    // 5 connections (sqlx's default is 10): SQLite writes one at a time anyway and WAL readers
+    // don't block, so more connections only add idle memory (each its own page cache).
+    let pool = SqlitePoolOptions::new().max_connections(5).connect_with(options).await?;
     drop_sync_triggers(&pool).await?;
     migrate(&pool).await?;
     reconcile_interrupted_runs(&pool).await?;
@@ -274,6 +281,7 @@ fn last_known_activity(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::sqlite::SqlitePool;
 
     async fn count(pool: &Db, sql: &str) -> i64 {
         sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
