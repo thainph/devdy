@@ -362,6 +362,15 @@ mod tests {
             .await;
         }
         exec(pool, &["DELETE FROM _sqlx_migrations WHERE version >= 108"]).await;
+        // Such a database predates 0112 too: it still has the columns that migration drops.
+        exec(
+            pool,
+            &[
+                "ALTER TABLE projects ADD COLUMN worktree_base_branch TEXT",
+                "ALTER TABLE projects ADD COLUMN worktree_setup_cmd TEXT",
+            ],
+        )
+        .await;
         for (old, current) in ran {
             let m = MIGRATOR.iter().find(|m| m.version == *current).unwrap();
             for stmt in statements(&m.sql) {

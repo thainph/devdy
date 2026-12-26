@@ -630,6 +630,39 @@ pub enum StreamPayload {
     TodoList { todos: Vec<TodoInfo> },
     /// The Focus settings ([`FEATURE_FOCUS`]), as stored (normalised).
     FocusSettings { settings: serde_json::Value },
+    /// The other online Devdy desktops a pull can come from ([`FEATURE_DEVICE_SYNC`]),
+    /// whether this Host remembers each one's key (never the key), and the last pull here.
+    /// `ok: false` carries a short `error` code only.
+    DeviceSyncDevices {
+        ok: bool,
+        devices: Vec<crate::remote::device_sync::DeviceSyncDeviceWire>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last: Option<crate::device_sync::commands::LastSync>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Progress of a `device_sync_analyze` / `device_sync_apply` ([`FEATURE_DEVICE_SYNC`]),
+    /// matched by `request_id`.
+    DeviceSyncProgress {
+        request_id: String,
+        /// `connecting` | `auth` | `downloading` | `analyzing` | `applying` | `done`.
+        phase: String,
+        received: u64,
+        total: u64,
+    },
+    /// The end of a `device_sync_analyze` (`op: analyze`, the `plan`) or `device_sync_apply`
+    /// (`op: apply`, the `report`) ([`FEATURE_DEVICE_SYNC`]); else a short `error` code.
+    DeviceSyncResult {
+        request_id: String,
+        op: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The answer to a `focus_ai_suggest` ([`FEATURE_FOCUS_AI`]), matched by
     /// `request_id`: the suggestion when `ok`, else a short `error` code.
     FocusAiResult {
@@ -1995,7 +2028,7 @@ pub const FEATURE_RUN_RECOVERY: &str = "run_recovery";
 /// a run's whole-session prompt index (with forward history pages),
 /// Settings-driven runs (model pin only), Discord threads and the Slack
 /// accounts.
-pub const HOST_FEATURES: [&str; 54] = [
+pub const HOST_FEATURES: [&str; 55] = [
     "data",
     "inbox",
     "remember",
@@ -2050,7 +2083,15 @@ pub const HOST_FEATURES: [&str; 54] = [
     FEATURE_SLACK_ACCOUNTS,
     FEATURE_MY_PRS,
     FEATURE_RUN_RECOVERY,
+    FEATURE_DEVICE_SYNC,
 ];
+
+/// What this Host advertises (under the client's `data` flag, for a Controller that browses
+/// every run) when a browser may make it pull from another online Devdy desktop:
+/// `device_sync_devices`, `device_sync_analyze`, `device_sync_apply`, `device_sync_discard`
+/// (see [`crate::remote::device_sync`]). Only the remembered key, only the web categories;
+/// project matching, history / undo and re-logins stay on the desktop.
+pub const FEATURE_DEVICE_SYNC: &str = "device_sync";
 
 /// What this Host advertises when the Controller may switch the engine of a
 /// not-yet-started run via `set_run_engine` (only while status = 'fetched'
@@ -2763,6 +2804,11 @@ pub struct CmdPayload {
     /// values in it are write-only and hidden from `Debug`.
     #[serde(default)]
     pub mcp: Option<crate::remote::mcp_admin::McpCmdWire>,
+    // ---- Device sync ([`FEATURE_DEVICE_SYNC`]) ----
+    /// `device_sync_*`: what to pull / apply, parsed strictly by
+    /// [`crate::remote::device_sync::parse_wire`] (no password field exists).
+    #[serde(default)]
+    pub sync: Option<serde_json::Value>,
     // ---- File-tree mutations ([`FEATURE_FILE_OPS`]) ----
     /// `fs_rename`: the existing relative path to rename/move.
     #[serde(default)]
@@ -2874,7 +2920,8 @@ mod tests {
                 "discord_threads",
                 "slack_accounts",
                 "my_prs",
-                "run_recovery"
+                "run_recovery",
+                "device_sync"
             ])
         );
     }

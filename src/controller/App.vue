@@ -52,6 +52,7 @@ import SettingsMenuView from './components/SettingsMenuView.vue'
 import PushSettingsView from './components/PushSettingsView.vue'
 import ThemeSettingsView from './components/ThemeSettingsView.vue'
 import LanguageSettingsView from './components/LanguageSettingsView.vue'
+import DeviceSyncSettingsView from './components/DeviceSyncSettingsView.vue'
 import { ChevronLeft, Plus, RefreshCw } from 'lucide-vue-next'
 import { toggleGroupTitle, type SettingsPage, type ToggleGroup } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
@@ -263,6 +264,8 @@ const hasRemember = computed(() => hostHas(hostFeatures.value, 'remember'))
 const hasPush = computed(() => hostHas(hostFeatures.value, 'push'))
 // The Host has the working hours & reminders settings (Setting → Focus).
 const hasFocus = computed(() => hostHas(hostFeatures.value, 'focus'))
+/** Setting → Sync from another device (the Host pulls from another online Devdy). */
+const hasDeviceSync = computed(() => hostHas(hostFeatures.value, 'device_sync') && hasData.value)
 // The Host serves the PR inbox (the PR tab).
 const hasPr = computed(() => hostHas(hostFeatures.value, 'pr'))
 // The PR tab's "My PRs" list.
@@ -1148,6 +1151,7 @@ const SETTINGS_TITLES: Record<SettingsPage, string> = {
   language: 'settings.language',
   push: 'controller.push.title',
   focus: 'controller.focus.settings.title',
+  sync: 'deviceSync.title',
 }
 
 /** The Setting screen open over its menu (null = the menu). */
@@ -2037,6 +2041,7 @@ watch(shellShown, (shown) => {
         v-else-if="tab === 'settings' && settingsPage === null"
         :push-on="hasPush ? pushOn : null"
         :focus="hasFocus && hasData"
+        :sync="hasDeviceSync"
         @open="openSettingsPage"
         @refresh="refreshAll"
         @disconnect="disconnect"
@@ -2045,6 +2050,7 @@ watch(shellShown, (shown) => {
       <ThemeSettingsView v-else-if="tab === 'settings' && settingsPage === 'theme'" />
       <LanguageSettingsView v-else-if="tab === 'settings' && settingsPage === 'language'" />
       <PushSettingsView v-else-if="tab === 'settings' && settingsPage === 'push'" :push="push" />
+      <DeviceSyncSettingsView v-else-if="tab === 'settings' && settingsPage === 'sync' && hasDeviceSync" />
       <SlackAddThreadSheet
         v-if="slackAddOpen && tab === 'slack'"
         :slack="slack"

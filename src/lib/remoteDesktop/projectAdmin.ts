@@ -81,8 +81,6 @@ export interface ProjectSettingsKind {
   name: string
   path: string
   repos: RepoWire[]
-  worktree_base_branch: string | null
-  worktree_setup_cmd: string | null
   worktrees: WorktreeWire[]
   boards: BoardWire[]
   board_id: string | null
@@ -146,8 +144,6 @@ export function parseProjectSettings(o: Obj): ProjectSettingsKind | null {
     repos: list(o.repos)
       .filter((r) => typeof r.id === 'string' && typeof r.name === 'string')
       .map((r) => ({ id: r.id as string, name: r.name as string, ...coords(r) })),
-    worktree_base_branch: str(o.worktree_base_branch),
-    worktree_setup_cmd: str(o.worktree_setup_cmd),
     worktrees: list(o.worktrees)
       .filter((w) => typeof w.id === 'string' && typeof w.branch === 'string')
       .map((w) => ({
@@ -248,14 +244,6 @@ export const projectRepoAddCmd = (projectId: string, repo: RepoInputWire): CmdPa
   cmd('project_repo_add', { project_id: projectId, patch: { ...repo } })
 export const projectRepoRemoveCmd = (projectId: string, repoId: string): CmdPayload =>
   cmd('project_repo_remove', { project_id: projectId, item_id: repoId })
-export const projectWorktreeSetCmd = (
-  projectId: string,
-  settings: { baseBranch: string | null; setupCmd: string | null },
-): CmdPayload =>
-  cmd('project_worktree_set', {
-    project_id: projectId,
-    patch: { base_branch: settings.baseBranch, setup_cmd: settings.setupCmd },
-  })
 export const projectWorktreeRemoveCmd = (projectId: string, worktreeId: string): CmdPayload =>
   cmd('project_worktree_remove', { project_id: projectId, item_id: worktreeId })
 /** `boardId` null switches the project's board off. */

@@ -21,7 +21,6 @@ import {
   projectSettingsGetCmd,
   projectToolPermSetCmd,
   projectWorktreeRemoveCmd,
-  projectWorktreeSetCmd,
   type ProjectDetectedKind,
   type ProjectSettingsKind,
   type RepoInputWire,
@@ -125,7 +124,6 @@ export function createProjectAdminSource(session: ControllerSession) {
     rename: (name: string) => send(projectRenameCmd(pid(), name)),
     addRepo: (repo: RepoInputWire) => send(projectRepoAddCmd(pid(), repo)),
     removeRepo: (repoId: string) => send(projectRepoRemoveCmd(pid(), repoId)),
-    saveWorktree: (s: { baseBranch: string | null; setupCmd: string | null }) => send(projectWorktreeSetCmd(pid(), s)),
     removeWorktree: (id: string) => send(projectWorktreeRemoveCmd(pid(), id)),
     setBoard: (boardId: string | null) => send(projectBoardSetCmd(pid(), boardId)),
     setGroup: (kind: 'skill' | 'rule', groupId: string, enabled: boolean) =>

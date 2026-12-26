@@ -399,7 +399,6 @@
             "github_repo": "demo-app"
           }
         ],
-        "worktree_base_branch": "main",
         "worktrees": [
           {
             "id": "wt1",

@@ -39,7 +39,6 @@ fn is_copied_entry(name: &str) -> bool {
 }
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
-const SETUP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -205,15 +204,9 @@ async fn require_repo_root(project: &Path) -> Result<(), String> {
     }
 }
 
-/// Branch new worktrees start from: the project setting, else the remote's default
-/// branch, else the branch currently checked out.
-async fn resolve_base_branch(project: &Path, configured: Option<String>) -> Result<String, String> {
-    if let Some(b) = configured
-        .map(|b| b.trim().to_string())
-        .filter(|b| !b.is_empty())
-    {
-        return Ok(b.trim_start_matches("origin/").to_string());
-    }
+/// Branch new worktrees start from: the remote's default branch, else the branch
+/// currently checked out.
+async fn resolve_base_branch(project: &Path) -> Result<String, String> {
     if let Ok(head) = git(
         project,
         &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
@@ -352,72 +345,23 @@ async fn exclude_carried(worktree: &Path, carried: &[String]) -> Result<(), Stri
     Ok(())
 }
 
-/// Run the project's setup command in the worktree, broker-wired like a run (a
-/// git dependency fetched by the package manager uses the project's account).
-/// The error carries the tail of its output so the user can see why it failed.
-async fn run_setup(mut cmd: Command, worktree: &Path, setup: &str) -> Result<(), String> {
-    cmd.arg("-c").arg(setup).current_dir(worktree);
-    cmd.stdin(std::process::Stdio::null());
-    cmd.stdout(std::process::Stdio::piped());
-    cmd.stderr(std::process::Stdio::piped());
-    // Its own process group, so a timeout stops the package manager too, not just sh.
-    crate::runs::sidecar::detach_process_group(&mut cmd);
-    cmd.kill_on_drop(true);
-    let child = cmd.spawn().map_err(|e| format!("setup_failed: {e}"))?;
-    let pgid = child.id();
-    let out = match tokio::time::timeout(SETUP_TIMEOUT, child.wait_with_output()).await {
-        Ok(out) => out.map_err(|e| format!("setup_failed: {e}"))?,
-        Err(_) => {
-            #[cfg(unix)]
-            if let Some(pgid) = pgid {
-                unsafe {
-                    libc::killpg(pgid as libc::pid_t, libc::SIGKILL);
-                }
-            }
-            let _ = pgid;
-            return Err(format!(
-                "setup_failed: `{setup}` took longer than 15 minutes"
-            ));
-        }
-    };
-    if out.status.success() {
-        return Ok(());
-    }
-    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
-    let tail: Vec<&str> = text.lines().rev().take(15).collect();
-    let tail: Vec<&str> = tail.into_iter().rev().collect();
-    Err(format!(
-        "setup_failed: `{setup}` exited with an error:\n{}",
-        tail.join("\n")
-    ))
-}
-
 struct ProjectRow {
     path: String,
-    base_branch: Option<String>,
-    setup_cmd: Option<String>,
 }
 
 async fn load_project(db: &Db, project_id: &str) -> Result<ProjectRow, String> {
-    use sqlx::Row;
-    let row = sqlx::query(
-        "SELECT path, worktree_base_branch, worktree_setup_cmd FROM projects WHERE id = ?",
-    )
-    .bind(project_id)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| e.to_string())?
-    .ok_or("project not found")?;
-    Ok(ProjectRow {
-        path: row.get("path"),
-        base_branch: row.get("worktree_base_branch"),
-        setup_cmd: row.get("worktree_setup_cmd"),
-    })
+    let path: String = sqlx::query_scalar("SELECT path FROM projects WHERE id = ?")
+        .bind(project_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("project not found")?;
+    Ok(ProjectRow { path })
 }
 
 /// Create a worktree for `hint` (usually the todo text): fetch the base branch,
-/// check out a new `devdy/<slug>` branch from it, carry untracked config, run setup.
+/// check out a new `devdy/<slug>` branch from it, carry untracked config. Preparing the
+/// checkout further (installing dependencies…) is left to the session itself.
 pub async fn create(
     app: &AppHandle,
     db: &Db,
@@ -428,7 +372,7 @@ pub async fn create(
     let project = load_project(db, project_id).await?;
     let root = PathBuf::from(&project.path);
     require_repo_root(&root).await?;
-    let base = resolve_base_branch(&root, project.base_branch).await?;
+    let base = resolve_base_branch(&root).await?;
 
     // Fetch, pick a free name and add the worktree under one per-project lock.
     let lock = project_lock(project_id).await;
@@ -519,15 +463,6 @@ pub async fn create(
         // must not overwrite these lines (a lost `/.env` would get committed).
         exclude_carried(&path, &carried).await?;
         drop(lock);
-        if let Some(setup) = project
-            .setup_cmd
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let (cmd, _guard) = backend_command(app, db, "/bin/sh", project_id, &path_str).await?;
-            run_setup(cmd, &path, setup).await?;
-        }
         Ok::<(), String>(())
     }
     .await;

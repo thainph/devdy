@@ -175,17 +175,11 @@ test('project settings: Overview renames, adds / removes repos and edits worktre
   await dialog(page).getByRole('button', { name: 'Remove' }).click()
   await expect.poll(async () => (await sent(page, 'project_repo_remove')).at(-1)).toMatchObject({ item_id: 'r1' })
 
-  // Worktrees: the base branch is saved on blur when changed; the setup
-  // command is read-only (desktop-only); removing one asks first.
-  const setup = overview.getByPlaceholder('pnpm install')
-  await expect(setup).toHaveAttribute('readonly', '')
-  await expect(overview.locator('[data-setup-cmd-note]')).toHaveText(
-    'The setup command runs on the Host for every new worktree, so it can only be changed in the Devdy desktop app.',
-  )
-  const base = overview.getByPlaceholder(/^Default:/)
-  await base.fill('develop')
-  await base.blur()
-  await expect.poll(async () => (await sent(page, 'project_worktree_set')).at(-1)?.patch).toEqual({ base_branch: 'develop', setup_cmd: null })
+  // Worktrees: only the list (no per-project settings any more); removing one asks first.
+  await expect(overview.getByPlaceholder('pnpm install')).toHaveCount(0)
+  await expect(overview.getByPlaceholder(/^Default:/)).toHaveCount(0)
+  // The fixture's pending permission popup floats over the (now shorter) card.
+  await page.getByRole('button', { name: 'Hide — the request stays pending' }).click()
   await overview.getByRole('button', { name: 'Delete worktree' }).click()
   await dialog(page).getByRole('button', { name: 'Delete' }).click()
   await expect.poll(async () => (await sent(page, 'project_worktree_remove')).at(-1)).toMatchObject({ item_id: 'wt1' })

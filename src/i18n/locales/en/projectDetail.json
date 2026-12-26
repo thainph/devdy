@@ -146,12 +146,7 @@
   },
   "worktrees": {
     "title": "Worktrees",
-    "hint": "\"Start with AI in its own worktree\" sessions work in .devdy/worktrees/<name> on branch devdy/<name>, created from the latest remote code. Rules/skills and .env files are carried over.",
-    "baseBranch": "Base branch",
-    "baseBranchPlaceholder": "Default: the remote’s main branch",
-    "setupCmd": "Setup command",
-    "setupCmdHint": "Runs in a new worktree before the session starts (install dependencies…). Leave empty if not needed.",
-    "saved": "Worktree settings saved",
+    "hint": "Sessions started in their own worktree (a conductor’s workers) work in .devdy/worktrees/<name> on branch devdy/<name>, created from the latest code of the remote’s default branch. Rules/skills and .env files are carried over.",
     "from": "from {base}",
     "removeTitle": "Delete worktree",
     "removeMessage": "Delete the worktree and branch {branch}? Uncommitted or unpushed changes in it are lost."

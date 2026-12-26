@@ -1,0 +1,29 @@
+{
+  "hostFeatures": ["data", "inbox", "seen", "app_settings", "device_sync"],
+  "otp": "123456",
+  "onAuth": [],
+  "replies": {
+    "list_runs": [{ "kind": "run_list", "runs": [] }],
+    "list_projects": [{ "kind": "project_list", "projects": [] }],
+    "devices_list": [{ "kind": "devices", "devices": [] }],
+    "device_sync_devices": [
+      {
+        "kind": "device_sync_devices",
+        "ok": true,
+        "devices": [
+          { "device_id": "dev-mini", "alias": "mac-mini", "app_version": "1.8.0", "has_saved_key": true },
+          { "device_id": "dev-air", "alias": "macbook-air", "app_version": "1.8.0", "has_saved_key": false }
+        ],
+        "last": {
+          "at": "2026-05-31T08:30:00Z",
+          "sourceDeviceId": "dev-mini",
+          "sourceAlias": "mac-mini",
+          "categories": 4,
+          "created": 3,
+          "updated": 7,
+          "deleted": 0
+        }
+      }
+    ]
+  }
+}

@@ -25,6 +25,7 @@ pub mod command;
 pub mod commands;
 pub mod conductor_workers;
 pub mod data;
+pub mod device_sync;
 pub mod file_ops;
 pub mod files;
 pub mod focus;

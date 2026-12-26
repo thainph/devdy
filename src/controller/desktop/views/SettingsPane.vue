@@ -22,7 +22,7 @@ import { DEFAULT_SETTINGS_SECTION, webSettingsGroups, type SettingsSectionId } f
 import { relayHost, shortFingerprint } from '@/lib/controllerConnectionInfo'
 import type { FocusSettings } from '@/lib/focus'
 import { LAYOUT_CHOICE_KEY, type LayoutChoice } from '../../layoutPreference'
-import { FEATURE_CODEX_ACCOUNTS, FEATURE_SLACK_ACCOUNTS, hostHas } from '../../protocol'
+import { FEATURE_CODEX_ACCOUNTS, FEATURE_DEVICE_SYNC, FEATURE_SLACK_ACCOUNTS, hostHas } from '../../protocol'
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 import { createAppSettingsSource } from '../sources/appSettings'
@@ -37,6 +37,7 @@ import WebDiscordSection from './settings/WebDiscordSection.vue'
 import WebDevicesSection from './settings/WebDevicesSection.vue'
 import WebEngineSection from './settings/WebEngineSection.vue'
 import WebGeneralSettings from './settings/WebGeneralSettings.vue'
+import WebDeviceSyncCard from './settings/WebDeviceSyncCard.vue'
 import WebInboxSection from './settings/WebInboxSection.vue'
 import WebPromptSettings from './settings/WebPromptSettings.vue'
 import WebSlackCustomersSection from './settings/WebSlackCustomersSection.vue'
@@ -62,6 +63,8 @@ const MIRROR_SECTIONS: SettingsSectionId[] = [
 ]
 
 const hasSlackAccounts = computed(() => hostHas(session.hostFeatures.value, FEATURE_SLACK_ACCOUNTS))
+/** Device sync from the browser (Settings → Devices card), only on a Host that serves it. */
+const hasDeviceSync = computed(() => hostHas(session.hostFeatures.value, FEATURE_DEVICE_SYNC))
 const groups = computed(() => webSettingsGroups(hasSlackAccounts.value))
 
 // App settings source (engine defaults, models, prompts, devices)
@@ -192,7 +195,7 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
           <WebDesktopOnlyCard v-else :icon="Gauge" title-key="settings.usage.title" />
         </div>
 
-        <div v-else-if="section === 'devices'" class="max-w-3xl">
+        <div v-else-if="section === 'devices'" class="max-w-3xl space-y-4">
           <WebDevicesSection
             :relay="relay"
             :fingerprint="fingerprintShort"
@@ -200,6 +203,7 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
             :source="app.available.value ? app : null"
             @disconnect="disconnect"
           />
+          <WebDeviceSyncCard v-if="hasDeviceSync" />
         </div>
 
         <div v-else-if="section === 'backup'" class="max-w-3xl">

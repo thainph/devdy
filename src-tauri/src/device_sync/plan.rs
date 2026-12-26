@@ -813,6 +813,13 @@ pub(crate) fn take_plan(id: &str) -> Option<Plan> {
     map.remove(id).map(|(_, p)| p)
 }
 
+/// Look at a stored plan without taking it (`None`: expired or unknown).
+pub(crate) fn peek_plan<R>(id: &str, f: impl FnOnce(&Plan) -> R) -> Option<R> {
+    let mut map = plans();
+    map.retain(|_, (at, _)| at.elapsed() < PLAN_TTL);
+    map.get(id).map(|(_, p)| f(p))
+}
+
 pub(crate) fn discard_plan(id: &str) {
     plans().remove(id);
 }

@@ -35,7 +35,6 @@
       "path_refused": "That folder can't be added from here. It must be inside the Host user's home folder, not a hidden folder or ~/Library, and be a git repository or hold one in a direct subfolder. Add other folders in the Devdy desktop app.",
       "desktop_only": "Only in the Devdy desktop app."
     },
-    "setupCmdOnDesktop": "The setup command runs on the Host for every new worktree, so it can only be changed in the Devdy desktop app.",
     "allowOnDesktop": "Allowing a tool for good can only be done in the Devdy desktop app. Here you can deny or revoke."
   },
   "settings": {

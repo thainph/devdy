@@ -841,5 +841,34 @@
       "review": "Review",
       "answer": "Answer"
     }
+  },
+  "deviceSync": {
+    "intro": "This desktop pulls the latest data from another of your Devdy machines that is online. Only what changed is applied.",
+    "devices": {
+      "title": "Pull from",
+      "noKey": "Sync once from the desktop app with “Remember” ticked to pick this machine here."
+    },
+    "categories": {
+      "from": "What to pull from {name}",
+      "desktopOnly": "Desktop app only",
+      "desktopOnlyHint": "Settings, MCP servers, VPS servers, accounts and secret notes can only be synced from the desktop app.",
+      "analyze": "Compare with {name}"
+    },
+    "report": {
+      "done": "Synced from {name}.",
+      "again": "Sync again",
+      "historyOnDesktop": "History and undo are in the desktop app (Settings → Devices).",
+      "detailOnDesktop": "details in the desktop app"
+    },
+    "errors": {
+      "desktop_only": "Only the desktop app can sync these items.",
+      "project_match_required": "Some projects need to be matched by hand. Resolve them in the desktop app's sync dialog, then sync again.",
+      "sync_failed": "The sync failed — nothing was changed. Check the desktop app for details.",
+      "connection_lost": "The connection to the desktop was lost. Reconnect and try again.",
+      "not_found": "The comparison is no longer there. Sync again.",
+      "malformed": "The desktop could not read the request. Reload this page and try again.",
+      "action_not_allowed": "This desktop does not allow device sync from the browser.",
+      "host_ack_timeout": "The desktop did not answer in time. Try again."
+    }
   }
 }
