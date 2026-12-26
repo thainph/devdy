@@ -56,8 +56,8 @@ pub fn detect(bytes: &[u8], is_html: bool) -> Detected {
     let sample = &bytes[..bytes.len().min(8000)];
     let pairs = sample.len() / 2;
     if pairs >= 2 {
-        let even = sample.chunks_exact(2).filter(|p| p[0] == 0).count();
-        let odd = sample.chunks_exact(2).filter(|p| p[1] == 0).count();
+        let even = sample.as_chunks::<2>().0.iter().filter(|p| p[0] == 0).count();
+        let odd = sample.as_chunks::<2>().0.iter().filter(|p| p[1] == 0).count();
         if odd * 3 >= pairs && even * 10 < pairs {
             return Detected {
                 encoding: UTF_16LE,

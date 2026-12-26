@@ -449,7 +449,7 @@ pub fn pairing_unhex(s: &str) -> Option<Vec<u8>> {
         }
     };
     let mut out = Vec::with_capacity(b.len() / 2);
-    for pair in b.chunks_exact(2) {
+    for pair in b.as_chunks::<2>().0 {
         out.push((val(pair[0])? << 4) | val(pair[1])?);
     }
     Some(out)

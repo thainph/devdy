@@ -4435,7 +4435,7 @@ pub(crate) async fn update_project_row(
     let no_board = entry
         .github_project_board_url
         .as_deref()
-        .map_or(true, str::is_empty);
+        .is_none_or(str::is_empty);
     let board = if clears && no_board {
         sqlx::query("UPDATE projects SET github_board_id = NULL WHERE id = ? AND github_board_id IS NOT NULL")
             .bind(id)

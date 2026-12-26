@@ -97,7 +97,7 @@ fn evaluate_gh_like(argv: &[String], is_glab: bool) -> PolicyDecision {
         None => return ask("empty command — needs confirmation"),
     };
     let action = pos.get(1).map(|s| s.as_str());
-    let has_show_token = flags.iter().any(|f| *f == "--show-token");
+    let has_show_token = flags.contains(&"--show-token");
 
     // ---- 1. DENYLIST / SENSITIVE (highest priority) ----
     // The run's login is Devdy-managed: mutating it can't work (the config dir

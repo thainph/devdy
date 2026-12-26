@@ -97,7 +97,7 @@ impl OutboundTx {
             let n = self.shed.fetch_add(1, Ordering::Relaxed) + 1;
             // Log on the first drop and then once per 1000, so a congested link
             // leaves a trace without flooding the log itself.
-            if n == 1 || n % 1000 == 0 {
+            if n == 1 || n.is_multiple_of(1000) {
                 tracing::warn!(
                     event = "remote_outbound_shed",
                     dropped_total = n,

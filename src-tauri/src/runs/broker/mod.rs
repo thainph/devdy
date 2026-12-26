@@ -1259,7 +1259,7 @@ fn cloudflare_account_guard(
     let shown = if target.len() == 32
         && target
             .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'))
+            .all(|b: u8| b.is_ascii_hexdigit())
     {
         target.to_string()
     } else {

@@ -272,7 +272,7 @@ async fn run_oauth(
     .map_err(|_| "Timed out waiting for Google authorization (5 min).".to_string())?
     .ok_or_else(|| "No authorization response received.".to_string())?;
 
-    let query = target.splitn(2, '?').nth(1).unwrap_or("");
+    let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
     if let Some(err) = query_param(query, "error") {
         return Err(format!("Authorization denied: {err}"));
     }

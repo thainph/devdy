@@ -80,7 +80,7 @@ fn get_index(
             i.path == path
                 && i.size == size
                 && i.modified == modified
-                && requested.map_or(true, |e| e == i.encoding)
+                && requested.is_none_or(|e| e == i.encoding)
         }) {
             let i = c.remove(p).unwrap();
             c.push_front(i.clone());
@@ -116,7 +116,7 @@ fn get_index(
         for p in memchr::memchr_iter(10, &buf[..n]) {
             let pos = offset + p as u64;
             let end = if encoding == UTF_16LE {
-                if pos % 2 != 0 || p + 1 >= n || buf[p + 1] != 0 {
+                if !pos.is_multiple_of(2) || p + 1 >= n || buf[p + 1] != 0 {
                     continue;
                 }
                 pos + 2

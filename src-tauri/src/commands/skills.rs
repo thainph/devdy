@@ -70,8 +70,7 @@ pub(crate) fn validate_skill_name(name: &str) -> Result<(), String> {
 
 pub(crate) fn parse_frontmatter(content: &str) -> (String, String) {
     // Extract name and description from YAML frontmatter
-    if content.starts_with("---") {
-        let rest = &content[3..];
+    if let Some(rest) = content.strip_prefix("---") {
         if let Some(end) = rest.find("---") {
             let fm = &rest[..end];
             let name = fm
@@ -97,8 +96,7 @@ pub(crate) fn parse_frontmatter(content: &str) -> (String, String) {
 
 /// Read the `target:` field from a skill's SKILL.md frontmatter (defaults to "claude").
 fn parse_target(content: &str) -> String {
-    if content.starts_with("---") {
-        let rest = &content[3..];
+    if let Some(rest) = content.strip_prefix("---") {
         if let Some(end) = rest.find("\n---") {
             let fm = &rest[..end];
             if let Some(t) = fm.lines().find(|l| l.trim_start().starts_with("target:")) {

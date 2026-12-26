@@ -586,18 +586,14 @@ async fn build_pr_markdown(
     }
 
     // Fetch issue (general / conversation) comments — paginated.
-    match client
+    if let Ok(first_page) = client
         .issues(owner, repo)
         .list_comments(pr_number)
         .per_page(100)
         .send()
         .await
     {
-        Ok(first_page) => {
-            let all = match client.all_pages(first_page).await {
-                Ok(items) => items,
-                Err(_) => Vec::new(),
-            };
+            let all = client.all_pages(first_page).await.unwrap_or_default();
             let human_comments: Vec<_> = all
                 .iter()
                 .filter(|c| !is_bot_user(c.user.login.as_str(), c.user.r#type.as_str()))
@@ -613,8 +609,6 @@ async fn build_pr_markdown(
                     ));
                 }
             }
-        }
-        Err(_) => {}
     }
 
     // Fetch PR reviews (the "pullrequestreview-*" entries: summary body +
