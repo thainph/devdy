@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, onDeactivated, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore, type Repo } from '@/stores/projects'
@@ -8,7 +8,6 @@ import {
   type ProjectEntry,
 } from '@/stores/runs'
 import { useLiveRunsStore } from '@/stores/liveRuns'
-import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import { useChatDraftsStore } from '@/stores/chatDrafts'
 import { useGithubAccountsStore } from '@/stores/githubAccounts'
 import { useGitlabAccountsStore } from '@/stores/gitlabAccounts'
@@ -20,7 +19,7 @@ import { useCodexAccountsStore } from '@/stores/codexAccounts'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useModelCatalogStore } from '@/stores/modelCatalog'
 import { useUILayoutStore } from '@/stores/uiLayout'
-import { IS_MAC, registerMenuAction } from '@/lib/appMenu'
+import { IS_MAC } from '@/lib/appMenu'
 import { invoke } from '@/lib/tauri'
 import { useScrollJumpDiag } from '@/composables/useScrollJumpDiag'
 import { useFollowAfterSend } from '@/composables/useFollowAfterSend'
@@ -41,8 +40,10 @@ import { useRunLauncher } from '@/composables/useRunLauncher'
 import { useRunProjectFiles } from '@/composables/useRunProjectFiles'
 import { useRunComposer } from '@/composables/useRunComposer'
 import { useRunActions } from '@/composables/useRunActions'
+import { useRunDock } from '@/composables/useRunDock'
+import { useRunNativeMenu } from '@/composables/useRunNativeMenu'
 import { HISTORY_STATUS_DOT } from '@/lib/runViewHelpers'
-import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
+import { openUrl } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import {
@@ -99,7 +100,6 @@ import ListFilterSummary from '@/components/listDetail/ListFilterSummary.vue'
 import ListMenuLabel from '@/components/listDetail/ListMenuLabel.vue'
 import ListMenuCheck from '@/components/listDetail/ListMenuCheck.vue'
 import { RUN_HISTORY_DENSITIES } from '@/lib/runHistoryView'
-import { setDockedRun, usePermissionDecisions } from '@/composables/usePermissionDecisions'
 import { openSurface } from '@/lib/surfaceOpen'
 import { openSessionWindow } from '@/lib/sessionWindow'
 import { IS_SESSION_WINDOW } from '@/lib/windowMode'
@@ -118,7 +118,6 @@ const projectStore = useProjectsStore()
 const runsStore = useRunsStore()
 const live = useLiveRunsStore()
 const conductorStore = useConductorStore()
-const tabsStore = useWorkspaceTabsStore()
 const draftsStore = useChatDraftsStore()
 const ghStore = useGithubAccountsStore()
 const glStore = useGitlabAccountsStore()
@@ -973,146 +972,34 @@ const {
 })
 
 
-// Permission / question prompts are owned by the global PermissionWindowManager
-// (the in-app card stack while the main window is in front, standalone windows
-// otherwise) and answered through usePermissionDecisions. One exception: while
-// the main window is split, the stack's bottom-right corner and a pop-out window
-// would both cover the other pane, so this view docks its own run's request in
-// place of the composer. The user can still pop it out into its window.
-const perms = usePermissionDecisions()
-// The ONE place that decides "split".
-const isSplit = computed(() => tabsStore.isSplit)
-// KeepAlive keeps a hidden RunView around while other tabs are on screen: only
-// the one in view may dock, or the request would vanish from the card stack.
-const viewActive = ref(true)
-onActivated(() => (viewActive.value = true))
-onDeactivated(() => (viewActive.value = false))
-const dockedRequest = computed(() => {
-  if (isSessionWindow || !isSplit.value || !viewActive.value || perms.surface.value !== 'inline') return null
-  const id = currentRunId.value
-  const head = id ? perms.headOf(id) : null
-  if (!id || !head || perms.poppedOut.value.has(head.request_id)) return null
-  return { runId: id, request: head }
-})
+// Split view: this run's permission / question prompt docked in place of the
+// composer (see useRunDock).
+const dockPromptRef = ref<InstanceType<typeof RunDock> | null>(null)
+const runDock = useRunDock({ currentRunId, dockPromptRef })
+const {
+  isSplit,
+  dockedRequest,
+  onDockDecide,
+  onDockAnswer,
+  popOutDocked,
+} = runDock
 // "Edit & resend" is offered only while the composer is on screen (not behind
 // a docked permission prompt); see useRunComposer's editAndResend.
 const canEditMessages = computed(() => composerVisible.value && !dockedRequest.value)
-const dockToken = Symbol('runViewDock')
-watch(
-  () => dockedRequest.value?.runId ?? null,
-  (runId) => setDockedRun(dockToken, runId),
-  { immediate: true },
-)
-onBeforeUnmount(() => setDockedRun(dockToken, null))
 
-const dockPromptRef = ref<InstanceType<typeof RunDock> | null>(null)
-// A docked prompt takes the keyboard only when the user wasn't typing: a request
-// arriving mid-sentence must not turn their next Enter into "allow".
-watch(
-  () => dockedRequest.value?.request.request_id ?? null,
-  (id, prev) => {
-    if (!id || id === prev) return
-    const el = document.activeElement as HTMLElement | null
-    const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
-    if (typing) return
-    void nextTick(() => dockPromptRef.value?.focus())
-  },
-  { flush: 'pre' },
-)
-// The title-bar pill asking to focus this run's request.
-watch(perms.focusRequest, async (req) => {
-  if (!req || req.runId !== dockedRequest.value?.runId) return
-  await nextTick()
-  dockPromptRef.value?.focus()
-})
-function onDockDecide(decision: 'allow' | 'deny', remember: boolean) {
-  const d = dockedRequest.value
-  if (d) void perms.decide(d.runId, d.request.request_id, decision, remember)
-}
-function onDockAnswer(answers: Record<string, string>) {
-  const d = dockedRequest.value
-  if (d) void perms.answerQuestion(d.runId, d.request.request_id, answers)
-}
-function popOutDocked() {
-  const d = dockedRequest.value
-  if (d) perms.popOut(d.runId)
-}
 
 // ── Native menu: File → New Session and the Session menu (lib/appMenu) ──────
-// Only the RunView the user is looking at serves them: not a kept-alive hidden
-// tab, not the unfocused half of a split, not a session pop-out (the menu acts
-// on the main window). Each Session item is bound only while it applies, which
-// is what greys it out in the menu.
-const myPane = ref<string | null>(null)
-function readPane() {
-  myPane.value = rootEl.value?.closest('[data-pane]')?.getAttribute('data-pane') ?? null
-}
-onMounted(readPane)
-onActivated(readPane)
-const ownsMenu = computed(
-  () => !isSessionWindow && viewActive.value && (!isSplit.value || !myPane.value || myPane.value === tabsStore.focusedPane),
-)
-/** The head request a menu Approve / Deny would answer (questions need the prompt). */
-const menuPermission = computed(() => {
-  const id = currentRunId.value
-  const head = id ? perms.headOf(id) : null
-  return id && head && head.tool_name !== 'AskUserQuestion' ? { runId: id, requestId: head.request_id } : null
+// Served by the RunView the user is looking at (see useRunNativeMenu).
+useRunNativeMenu({
+  rootEl,
+  currentRunId,
+  currentStatus,
+  runDock,
+  handleNewSession,
+  handleCancel: () => handleCancel(),
+  popoutSession,
 })
-async function revealRunLog(runId: string) {
-  try {
-    const path = await runsStore.getRunLogPath(runId)
-    if (!path) { toast.info(t('run.noLogFileYet')); return }
-    await revealItemInDir(path)
-  } catch (e) {
-    toast.error(String(e))
-  }
-}
-// Handlers read the state when invoked; only the SET of applicable ids drives
-// the (re)binding, so streaming output doesn't churn the menu.
-const MENU_HANDLERS: Record<string, () => void> = {
-  // File → New Session in this project, over App.vue's project-picker fallback.
-  'file.newSession': () => void handleNewSession(),
-  'session.stop': () => void handleCancel(),
-  'session.approve': () => answerFromMenu('allow'),
-  'session.deny': () => answerFromMenu('deny'),
-  'session.popOut': () => { if (currentRunId.value) void popoutSession(currentRunId.value) },
-  'session.copyId': () => {
-    const id = currentRunId.value
-    if (!id) return
-    navigator.clipboard.writeText(id).then(
-      () => toast.success(t('run.sessionIdCopied')),
-      (e) => toast.error(String(e)),
-    )
-  },
-  'session.revealLog': () => { if (currentRunId.value) void revealRunLog(currentRunId.value) },
-}
-function answerFromMenu(decision: 'allow' | 'deny') {
-  const p = menuPermission.value
-  if (p) void perms.decide(p.runId, p.requestId, decision, false)
-}
-const menuIds = computed(() => {
-  if (!ownsMenu.value) return ''
-  const ids = ['file.newSession']
-  if (currentRunId.value) {
-    if (currentStatus.value === 'running') ids.push('session.stop')
-    if (menuPermission.value) ids.push('session.approve', 'session.deny')
-    ids.push('session.popOut', 'session.copyId', 'session.revealLog')
-  }
-  return ids.join(' ')
-})
-let unbindMenu: (() => void)[] = []
-watch(
-  menuIds,
-  (ids) => {
-    unbindMenu.forEach((off) => off())
-    unbindMenu = ids ? ids.split(' ').map((id) => registerMenuAction(id, MENU_HANDLERS[id])) : []
-  },
-  { immediate: true },
-)
-onBeforeUnmount(() => {
-  unbindMenu.forEach((off) => off())
-  unbindMenu = []
-})
+
 
 // History toggle dot: some session in the list is waiting for the user while
 // the list itself is out of sight.
