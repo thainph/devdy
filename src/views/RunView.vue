@@ -20,7 +20,6 @@ import { useAppSettingsStore } from '@/stores/appSettings'
 import { useModelCatalogStore } from '@/stores/modelCatalog'
 import { useUILayoutStore } from '@/stores/uiLayout'
 import { IS_MAC } from '@/lib/appMenu'
-import { invoke } from '@/lib/tauri'
 import { useScrollJumpDiag } from '@/composables/useScrollJumpDiag'
 import { useFollowAfterSend } from '@/composables/useFollowAfterSend'
 import { useScrollJumpGuard } from '@/composables/useScrollJumpGuard'
@@ -44,6 +43,7 @@ import { useRunDock } from '@/composables/useRunDock'
 import { useRunNativeMenu } from '@/composables/useRunNativeMenu'
 import { useRunContentSplit } from '@/composables/useRunContentSplit'
 import { useRunMarkSeen } from '@/composables/useRunMarkSeen'
+import { useRunProjectOpeners } from '@/composables/useRunProjectOpeners'
 import { HISTORY_STATUS_DOT } from '@/lib/runViewHelpers'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -88,7 +88,6 @@ import BrowserConsentBanner from '@/components/devdyBrowser/BrowserConsentBanner
 import BrowserTabsChip from '@/components/devdyBrowser/BrowserTabsChip.vue'
 import { Button, Modal, ContextMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
 import AddTodoButton from '@/components/focus/AddTodoButton.vue'
-import { useToast } from '@/composables/useToast'
 import { vMermaid } from '@/lib/mermaid'
 import { vCopyCode } from '@/lib/copyCode'
 import { decorateFileLinks } from '@/lib/fileLinks'
@@ -143,7 +142,6 @@ const {
   historyToggleOpen,
   toggleHistory,
 } = useRunPaneLayout(rootEl, leftPanelEl)
-const { toast } = useToast()
 
 const projectId = computed(() => route.params.projectId as string)
 const project = computed(() => projectStore.projects.find(p => p.id === projectId.value))
@@ -1004,37 +1002,9 @@ async function loadRunLog(runId: string) {
   await transcriptRef.value?.ready
 }
 
-async function handleOpenInVscode() {
-  if (!project.value) return
-  try {
-    // Reveal the most recently loaded issue/PR markdown alongside the project folder.
-    const run = currentRunId.value
-      ? runsStore.runs.find(r => r.id === currentRunId.value)
-      : null
-    await projectStore.openInVscode(project.value.path, run?.input_path ?? undefined)
-  } catch (e) {
-    toast.error(String(e))
-  }
-}
+// The header's "Open in" actions (see useRunProjectOpeners).
+const { handleOpenInVscode, handleOpenInFolder, handleOpenInTerminal } = useRunProjectOpeners({ project, currentRunId })
 
-async function handleOpenInFolder() {
-  if (!project.value) return
-  try {
-    await projectStore.openInFolder(project.value.path)
-  } catch (e) {
-    toast.error(String(e))
-  }
-}
-
-async function handleOpenInTerminal() {
-  if (!project.value) return
-  try {
-    const settings = await invoke<{ terminal_app: string }>('get_settings')
-    await projectStore.openInTerminal(project.value.path, settings.terminal_app)
-  } catch (e) {
-    toast.error(String(e))
-  }
-}
 </script>
 
 <template>
