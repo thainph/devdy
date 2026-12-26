@@ -1071,53 +1071,78 @@ pub async fn reconcile_claude_sessions(
         return Ok(0);
     }
 
+    // The directory listing (and a stat per transcript) runs on the blocking
+    // pool, not on the async runtime.
+    let (transcripts, list_error) = tokio::task::spawn_blocking(move || list_claude_transcripts(&dirs))
+        .await
+        .map_err(|e| e.to_string())?;
+
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut changed = 0i64;
-    for dir in &dirs {
+    for (path, session_id) in &transcripts {
+        let session_id = session_id.as_str();
+        // A session can have a copy in several profiles (a resume under
+        // another account mirrors it there); only the run's own copy syncs
+        // (see `is_runs_transcript`), the others are skipped. Stop at the
+        // first copy that changed something.
+        if seen.contains(session_id) {
+            continue;
+        }
+        match upsert_claude_session_file(
+            db.inner(),
+            &project_id,
+            &project_name,
+            &project_path,
+            session_id,
+            path,
+            true,
+        )
+        .await
+        {
+            Ok(SyncOutcome::Imported(_)) | Ok(SyncOutcome::Updated(_)) => {
+                changed += 1;
+                seen.insert(session_id.to_string());
+            }
+            _ => {}
+        }
+    }
+    match list_error {
+        Some(e) => Err(e),
+        None => Ok(changed),
+    }
+}
+
+/// The `<session id>.jsonl` transcripts (regular files, following symlinks,
+/// like `upsert_claude_session`) in `dirs`, in listing order. An unreadable
+/// dir is skipped; an entry that fails to read stops the listing there, and
+/// its error is returned along with what was listed before it.
+fn list_claude_transcripts(dirs: &[PathBuf]) -> (Vec<(PathBuf, String)>, Option<String>) {
+    let mut out = Vec::new();
+    for dir in dirs {
         let entries = match fs::read_dir(dir) {
             Ok(e) => e,
             Err(_) => continue,
         };
         for entry in entries {
-            let entry = entry.map_err(|e| e.to_string())?;
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => return (out, Some(e.to_string())),
+            };
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
-            // Regular files only (following symlinks), like `upsert_claude_session`.
             if !path.is_file() {
                 continue;
             }
             let Some(session_id) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            // A session can have a copy in several profiles (a resume under
-            // another account mirrors it there); only the run's own copy syncs
-            // (see `is_runs_transcript`), the others are skipped. Stop at the
-            // first copy that changed something.
-            if seen.contains(session_id) {
-                continue;
-            }
-            match upsert_claude_session_file(
-                db.inner(),
-                &project_id,
-                &project_name,
-                &project_path,
-                session_id,
-                &path,
-                true,
-            )
-            .await
-            {
-                Ok(SyncOutcome::Imported(_)) | Ok(SyncOutcome::Updated(_)) => {
-                    changed += 1;
-                    seen.insert(session_id.to_string());
-                }
-                _ => {}
-            }
+            let session_id = session_id.to_string();
+            out.push((path, session_id));
         }
     }
-    Ok(changed)
+    (out, None)
 }
 
 /// Shared by the Claude and Codex sync tests.
