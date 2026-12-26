@@ -632,25 +632,55 @@ pub fn kill_process_group(pid: u32) -> bool {
 /// sidecar leaves them running, and they must not outlive their leases. Other
 /// members (a dev server a tool started) are left alone, as the background
 /// process view expects.
+#[cfg(test)]
 async fn drop_turn_handles(
     kept: Option<crate::runs::RunHandles>,
     exited: bool,
     leases: &[EngineLease],
 ) {
+    let killed = release_turn_handles(kept, exited, leases).await;
+    wait_killed_gone(&killed).await;
+}
+
+/// The part of [`drop_turn_handles`] that must happen under the run's handover
+/// gate: the kills, and dropping the handles — their guards (broker
+/// registration, per-run SSH dir) are keyed by run id, so they must be gone
+/// before the run's next turn can register its own. Returns the pids signalled,
+/// for [`wait_killed_gone`] to wait out once the gate is released (before the
+/// drain releases its leases). The process lookups (`proc_listpids`,
+/// `proc_pidpath`, `canonicalize`) run on the blocking pool.
+async fn release_turn_handles(
+    kept: Option<crate::runs::RunHandles>,
+    exited: bool,
+    leases: &[EngineLease],
+) -> Vec<u32> {
+    let mut killed = Vec::new();
     if let Some(pgid) = kept.as_ref().and_then(|h| h.pgid) {
         if !exited {
             kill_process_group(pgid);
-        } else if process_group_alive(pgid) {
-            let roots: Vec<PathBuf> = leases
-                .iter()
-                .filter(|l| l.is_guarded())
-                .map(|l| l.root.canonicalize().unwrap_or_else(|_| l.root.clone()))
-                .collect();
-            let killed = kill_group_members_under(pgid, &roots);
-            wait_pids_gone(&killed, std::time::Duration::from_secs(2)).await;
+        } else {
+            // `kill_group_members_under` also matches the resolved roots.
+            let roots: Vec<PathBuf> = leases.iter().filter(|l| l.is_guarded()).map(|l| l.root.clone()).collect();
+            killed = tokio::task::spawn_blocking(move || {
+                if process_group_alive(pgid) {
+                    kill_group_members_under(pgid, &roots)
+                } else {
+                    Vec::new()
+                }
+            })
+            .await
+            .unwrap_or_default();
         }
     }
     drop(kept);
+    killed
+}
+
+/// Wait (bounded) for the processes [`release_turn_handles`] killed to be gone.
+async fn wait_killed_gone(killed: &[u32]) {
+    if !killed.is_empty() {
+        wait_pids_gone(killed, std::time::Duration::from_secs(2)).await;
+    }
 }
 
 /// SIGKILL the members of process group `pgid` whose executable lies under one
@@ -1601,6 +1631,34 @@ pub async fn drain_sidecar(
                     };
                     match line {
                         Ok(Some(l)) => {
+                            // Partial-message deltas (one per token chunk) are most of
+                            // stdout during a turn, but all they do here is prove the
+                            // engine alive and go to the webview: read only their kind
+                            // and thread (the whole line is still checked to be JSON)
+                            // instead of building a `Value` for each. The first engine
+                            // event of a turn takes the full path (init replay).
+                            if !init_pending {
+                                if let Some(main_thread) = partial_delta_head(&l) {
+                                    crate::runs::runtime::observe_delta(&run_id);
+                                    let actions = liveness.on_engine_progress(tokio::time::Instant::now());
+                                    if !actions.is_empty() {
+                                        events.flush(&app, &run_id);
+                                    }
+                                    apply_liveness(actions, &app, &log_buf, &remote_bus, &run_id).await;
+                                    // As `is_wake_activity` / `is_main_turn_activity`
+                                    // decide for a delta on the full path. Never logged
+                                    // nor forwarded to the remote (see `is_partial_delta`).
+                                    drain_close_deadline = None;
+                                    if main_thread {
+                                        turn_active = true;
+                                    }
+                                    events.push(l);
+                                    if events.is_full() {
+                                        events.flush(&app, &run_id);
+                                    }
+                                    continue;
+                                }
+                            }
                             let parsed = serde_json::from_str::<Value>(&l).ok();
                             let kind = parsed
                                 .as_ref()
@@ -2195,7 +2253,7 @@ pub async fn drain_sidecar(
         // live worker as finished. The registry lock itself is only held to
         // unregister: it is not held across the DB write, so a slow write never
         // stalls input, cancels or permission answers of every other run.
-        let gate = crate::runs::handover_gate().lock().await;
+        let gate = crate::runs::handover_gate(&run_id).await;
         let (turn_end, kept) = crate::runs::take_turn(&mut *registry.lock().await, &run_id, generation);
         // Unregistered: nothing can find this turn's log buffer any more. Persist
         // what reached it since the final flush (a follow-up or a line appended
@@ -2208,6 +2266,10 @@ pub async fn drain_sidecar(
         // Only a warm end keeps the handles; any other end drops them here, as
         // before. A kept process is parked right away — under the gate, before
         // the status write — so a follow-up that sees this turn finished finds it.
+        // Processes killed with a dropped turn: waited for after the gate (a
+        // crashed sidecar's engine processes can take a moment to go), but
+        // before the leases go with this drain.
+        let mut killed: Vec<u32> = Vec::new();
         let parked = match (kept, warm_key.clone()) {
             (Some(mut handles), Some(key)) if warm_end => {
                 // Its input goes back with it; what it was handed so far
@@ -2232,7 +2294,7 @@ pub async fn drain_sidecar(
                 Some((handles, token, warm_ctl_rx))
             }
             (kept, _) => {
-                drop_turn_handles(kept, exit_status.is_some(), &engine_leases).await;
+                killed = release_turn_handles(kept, exit_status.is_some(), &engine_leases).await;
                 None
             }
         };
@@ -2240,6 +2302,7 @@ pub async fn drain_sidecar(
             // This turn was cancelled and a newer one already took over the run: its
             // status, events and pending prompts are no longer this drain's to touch.
             drop(gate);
+            wait_killed_gone(&killed).await;
             consume_conductor_cancel(&app, &db_pool, &run_id).await;
             return;
         }
@@ -2280,6 +2343,7 @@ pub async fn drain_sidecar(
             .bind(&run_id)
             .execute(&db_pool)
             .await;
+        crate::runs::runtime_snapshot::invalidate_today();
 
         if let Some(bus) = &remote_bus {
             bus.publish(crate::remote::RemoteRunEvent::Done {
@@ -2292,6 +2356,7 @@ pub async fn drain_sidecar(
             serde_json::json!({ "run_id": run_id, "status": final_status, "log_end": log_end }),
         );
         drop(gate);
+        wait_killed_gone(&killed).await;
         // Done, failed or stopped: the outcome waits for the user either way.
         crate::focus::sync_todo_with_run(&app, &db_pool, &run_id, false).await;
 
@@ -2947,6 +3012,28 @@ fn is_main_turn_activity(value: &Value) -> bool {
         Some("system") => value.get("subtype").and_then(|s| s.as_str()) == Some("init"),
         _ => false,
     }
+}
+
+/// The parts of a stdout line [`partial_delta_head`] reads; everything else is
+/// skipped (still parsed, so a malformed line is not taken for a delta).
+#[derive(serde::Deserialize)]
+struct DeltaHead<'a> {
+    #[serde(rename = "type", borrow, default)]
+    kind: Option<std::borrow::Cow<'a, str>>,
+    #[serde(default)]
+    parent_tool_use_id: Option<serde::de::IgnoredAny>,
+}
+
+/// When `line` is a partial-message delta (a JSON object of type
+/// `stream_event`, see [`is_partial_delta`]): whether it belongs to the main
+/// thread (no `parent_tool_use_id`, as [`is_main_turn_activity`] decides).
+/// None for any other line, which then takes the full parse.
+fn partial_delta_head(line: &str) -> Option<bool> {
+    if !line.contains("stream_event") {
+        return None;
+    }
+    let head: DeltaHead = serde_json::from_str(line).ok()?;
+    (head.kind.as_deref() == Some("stream_event")).then_some(head.parent_tool_use_id.is_none())
 }
 
 /// Is this raw SDK message a partial-message delta (`includePartialMessages`)?
@@ -3628,7 +3715,7 @@ mod turn_end_input_tests {
             // As the drain, while the send waits: take_turn, then the status
             // write and `run:done`, under the gate.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            let gate = crate::runs::handover_gate().lock().await;
+            let gate = crate::runs::handover_gate("r").await;
             reg2.lock().await.remove("r");
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             running2.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -4980,6 +5067,26 @@ mod turn_end_tests {
         assert!(is_partial_delta(&serde_json::json!({ "type": "stream_event" })));
         assert!(!is_partial_delta(&serde_json::json!({ "type": "assistant" })));
         assert!(!is_partial_delta(&serde_json::json!({ "type": "result" })));
+    }
+
+    #[test]
+    fn delta_head_reads_kind_and_thread_without_a_full_parse() {
+        let main = r#"{"type":"stream_event","event":{"delta":{"text":"a \"stream_event\""}},"parent_tool_use_id":null}"#;
+        assert_eq!(partial_delta_head(main), Some(true));
+        let sub = r#"{"type":"stream_event","event":{},"parent_tool_use_id":"toolu_1"}"#;
+        assert_eq!(partial_delta_head(sub), Some(false));
+        assert_eq!(partial_delta_head(r#"{"event":{},"type":"stream_event"}"#), Some(true));
+        // Other kinds (even mentioning it) and malformed lines take the full path.
+        assert_eq!(partial_delta_head(r#"{"type":"assistant","text":"stream_event"}"#), None);
+        assert_eq!(partial_delta_head(r#"{"type":"stream_event","event":"#), None);
+        assert_eq!(partial_delta_head(r#"["stream_event"]"#), None);
+        assert_eq!(partial_delta_head("stream_event"), None);
+        // Agrees with the full-parse predicates.
+        for l in [main, sub] {
+            let v: Value = serde_json::from_str(l).unwrap();
+            assert!(is_partial_delta(&v));
+            assert_eq!(partial_delta_head(l), Some(is_main_turn_activity(&v)));
+        }
     }
 
     #[test]

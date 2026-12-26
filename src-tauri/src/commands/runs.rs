@@ -858,7 +858,7 @@ async fn register_spawned(
     mut handles: RunHandles,
     mark: impl std::future::Future<Output = Result<(), String>>,
 ) -> Result<bool, String> {
-    let _gate = crate::runs::handover_gate().lock().await;
+    let _gate = crate::runs::handover_gate(run_id).await;
     if claim.cancelled() {
         abort_spawned(&mut handles.child);
         return Ok(false);
@@ -1848,7 +1848,7 @@ where
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
-                drop(crate::runs::handover_gate().lock().await);
+                drop(crate::runs::handover_gate(run_id).await);
                 // ...then take the run up again for this message.
                 match resume().await {
                     Ok(()) => {}
@@ -3149,7 +3149,7 @@ async fn append_log_record(
     record: &str,
     on_live: impl FnOnce(),
 ) -> Result<bool, String> {
-    let _gate = crate::runs::handover_gate().lock().await;
+    let _gate = crate::runs::handover_gate(run_id).await;
     let live = registry.lock().await.get(run_id).map(|h| h.log_buf.clone());
     if let Some(buf) = live {
         let mut buf = buf.lock().await;
