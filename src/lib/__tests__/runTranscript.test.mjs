@@ -42,6 +42,7 @@ class FakeRun {
     this.listens = 0
     this.busy = 0 // attach answers this many times with an error
     this.onPage = null // runs once, inside the next tail-page read
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- the fake api's methods need the fake's state
     const self = this
     this.api = {
       async attachRunLog(_id, limit = 80) {

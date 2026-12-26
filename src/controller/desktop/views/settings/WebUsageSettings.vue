@@ -14,8 +14,9 @@ const { t } = useI18n()
 const s = computed(() => props.source.draft.value)
 
 function set(key: string, value: string | number): void {
-  props.source.draft.value = { ...props.source.draft.value, [key]: String(value ?? '') }
-  props.source.scheduleSave()
+  const { draft, scheduleSave } = props.source
+  draft.value = { ...draft.value, [key]: String(value ?? '') }
+  scheduleSave()
 }
 </script>
 
