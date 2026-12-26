@@ -182,11 +182,8 @@ pub(crate) struct ProjectEntry {
     /// sync hashes of projects without them stay what older builds recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) codex_account: Option<String>,
-    /// Worktree defaults (base branch, setup command run in a new worktree).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) worktree_base_branch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) worktree_setup_cmd: Option<String>,
+    // `worktree_base_branch` / `worktree_setup_cmd` (older builds) are no longer settings:
+    // ignored when an older backup / device carries them (unknown fields are skipped).
     /// The project's own claude.ai connector levels (no entry = the app-wide level).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) claude_connectors: Vec<ProjectConnectorEntry>,
@@ -1695,8 +1692,7 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
         "SELECT p.id, p.name, p.path, p.github_owner, p.github_repo, p.default_engine, p.created_at, \
                 p.position, b.url AS github_project_board_url, b.field_mappings AS github_project_field_mappings, \
                 bgh.label AS github_board_account, gh.label AS github_account, gl.label AS gitlab_account, aws.label AS aws_account, az.label AS azure_account, \
-                cf.label AS cloudflare_account, cl.label AS claude_account, cx.label AS codex_account, \
-                p.worktree_base_branch, p.worktree_setup_cmd \
+                cf.label AS cloudflare_account, cl.label AS claude_account, cx.label AS codex_account \
          FROM projects p \
          LEFT JOIN github_boards b ON b.id = p.github_board_id \
          LEFT JOIN github_accounts bgh ON bgh.id = b.account_id \
@@ -1867,8 +1863,6 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
             cloudflare_account: row.get("cloudflare_account"),
             claude_account: row.get("claude_account"),
             codex_account: row.get("codex_account"),
-            worktree_base_branch: row.get("worktree_base_branch"),
-            worktree_setup_cmd: row.get("worktree_setup_cmd"),
             claude_connectors,
             complete: true,
             repos,
@@ -4361,8 +4355,8 @@ pub(crate) async fn insert_project_row(
     Ok(id)
 }
 
-/// Overwrite the project row's settings (engine, GitHub repo / board, default accounts, worktree
-/// defaults; with [`ProjectApply::Exact`] also its name) with `entry`. Accounts unknown here keep
+/// Overwrite the project row's settings (engine, GitHub repo / board, default accounts; with
+/// [`ProjectApply::Exact`] also its name) with `entry`. Accounts unknown here keep
 /// the local ones; how an empty value lands depends on `mode`. Returns whether anything changed.
 pub(crate) async fn update_project_row(
     db: &Db,
@@ -4382,8 +4376,6 @@ pub(crate) async fn update_project_row(
     let plain = |v: &Option<String>| (v.is_some() || clears).then(|| v.clone());
     sets.push(("github_owner", plain(&entry.github_owner)));
     sets.push(("github_repo", plain(&entry.github_repo)));
-    sets.push(("worktree_base_branch", plain(&entry.worktree_base_branch)));
-    sets.push(("worktree_setup_cmd", plain(&entry.worktree_setup_cmd)));
     for (col, table, label) in [
         (
             "github_account_id",

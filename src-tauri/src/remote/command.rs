@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 181] = [
+pub const ALLOW_LIST: [&str; 180] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -212,7 +212,6 @@ pub const ALLOW_LIST: [&str; 181] = [
     "project_rename",
     "project_repo_add",
     "project_repo_remove",
-    "project_worktree_set",
     "project_worktree_remove",
     "project_board_set",
     "project_group_set",
@@ -294,7 +293,7 @@ pub fn is_file_ops_action(action: &str) -> bool {
 /// [`crate::remote::protocol::FEATURE_PROJECT_ADMIN`]): add / remove a project
 /// and the desktop project settings beyond the switches. Like the switches
 /// they need the client's `data` flag.
-pub const PROJECT_ADMIN_ACTIONS: [&str; 13] = [
+pub const PROJECT_ADMIN_ACTIONS: [&str; 12] = [
     "project_detect",
     "project_add",
     "project_remove",
@@ -302,7 +301,6 @@ pub const PROJECT_ADMIN_ACTIONS: [&str; 13] = [
     "project_rename",
     "project_repo_add",
     "project_repo_remove",
-    "project_worktree_set",
     "project_worktree_remove",
     "project_board_set",
     "project_group_set",
@@ -1209,6 +1207,8 @@ mod tests {
         ] {
             assert!(!is_allowed_action(a), "{a} was removed");
         }
+        // The per-project worktree settings (base branch, setup command) are gone.
+        assert!(!is_allowed_action("project_worktree_set"));
     }
 
     #[test]

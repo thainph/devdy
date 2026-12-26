@@ -1080,7 +1080,6 @@ mod tests {
             "repos",
             "complete",
             "codex_account",
-            "worktree_base_branch",
             "claude_connectors",
         ] {
             assert!(proj.get(k).is_none(), "{k}");

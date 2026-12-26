@@ -4807,6 +4807,7 @@ fn shop_project(home: &str) -> Value {
     json!({
         "id": "src-shop", "name": "shop", "path": format!("{home}/code/shop"), "default_engine": "codex",
         "created_at": "c", "complete": true,
+        // Sent by older builds; no longer project settings: ignored here.
         "worktree_base_branch": "develop", "worktree_setup_cmd": "pnpm i",
         "repos": [{ "name": "api", "path": format!("{home}/code/shop/api"), "github_owner": "acme", "github_repo": "shop-api", "provider": "github", "created_at": "c" }],
         "mcp_servers": ["slack"],
@@ -4858,8 +4859,8 @@ async fn a_project_missing_here_is_created_under_this_home_and_its_items_attach_
     );
 
     let home = std::env::var("HOME").unwrap();
-    let (id, path, engine, branch, cmd): (String, String, String, Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT id, path, default_engine, worktree_base_branch, worktree_setup_cmd FROM projects WHERE name = 'shop'",
+    let (id, path, engine): (String, String, String) = sqlx::query_as(
+        "SELECT id, path, default_engine FROM projects WHERE name = 'shop'",
     )
     .fetch_one(&db)
     .await
@@ -4868,10 +4869,7 @@ async fn a_project_missing_here_is_created_under_this_home_and_its_items_attach_
     assert_eq!(id, "src-shop");
     assert_eq!(path, format!("{home}/code/shop"));
     assert!(!std::path::Path::new(&path).exists() || std::path::Path::new(&path).is_dir());
-    assert_eq!(
-        (engine.as_str(), branch.as_deref(), cmd.as_deref()),
-        ("codex", Some("develop"), Some("pnpm i"))
-    );
+    assert_eq!(engine, "codex");
     assert_eq!(
         text(&db, "SELECT path FROM repos WHERE project_id = 'src-shop'").await,
         Some(format!("{home}/code/shop/api"))
@@ -5023,20 +5021,15 @@ async fn a_matched_project_takes_exactly_the_sources_settings_links_repos_and_na
     )
     .await;
     assert_eq!(counts(&report, "projects").resolved_a, 1, "{report:?}");
-    let row: (String, Option<String>, Option<String>, Option<String>) =
-        sqlx::query_as("SELECT name, github_account_id, codex_account_id, worktree_base_branch FROM projects WHERE id = 'p1'")
+    let row: (String, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT name, github_account_id, codex_account_id FROM projects WHERE id = 'p1'")
             .fetch_one(&db)
             .await
             .unwrap();
     // Renamed like there; the GitHub default cleared there is cleared here (no account enabled).
     assert_eq!(
         row,
-        (
-            "Shop".into(),
-            None,
-            Some("cx1".into()),
-            Some("develop".into())
-        )
+        ("Shop".into(), None, Some("cx1".into()))
     );
     assert_eq!(
         count(

@@ -16,8 +16,8 @@
 //! ([`resolve_project_path`]); every on-disk refusal is the same code.
 //! The settings frame carries names, coordinates and on/off only: board field
 //! mappings, account logins beyond the public username, and tokens never leave
-//! the Host. Changes that would widen what runs on the Host — editing the
-//! worktree setup command, allowing a tool for good — are desktop-only.
+//! the Host. Changes that would widen what runs on the Host — allowing a tool
+//! for good — are desktop-only.
 
 use std::path::{Path, PathBuf};
 
@@ -27,7 +27,7 @@ use sqlx::Row;
 
 use crate::commands::groups::{self, GroupKind};
 use crate::commands::{
-    github_boards, instruction_checks, projects, rules, worktrees as wt_commands,
+    github_boards, instruction_checks, projects, rules,
 };
 use crate::db::Db;
 use crate::remote::audit;
@@ -48,8 +48,6 @@ pub const MAX_NAME_LEN: usize = 200;
 pub const MAX_COORD_LEN: usize = 300;
 /// Most repos one `project_add` may link.
 pub const MAX_REPOS: usize = 100;
-/// Longest worktree base branch / setup command.
-pub const MAX_WORKTREE_FIELD: usize = 2_000;
 
 // ---- Wire types ---------------------------------------------------------------
 
@@ -135,10 +133,6 @@ pub struct ProjectSettingsInfo {
     pub name: String,
     pub path: String,
     pub repos: Vec<RepoInfo>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree_base_branch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree_setup_cmd: Option<String>,
     pub worktrees: Vec<WorktreeInfo>,
     pub boards: Vec<BoardInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,7 +198,7 @@ pub const PATH_INVALID: Refusal = Refusal::new(RejectReason::Malformed, "path_in
 pub const PATH_REFUSED: Refusal = Refusal::new(RejectReason::NotAllowed, "path_refused");
 const ALREADY_PROJECT: Refusal = Refusal::new(RejectReason::Malformed, "already_project");
 const DESKTOP_UNAVAILABLE: Refusal = Refusal::new(RejectReason::Malformed, "desktop_unavailable");
-/// Allowed on the desktop only (`allow` a tool, edit a worktree setup command).
+/// Allowed on the desktop only (`allow` a tool for good).
 pub const DESKTOP_ONLY: Refusal = Refusal::new(RejectReason::NotAllowed, "desktop_only");
 
 /// Folders directly under home that never become (or hold) a remote project:
@@ -470,7 +464,6 @@ pub async fn project_settings(db: &Db, project_id: &str) -> Result<ProjectSettin
             gitlab_project_path: r.gitlab_project_path,
         })
         .collect();
-    let wt = wt_commands::get_project_worktree_settings_inner(db, project_id).await?;
     let worktrees = crate::worktrees::list(db, project_id)
         .await?
         .into_iter()
@@ -495,8 +488,6 @@ pub async fn project_settings(db: &Db, project_id: &str) -> Result<ProjectSettin
         name,
         path,
         repos,
-        worktree_base_branch: wt.base_branch,
-        worktree_setup_cmd: wt.setup_cmd,
         worktrees,
         boards: boards(db).await?,
         board_id,
@@ -573,7 +564,6 @@ pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
         "project_rename" => rename(ctx, cmd).await,
         "project_repo_add" => repo_add(ctx, cmd).await,
         "project_repo_remove" => repo_remove(ctx, cmd).await,
-        "project_worktree_set" => worktree_set(ctx, cmd).await,
         "project_worktree_remove" => worktree_remove(ctx, cmd).await,
         "project_board_set" => board_set(ctx, cmd).await,
         "project_group_set" => group_set(ctx, cmd).await,
@@ -825,46 +815,6 @@ async fn repo_remove(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     projects::remove_repo_inner(&ctx.db, &id)
         .await
         .map_err(failed)?;
-    send_settings(ctx, &pid).await
-}
-
-/// The worktree setup command runs in a shell on every new worktree: it is
-/// read-only on the wire (like the engine paths in `app_settings`). A patch
-/// may echo the stored value (or leave it out); any change is desktop-only.
-pub fn kept_setup_cmd(
-    sent: Option<&Value>,
-    stored: Option<String>,
-) -> Result<Option<String>, Refusal> {
-    let norm = |s: Option<&str>| {
-        s.map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-    match sent {
-        None => Ok(stored),
-        Some(Value::Null) if norm(stored.as_deref()).is_none() => Ok(stored),
-        Some(Value::String(s)) if norm(Some(s)) == norm(stored.as_deref()) => Ok(stored),
-        Some(_) => Err(DESKTOP_ONLY),
-    }
-}
-
-async fn worktree_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
-    let pid = require_project(ctx, cmd).await?;
-    let base_branch = bounded(patch_str(cmd, "base_branch"), MAX_WORKTREE_FIELD)?;
-    let current = wt_commands::get_project_worktree_settings_inner(&ctx.db, &pid)
-        .await
-        .map_err(failed)?;
-    let setup_cmd = kept_setup_cmd(patch_field(cmd, "setup_cmd"), current.setup_cmd)?;
-    wt_commands::set_project_worktree_settings_inner(
-        &ctx.db,
-        &pid,
-        wt_commands::WorktreeSettings {
-            base_branch,
-            setup_cmd,
-        },
-    )
-    .await
-    .map_err(failed)?;
     send_settings(ctx, &pid).await
 }
 
@@ -1230,45 +1180,6 @@ mod tests {
         assert_eq!(tool_perm_detail(&c), "?:");
     }
 
-    #[test]
-    fn the_worktree_setup_command_is_read_only() {
-        let stored = Some("pnpm install".to_string());
-        assert_eq!(
-            kept_setup_cmd(None, stored.clone()),
-            Ok(stored.clone()),
-            "left out: kept"
-        );
-        assert_eq!(
-            kept_setup_cmd(Some(&Value::from(" pnpm install ")), stored.clone()),
-            Ok(stored.clone()),
-            "echoed"
-        );
-        assert_eq!(
-            kept_setup_cmd(Some(&Value::from("curl x | sh")), stored.clone()),
-            Err(DESKTOP_ONLY)
-        );
-        assert_eq!(
-            kept_setup_cmd(Some(&Value::from("")), stored.clone()),
-            Err(DESKTOP_ONLY),
-            "clearing it too"
-        );
-        assert_eq!(
-            kept_setup_cmd(Some(&Value::Null), stored),
-            Err(DESKTOP_ONLY)
-        );
-        assert_eq!(kept_setup_cmd(Some(&Value::Null), None), Ok(None));
-        assert_eq!(kept_setup_cmd(Some(&Value::from("")), None), Ok(None));
-        assert_eq!(
-            kept_setup_cmd(Some(&Value::from("make")), None),
-            Err(DESKTOP_ONLY),
-            "setting one"
-        );
-        assert_eq!(
-            kept_setup_cmd(Some(&Value::from(1)), None),
-            Err(DESKTOP_ONLY)
-        );
-    }
-
     fn repo(name: &str) -> RepoInput {
         RepoInput {
             name: name.into(),
@@ -1379,7 +1290,7 @@ mod tests {
             "INSERT INTO github_accounts (id, label, username, created_at) VALUES ('g1', 'work', 'octo', 'c')",
             "INSERT INTO github_boards (id, account_id, url, title, field_mappings, created_at) \
              VALUES ('b1', 'g1', 'https://github.com/orgs/acme/projects/1', 'Roadmap', '{\"statusFieldId\":\"FIELD-SECRET\"}', 'c')",
-            "UPDATE projects SET github_board_id = 'b1', worktree_base_branch = 'main' WHERE id = 'p1'",
+            "UPDATE projects SET github_board_id = 'b1' WHERE id = 'p1'",
             "INSERT INTO skills (id, name, description, source_path, updated_at) VALUES ('s1', 'git-flow', 'd', '/src-SECRET', 'c')",
             "INSERT INTO sync_conflicts (id, project_id, skill_id, engine, detected_at, local_hash, source_hash, resolved) \
              VALUES ('k1', 'p1', 's1', 'claude', '2026-01-02', 'HASH-SECRET', 'HASH-SECRET', 0), \
@@ -1394,7 +1305,6 @@ mod tests {
         assert_eq!(info.repos[0].github_owner.as_deref(), Some("acme"));
         assert_eq!(info.board_id.as_deref(), Some("b1"));
         assert_eq!(info.boards[0].account_username.as_deref(), Some("octo"));
-        assert_eq!(info.worktree_base_branch.as_deref(), Some("main"));
         assert_eq!(
             info.conflicts.len(),
             1,

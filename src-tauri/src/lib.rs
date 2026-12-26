@@ -194,9 +194,7 @@ use commands::vps_servers::{
     list_project_servers, list_vps_servers, map_server_to_project, test_vps_connection,
     unmap_server, update_vps_server,
 };
-use commands::worktrees::{
-    get_project_worktree_settings, set_project_worktree_settings, worktree_remove, worktrees_list,
-};
+use commands::worktrees::{worktree_remove, worktrees_list};
 use remote::commands::{
     remote_clear_audit, remote_create_session_link, remote_disable, remote_enable,
     remote_end_session, remote_get_audit, remote_kick_controller, remote_regenerate_device_id,
@@ -947,8 +945,6 @@ pub fn run() {
             focus_start_with_ai,
             worktrees_list,
             worktree_remove,
-            get_project_worktree_settings,
-            set_project_worktree_settings,
             delete_todo,
             delete_todos,
             clear_completed_todos,

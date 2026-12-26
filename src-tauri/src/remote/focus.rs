@@ -360,7 +360,7 @@ async fn start_ai_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<String, Fail
     if !data::exists(&ctx.db, "todos", &todo_id).await {
         return Err(RejectReason::NotFound.into());
     }
-    let run_id = focus_ai::start_with_ai_inner(&ctx.app, &ctx.db, &ctx.registry, todo_id, false)
+    let run_id = focus_ai::start_with_ai_inner(&ctx.app, &ctx.db, &ctx.registry, todo_id)
         .await
         .map_err(failed)?;
     ctx.subscriptions.lock().await.insert(run_id.clone());
