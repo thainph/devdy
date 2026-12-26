@@ -1,3 +1,9 @@
+// `#[async_trait]` (0.1.89) expands every trait method into a fn marked
+// `#[must_use]` that returns `Pin<Box<dyn Future>>`, which is already
+// must_use — so clippy flags each of our async traits. The lint never points
+// at code we wrote; allow it crate-wide rather than at each trait.
+#![allow(clippy::double_must_use)]
+
 mod aws_sandbox;
 mod azure_sandbox;
 mod blocking;
