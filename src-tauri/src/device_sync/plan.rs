@@ -36,6 +36,9 @@ pub(crate) struct ApplyEnv<'a> {
     pub app: Option<&'a AppHandle>,
     pub app_data: Option<PathBuf>,
     pub secrets: bool,
+    /// The one connection every item transaction of this run goes through (opened on first use,
+    /// closed with the env): see [`crate::device_sync::apply::ItemTx`].
+    pub tx: crate::device_sync::apply::TxConn,
 }
 
 impl<'a> ApplyEnv<'a> {
@@ -44,6 +47,7 @@ impl<'a> ApplyEnv<'a> {
             app: Some(app),
             app_data: app.path().app_data_dir().ok(),
             secrets: true,
+            tx: Default::default(),
         }
     }
 }
