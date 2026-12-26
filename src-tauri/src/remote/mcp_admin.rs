@@ -472,6 +472,13 @@ fn remote_url_allowed(u: &reqwest::Url) -> bool {
     }
 }
 
+/// Whether the web may turn `s` on: an http/sse server whose stored URL passes
+/// [`remote_url_allowed`]. A stdio server is a process the Host runs — desktop only.
+fn web_may_enable(s: &mcp::McpServer) -> bool {
+    matches!(s.transport.as_str(), "http" | "sse")
+        && s.url.as_deref().and_then(|u| reqwest::Url::parse(u.trim()).ok()).is_some_and(|u| remote_url_allowed(&u))
+}
+
 fn public_domain(domain: &str) -> bool {
     let d = domain.trim_end_matches('.').to_ascii_lowercase();
     // A single label ("router", "nas") only resolves on a local network.
@@ -552,6 +559,11 @@ pub(crate) async fn apply(db: &Db, store: &dyn McpSecretStore, cmd: &CmdPayload)
         "mcp_server_set_enabled" => {
             let enabled = cmd.enabled.ok_or(MALFORMED)?;
             let s = stored_server(db, cmd).await?;
+            // Off is always fine; on only for a server the web could have
+            // added itself (http/sse to a public https host).
+            if enabled && !web_may_enable(&s) {
+                return Err(DESKTOP_ONLY);
+            }
             mcp::set_mcp_server_enabled_inner(db, &s.id, enabled).await.map_err(failed)?;
             Ok(Done { audit: detail(&s.id, 0), ..Done::default() })
         }
@@ -1091,6 +1103,40 @@ mod tests {
         for url in ["https://mcp.example.com/mcp", "https://8.8.8.8/mcp", "https://[2606:4700::1111]/mcp"] {
             assert!(clean_url(Some(url)).is_ok(), "{url}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_web_turns_off_anything_but_turns_on_only_public_https() {
+        let (db, store) = (db().await, MemSecrets::default());
+        // seed: stdio (on) and a public https server (off).
+        let (stdio, http) = seed(&db, &store).await;
+        let set = |id: &str, on: bool| cmd(json!({ "kind": "cmd", "action": "mcp_server_set_enabled", "item_id": id, "enabled": on }));
+        apply(&db, &store, &set(&stdio, false)).await.unwrap();
+        assert_eq!(apply(&db, &store, &set(&stdio, true)).await, Err(DESKTOP_ONLY), "stdio stays desktop-only");
+        assert!(!mcp::get_mcp_server_inner(&db, &stdio).await.unwrap().enabled);
+        apply(&db, &store, &set(&http, true)).await.unwrap();
+        assert!(mcp::get_mcp_server_inner(&db, &http).await.unwrap().enabled);
+        apply(&db, &store, &set(&http, false)).await.unwrap();
+        let local = mcp::create_mcp_server_inner(
+            &db,
+            mcp::CreateMcpServerPayload {
+                name: "lan".into(),
+                description: String::new(),
+                transport: "sse".into(),
+                command: None,
+                args: Vec::new(),
+                url: Some("https://192.168.1.20/sse".into()),
+                env: Vec::new(),
+                headers: Vec::new(),
+                enabled: true,
+            },
+            &store,
+        )
+        .await
+        .unwrap();
+        apply(&db, &store, &set(&local.id, false)).await.unwrap();
+        assert_eq!(apply(&db, &store, &set(&local.id, true)).await, Err(DESKTOP_ONLY), "private target");
+        assert!(!mcp::get_mcp_server_inner(&db, &local.id).await.unwrap().enabled);
     }
 
     #[tokio::test]
