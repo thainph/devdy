@@ -223,10 +223,6 @@ const worktreeRows = computed(() =>
   (settings.value?.worktrees ?? []).map((w) => ({ id: w.id, branch: w.branch, baseRef: w.base_ref })),
 )
 
-async function saveWorktree(next: { baseBranch: string | null; setupCmd: string | null }): Promise<void> {
-  report(await props.admin.saveWorktree(next), t('projectDetail.worktrees.saved'))
-}
-
 async function removeWorktree(id: string): Promise<void> {
   const wt = settings.value?.worktrees.find((w) => w.id === id)
   if (!wt) return
@@ -539,14 +535,7 @@ const settingsLoading = computed(() => hasAdmin.value && !settings.value)
               </div>
             </Card>
 
-            <ProjectWorktreeCard
-              :base-branch="settings.worktree_base_branch"
-              :setup-cmd="settings.worktree_setup_cmd"
-              :worktrees="worktreeRows"
-              :setup-cmd-readonly-note="t('remoteDesktop.projects.setupCmdOnDesktop')"
-              @save="saveWorktree"
-              @remove="removeWorktree"
-            />
+            <ProjectWorktreeCard :worktrees="worktreeRows" @remove="removeWorktree" />
           </div>
 
           <!-- GitHub Project (V2 board) tab -->

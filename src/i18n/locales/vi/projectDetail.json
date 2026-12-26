@@ -146,12 +146,7 @@
   },
   "worktrees": {
     "title": "Bản sao code (worktree)",
-    "hint": "Session \"Bắt đầu với AI trong bản sao riêng\" làm việc ở .devdy/worktrees/<tên> trên nhánh devdy/<tên>, tạo từ code mới nhất trên remote. Rules/skills và file .env được mang theo.",
-    "baseBranch": "Nhánh gốc",
-    "baseBranchPlaceholder": "Mặc định: nhánh chính của remote",
-    "setupCmd": "Lệnh setup",
-    "setupCmdHint": "Chạy trong bản sao mới trước khi session bắt đầu (cài thư viện…). Để trống nếu không cần.",
-    "saved": "Đã lưu cài đặt bản sao",
+    "hint": "Session chạy trong bản sao riêng (worker của conductor) làm việc ở .devdy/worktrees/<tên> trên nhánh devdy/<tên>, tạo từ code mới nhất của nhánh mặc định trên remote. Rules/skills và file .env được mang theo.",
     "from": "từ {base}",
     "removeTitle": "Xoá bản sao",
     "removeMessage": "Xoá bản sao và nhánh {branch}? Thay đổi chưa commit hoặc chưa push trong đó sẽ mất."

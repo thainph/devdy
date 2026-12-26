@@ -3281,7 +3281,6 @@ export type ProjectAdminAction =
   | 'project_rename'
   | 'project_repo_add'
   | 'project_repo_remove'
-  | 'project_worktree_set'
   | 'project_worktree_remove'
   | 'project_board_set'
   | 'project_group_set'

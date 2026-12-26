@@ -98,8 +98,7 @@
       "ai_invalid_answer": "The AI answer could not be used. Try again.",
       "unknown": "AI request failed: {detail}",
       "not_git_repo": "This project is not a git repository (or its folder is not the repository root), so a worktree can’t be created.",
-      "fetch_failed": "Couldn’t fetch the latest code from the remote: {detail}",
-      "setup_failed": "The worktree setup command failed: {detail}"
+      "fetch_failed": "Couldn’t fetch the latest code from the remote: {detail}"
     }
   },
   "radar": {

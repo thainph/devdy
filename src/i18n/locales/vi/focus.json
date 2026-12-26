@@ -98,8 +98,7 @@
       "ai_invalid_answer": "Không dùng được câu trả lời của AI. Hãy thử lại.",
       "unknown": "Yêu cầu AI thất bại: {detail}",
       "not_git_repo": "Dự án này không phải git repo (hoặc thư mục dự án không phải gốc repo) nên không tạo được bản sao.",
-      "fetch_failed": "Không lấy được code mới nhất từ remote: {detail}",
-      "setup_failed": "Lệnh setup của bản sao bị lỗi: {detail}"
+      "fetch_failed": "Không lấy được code mới nhất từ remote: {detail}"
     }
   },
   "radar": {

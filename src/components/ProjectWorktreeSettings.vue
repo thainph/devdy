@@ -1,6 +1,5 @@
 <script setup lang="ts">
-// Project overview card for per-task worktrees: the base branch and setup
-// command new worktrees use, plus the active ones (to clean them up).
+// Project overview card for per-task worktrees: the active ones, to clean them up.
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@/lib/tauri'
@@ -15,37 +14,16 @@ interface Worktree {
   baseRef: string
   createdAt: string
 }
-interface WorktreeSettings {
-  baseBranch: string | null
-  setupCmd: string | null
-}
 
 const props = defineProps<{ projectId: string }>()
 const { t } = useI18n()
 const { confirm } = useConfirm()
 const { toast } = useToast()
 
-const saved = ref<WorktreeSettings>({ baseBranch: null, setupCmd: null })
 const worktrees = ref<Worktree[]>([])
 
 async function load() {
-  const [s, list] = await Promise.all([
-    invoke<WorktreeSettings>('get_project_worktree_settings', { projectId: props.projectId }),
-    invoke<Worktree[]>('worktrees_list', { projectId: props.projectId }),
-  ])
-  saved.value = s
-  worktrees.value = list
-}
-
-/** The card saves on blur, only when something changed. */
-async function save(next: WorktreeSettings) {
-  try {
-    await invoke('set_project_worktree_settings', { projectId: props.projectId, settings: next })
-    saved.value = next
-    toast.success(t('projectDetail.worktrees.saved'))
-  } catch (e) {
-    toast.error(String(e))
-  }
+  worktrees.value = await invoke<Worktree[]>('worktrees_list', { projectId: props.projectId })
 }
 
 async function remove(id: string) {
@@ -69,11 +47,5 @@ watch(() => props.projectId, () => void load().catch((e) => toast.error(String(e
 </script>
 
 <template>
-  <ProjectWorktreeCard
-    :base-branch="saved.baseBranch"
-    :setup-cmd="saved.setupCmd"
-    :worktrees="worktrees"
-    @save="save"
-    @remove="remove"
-  />
+  <ProjectWorktreeCard :worktrees="worktrees" @remove="remove" />
 </template>

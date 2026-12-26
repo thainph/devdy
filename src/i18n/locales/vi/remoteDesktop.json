@@ -35,7 +35,6 @@
       "path_refused": "Không thêm được thư mục này từ đây. Thư mục phải nằm trong thư mục home của máy host, không phải thư mục ẩn hay ~/Library, và là một git repository hoặc có repository ở thư mục con trực tiếp. Thư mục khác hãy thêm trong ứng dụng Devdy trên máy tính.",
       "desktop_only": "Chỉ làm được trong ứng dụng Devdy trên máy tính."
     },
-    "setupCmdOnDesktop": "Lệnh setup chạy trên máy host mỗi khi tạo worktree mới, nên chỉ đổi được trong ứng dụng Devdy trên máy tính.",
     "allowOnDesktop": "Cho phép hẳn một tool chỉ làm được trong ứng dụng Devdy trên máy tính. Ở đây bạn có thể chặn hoặc thu hồi."
   },
   "settings": {

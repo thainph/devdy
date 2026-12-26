@@ -11,7 +11,6 @@ import {
   projectConflictResolveCmd,
   projectGroupSetCmd,
   projectToolPermSetCmd,
-  projectWorktreeSetCmd,
 } from '../remoteDesktop/projectAdmin.ts'
 
 test('project_settings narrows every list and keeps unknown fields out', () => {
@@ -45,7 +44,7 @@ test('project_settings narrows every list and keeps unknown fields out', () => {
   assert.deepEqual(p.conflicts.map((c) => c.id), ['k1'])
   assert.deepEqual(p.instruction_warnings, [{ code: 'claude_reads_agents_md' }])
   assert.deepEqual(p.tool_perms, { allow: ['Bash'], deny: [] })
-  assert.equal(p.worktree_base_branch, null)
+  assert.equal('worktree_base_branch' in p, false, 'no longer a project setting')
 
   const noPerms = parseStreamPayload({ kind: 'project_settings', project_id: 'p1', name: 'n', path: '/p' })
   assert.equal(noPerms.tool_perms, null, 'the desktop window did not answer')
@@ -95,5 +94,4 @@ test('commands carry ids and the patch the Host reads', () => {
   assert.deepEqual(projectConflictResolveCmd('p', 'skill', 'k', true).patch, { kind: 'skill', overwrite: true })
   assert.deepEqual(projectToolPermSetCmd('p', 'reset_all').patch, { op: 'reset_all' })
   assert.deepEqual(projectToolPermSetCmd('p', 'deny', 'Bash').patch, { op: 'deny', tool: 'Bash' })
-  assert.deepEqual(projectWorktreeSetCmd('p', { baseBranch: null, setupCmd: 'pnpm i' }).patch, { base_branch: null, setup_cmd: 'pnpm i' })
 })
