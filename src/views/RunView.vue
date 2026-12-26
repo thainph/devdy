@@ -8,7 +8,6 @@ import {
   type ProjectEntry,
 } from '@/stores/runs'
 import { useLiveRunsStore } from '@/stores/liveRuns'
-import { useChatDraftsStore } from '@/stores/chatDrafts'
 import { useGithubAccountsStore } from '@/stores/githubAccounts'
 import { useGitlabAccountsStore } from '@/stores/gitlabAccounts'
 import { useAwsAccountsStore } from '@/stores/awsAccounts'
@@ -44,6 +43,7 @@ import { useRunNativeMenu } from '@/composables/useRunNativeMenu'
 import { useRunContentSplit } from '@/composables/useRunContentSplit'
 import { useRunMarkSeen } from '@/composables/useRunMarkSeen'
 import { useRunProjectOpeners } from '@/composables/useRunProjectOpeners'
+import { useRunNavigation } from '@/composables/useRunNavigation'
 import { HISTORY_STATUS_DOT } from '@/lib/runViewHelpers'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -99,7 +99,6 @@ import ListMenuLabel from '@/components/listDetail/ListMenuLabel.vue'
 import ListMenuCheck from '@/components/listDetail/ListMenuCheck.vue'
 import { RUN_HISTORY_DENSITIES } from '@/lib/runHistoryView'
 import { openSurface } from '@/lib/surfaceOpen'
-import { openSessionWindow } from '@/lib/sessionWindow'
 import { IS_SESSION_WINDOW } from '@/lib/windowMode'
 import { FILE_MENTION_EVENT } from '@/lib/fileEvents'
 import { useMarkdown } from '@/lib/markdown'
@@ -116,7 +115,6 @@ const projectStore = useProjectsStore()
 const runsStore = useRunsStore()
 const live = useLiveRunsStore()
 const conductorStore = useConductorStore()
-const draftsStore = useChatDraftsStore()
 const ghStore = useGithubAccountsStore()
 const glStore = useGitlabAccountsStore()
 const awsStore = useAwsAccountsStore()
@@ -207,48 +205,15 @@ const {
 // Left rail view: session controls/history, or the project file tree.
 const leftTab = ref<'session' | 'files'>('session')
 
-// Open a worker session (from the conductor sidebar) IN-PLACE, replacing the main
-// view in the current window — the worker panel stays visible (anchored to the
-// conductor, see conductorAnchorId) so the user can hop between workers or back to
-// the conductor without a forest of OS windows.
-async function openSession(runId: string) {
-  if (!runId) return
-  // A worker may run in another project than its conductor (and vice versa when
-  // hopping back): route to the run's own project so the header, accounts and
-  // file list follow it. The project change remounts RunView, which loads the run.
-  const owner = runOwnerProjectId(runId)
-  if (owner && owner !== projectId.value) {
-    await router.replace({ name: 'project-run-detail', params: { projectId: owner, runId } }).catch(() => {})
-    return
-  }
-  await selectRun(runId)
-}
+// Opening a run here, in its own project, or in its own window (see
+// useRunNavigation). The transcript and loadRunLog are declared further down.
+const { openSession, selectRun, popoutSession } = useRunNavigation({
+  projectId,
+  currentRunId,
+  transcriptRunId: () => transcriptRef.value?.runId,
+  loadRunLog: (runId) => loadRunLog(runId),
+})
 
-// Open a run picked from a list. The one already on screen is left as it is:
-// loading it again blanks the transcript and drops the reader at the top.
-async function selectRun(runId: string) {
-  if (runId === currentRunId.value && transcriptRef.value?.runId === runId) return
-  await loadRunLog(runId)
-}
-// The project a run belongs to, from whatever already knows it: the run list,
-// the open conductor's worker rows, or the conductor session itself.
-function runOwnerProjectId(runId: string): string | undefined {
-  const detail = conductorStore.detail
-  return (
-    runsStore.runMeta.get(runId)?.project_id ??
-    detail?.workers.find((w) => w.worker_id === runId)?.project_id ??
-    (detail?.session?.id === runId ? detail.session.project_id : undefined)
-  )
-}
-// Secondary action: pop a worker out into its OWN OS window (one window per run),
-// for watching several workers side by side. Clicking the same worker again just
-// focuses the window already showing it.
-async function popoutSession(runId: string) {
-  if (!runId) return
-  // The new window restores the draft from localStorage; write any pending one.
-  draftsStore.flush()
-  await openSessionWindow(projectId.value, runId)
-}
 // The composer (components/run/RunComposer) holds the textarea and the run
 // settings menu; both are read through its ref.
 const composerRef = ref<InstanceType<typeof RunComposer> | null>(null)
