@@ -34,6 +34,7 @@ import { useRunPaneLayout } from '@/composables/useRunPaneLayout'
 import { useRunAccountChips } from '@/composables/useRunAccountChips'
 import { useRunSettings } from '@/composables/useRunSettings'
 import { useRunMetaSync } from '@/composables/useRunMetaSync'
+import { useRunToolScans } from '@/composables/useRunToolScans'
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -134,7 +135,6 @@ import { IS_SESSION_WINDOW } from '@/lib/windowMode'
 import { FILE_MENTION_EVENT } from '@/lib/fileEvents'
 import { useMarkdown } from '@/lib/markdown'
 import {
-  parseStreamLogWindow,
   createStreamState,
   applyStreamEvent,
   type StreamEntry,
@@ -431,73 +431,8 @@ const HISTORY_PAGE_STEP = TRANSCRIPT_PAGE_STEP
 // scroll-to-top would otherwise instantly trigger a prepend and shove the landing
 // out of view.
 let historyAutoLoadBlockedUntil = 0
-// Tool entries covering the WHOLE run (not just the loaded window), used only
-// to build the "files changed" list. shallowRef + a pruned payload keeps this
-// small: the backend strips file bodies and tool output before sending. Tool
-// calls that came in live since are added from the transcript.
-const toolScanEntries = shallowRef<StreamEntry[]>([])
-
-/**
- * Populate `toolScanEntries` for the run on screen.
- *
- * Fire-and-forget on purpose: the run view paints from its own page load, and
- * the "files changed" button simply appears once this resolves. Failing is
- * non-fatal — the button stays hidden rather than blocking the view.
- */
-async function loadToolScan(runId: string) {
-  try {
-    const records = await runsStore.getRunToolRecords(runId)
-    if (currentRunId.value !== runId) return
-    toolScanEntries.value = parseStreamLogWindow(records).entries
-  } catch {
-    if (currentRunId.value === runId) toolScanEntries.value = []
-  }
-}
-
-// Bash / BashOutput entries covering the whole run, WITH their output (capped
-// by the backend) and result timestamps — the Bash commands panel's source.
-// Same fire-and-forget contract as `loadToolScan`.
-const bashScanEntries = shallowRef<StreamEntry[]>([])
-const historyBashOffsets = new Map<string, number>()
-async function loadBashScan(runId: string) {
-  try {
-    const records = await runsStore.getRunBashRecords(runId)
-    if (currentRunId.value !== runId) return
-    historyBashOffsets.clear()
-    for (const record of records) {
-      const parsed = parseStreamLogWindow([record.json])
-      for (const entry of parsed.entries) if (entry.kind === 'tool') historyBashOffsets.set(entry.id, record.offset)
-    }
-    bashScanEntries.value = parseStreamLogWindow(records.map((r) => r.json)).entries
-  } catch {
-    if (currentRunId.value === runId) bashScanEntries.value = []
-  }
-}
-
-// Whole-run scans per run, refreshed when a turn ends (what came in live is
-// then on disk). A never-started run has nothing to scan.
-watch(
-  [currentRunId, () => transcriptRef.value?.turnsEnded.value ?? 0],
-  ([id], prev) => {
-    if (!prev || id !== prev[0]) {
-      toolScanEntries.value = []
-      bashScanEntries.value = []
-      historyBashOffsets.clear()
-    }
-    if (!id || runsStore.runs.find((r) => r.id === id)?.status === 'fetched') return
-    void loadToolScan(id)
-    void loadBashScan(id)
-  },
-  { immediate: true },
-)
-
-/** Whole-run tool entries: the scan, with the calls that came in live since. */
-function withLiveTools(scan: StreamEntry[]): StreamEntry[] {
-  const live = transcriptRef.value?.liveTools() ?? []
-  if (!live.length) return scan
-  const ids = new Set(live.map((e) => (e.kind === 'tool' ? e.id : '')))
-  return [...scan.filter((e) => e.kind !== 'tool' || !ids.has(e.id)), ...live]
-}
+// Whole-run tool / Bash scans for the side panels (see useRunToolScans).
+const { bashScanEntries, historyBashOffsets, withLiveTools, toolScanEntries } = useRunToolScans({ currentRunId, transcriptRef })
 
 // Load the window just older than what's on screen and prepend it, preserving
 // the viewport: older entries push everything down, so bump scrollTop by exactly
