@@ -71,6 +71,8 @@ pub enum WranglerUnavailable {
     /// Installed, but not the supported version.
     Unsupported(String),
     /// No managed node to run it on.
+    // Only built outside tests: `managed_node()` is stubbed under cfg(test).
+    #[cfg_attr(test, allow(dead_code))]
     NoNode(String),
 }
 

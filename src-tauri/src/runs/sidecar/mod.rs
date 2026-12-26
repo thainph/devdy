@@ -2431,6 +2431,9 @@ async fn capture_usage(
 /// difference from the run's previous total (see `usage_cost`); otherwise
 /// estimates the cost from token counts (Codex) and flags it. Empty results (no tokens, no cost) are skipped and
 /// return `false`. Shared by live capture and the log backfill command.
+// Eight plain row columns; a one-off params struct for two callers would only
+// add noise.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn insert_usage_from_result(
     db_pool: &sqlx::SqlitePool,
     run_id: &str,

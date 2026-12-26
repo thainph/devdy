@@ -673,6 +673,9 @@ pub async fn send_run_list(
 /// Seal + send the bound run's engine / model / permission mode / model pin /
 /// allowed tools snapshot: the permission mode the desktop composer last
 /// pushed, the rest from the run, Settings and the tool-perms bridge.
+// The forwarder's per-connection handles (session, room, outbound, seq) plus
+// the run, matching the sibling `send_*` helpers.
+#[allow(clippy::too_many_arguments)]
 pub async fn send_run_meta(
     app: &AppHandle,
     db: &Db,

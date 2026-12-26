@@ -119,7 +119,10 @@ pub struct McpCmdWire {
     pub env: Option<Vec<SecretEntryWire>>,
     #[serde(default)]
     pub headers: Option<Vec<SecretEntryWire>>,
+    // Accepted on the wire but deliberately never read: a server added from
+    // the web always starts disabled (see `create`).
     #[serde(default)]
+    #[allow(dead_code)]
     pub enabled: Option<bool>,
 }
 
