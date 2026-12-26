@@ -42,6 +42,7 @@ import { useRunComposer } from '@/composables/useRunComposer'
 import { useRunActions } from '@/composables/useRunActions'
 import { useRunDock } from '@/composables/useRunDock'
 import { useRunNativeMenu } from '@/composables/useRunNativeMenu'
+import { useRunContentSplit } from '@/composables/useRunContentSplit'
 import { HISTORY_STATUS_DOT } from '@/lib/runViewHelpers'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -493,50 +494,27 @@ const { renderText, loadMarkdown } = useMarkdown()
 const showConversation = computed(
   () => tHasStream.value || !!tLegacyText.value || tLoading.value || currentStatus.value === 'running',
 )
-// Split-pane state: percentage of the left (Content) column.
+// The issue / PR Content column beside the AI result, and its resize handle
+// (see useRunContentSplit).
 const splitContainerEl = ref<HTMLElement | null>(null)
-const leftWidthPct = ref(50)
-const isResizing = ref(false)
+const {
+  isResizing,
+  showContent,
+  canToggleContent,
+  contentVisible,
+  showResizeHandle,
+  contentWidth,
+  resultWidth,
+  startResize,
+} = useRunContentSplit({ splitContainerEl, currentIsSession })
 
 // Container for the AI Result column (left: AI result, right: optional content).
 const resultSplitEl = ref<HTMLElement | null>(null)
 
-// Panel visibility: the AI Result column is always on — issue/PR runs can pull
-// the fetched Content in as a left split column via the header toggle. Sessions
-// have no issue/PR content, so Content is never available for them.
-const showContent = ref(false)
-const canToggleContent = computed(() => !uiLayout.focusMode && !currentIsSession.value)
-const contentVisible = computed(() => canToggleContent.value && showContent.value)
-const showResizeHandle = computed(() => contentVisible.value)
 // No run is selected AND the project has none — hide the Content / AI Result
 // split entirely and show a single centered "No sessions yet" empty state.
 const noSession = computed(() => !currentRunId.value && runsStore.runs.length === 0)
-const contentWidth = computed(() => (showResizeHandle.value ? leftWidthPct.value + '%' : '100%'))
-const resultWidth = computed(() => (showResizeHandle.value ? 100 - leftWidthPct.value + '%' : '100%'))
 
-function startResize(e: MouseEvent) {
-  e.preventDefault()
-  isResizing.value = true
-  document.body.style.cursor = 'col-resize'
-  document.body.style.userSelect = 'none'
-  window.addEventListener('mousemove', onResize)
-  window.addEventListener('mouseup', stopResize)
-}
-
-function onResize(e: MouseEvent) {
-  if (!splitContainerEl.value) return
-  const rect = splitContainerEl.value.getBoundingClientRect()
-  const pct = ((e.clientX - rect.left) / rect.width) * 100
-  leftWidthPct.value = Math.max(20, Math.min(80, pct))
-}
-
-function stopResize() {
-  isResizing.value = false
-  document.body.style.cursor = ''
-  document.body.style.userSelect = ''
-  window.removeEventListener('mousemove', onResize)
-  window.removeEventListener('mouseup', stopResize)
-}
 
 // Pre-stream logs render as Markdown.
 const legacyHtml = computed(() => (tHasStream.value ? '' : renderText(tLegacyText.value)))
@@ -828,7 +806,6 @@ onUnmounted(() => {
   // The light run listeners live in the liveRuns store and survive this view;
   // the transcript's are let go with it (see useRunTranscript).
   conductorStore.stopPolling()
-  if (isResizing.value) stopResize()
   window.removeEventListener('focus', onAppFocus)
   document.removeEventListener('mousedown', onRunSettingsPointerDown)
   window.removeEventListener('mouseup', onSelectionMouseUp)
