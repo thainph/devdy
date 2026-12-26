@@ -324,7 +324,7 @@ struct ClaudeLoginUrlEvent {
 /// The manual-login URL from the CLI's "If the browser didn't open, visit: <url>" line.
 fn parse_login_url(line: &str) -> Option<String> {
     let rest = &line[line.find("visit:")? + "visit:".len()..];
-    let url = rest.trim().split_whitespace().next()?;
+    let url = rest.split_whitespace().next()?;
     url.starts_with("https://").then(|| url.to_string())
 }
 

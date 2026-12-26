@@ -11,6 +11,7 @@
 //!   1. a translator from its rollout vocabulary into Devdy stream-json, and
 //!   2. reading each file's `session_meta.cwd` to map it to a project (the tree is
 //!      organized by date, not project).
+//!
 //! Everything after parsing reuses the engine-agnostic core in [`sessions`].
 
 #[cfg(test)]

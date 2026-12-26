@@ -275,7 +275,7 @@ pub fn stop_app_sidecars(app: &AppHandle) {
             tracing::warn!(event = "quit_mark_cancelled_failed", error = %e);
         }
         let mut reg = registry.lock().await;
-        for (_, handles) in reg.iter_mut() {
+        for handles in reg.values_mut() {
             if let Some(pgid) = handles.pgid {
                 kill_process_group(pgid);
             }

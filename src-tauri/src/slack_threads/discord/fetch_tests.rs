@@ -777,8 +777,18 @@ fn stickers_and_forwards_are_not_lost_content() {
         HashMap::from([("1".to_string(), s)])
     };
     let blank = msg(1, ALICE, "");
-    assert!(lost_content(&stored("x"), &ts, &[blank.clone()], BOT));
-    assert!(!lost_content(&stored(""), &ts, &[blank.clone()], BOT));
+    assert!(lost_content(
+        &stored("x"),
+        &ts,
+        std::slice::from_ref(&blank),
+        BOT
+    ));
+    assert!(!lost_content(
+        &stored(""),
+        &ts,
+        std::slice::from_ref(&blank),
+        BOT
+    ));
     assert!(!lost_content(&stored("x"), &ts, &[msg(1, BOT, "")], BOT));
     for (key, v) in [
         ("sticker_items", json!([{ "name": "wave" }])),

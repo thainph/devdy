@@ -728,7 +728,7 @@ mod tests {
         link_branches(&db, &[item()]).await;
         assert_eq!(sessions(&db, &pr).await.unwrap().len(), 1);
 
-        record_created(&db, "maker", &[pr.clone()]).await;
+        record_created(&db, "maker", std::slice::from_ref(&pr)).await;
         assert_eq!(
             ids(&sessions(&db, &pr).await.unwrap()),
             [("maker", "created"), ("new", "branch")]
@@ -737,7 +737,7 @@ mod tests {
         // Unlinked: neither detection brings it back, nor links another run
         // of the branch's worktree — the user decided about this PR.
         unlink(&db, "maker", &pr).await.unwrap();
-        assert!(!record_created(&db, "maker", &[pr.clone()]).await);
+        assert!(!record_created(&db, "maker", std::slice::from_ref(&pr)).await);
         unlink(&db, "new", &pr).await.unwrap();
         assert!(!link_branches(&db, &[item()]).await);
         assert!(sessions(&db, &pr).await.unwrap().is_empty());

@@ -142,22 +142,21 @@ fn spawn_consumer(
     project_path: String,
     app: AppHandle,
 ) {
-    std::thread::spawn(move || loop {
-        let first = match rx.recv() {
-            Ok(ev) => ev,
-            Err(_) => break, // watcher dropped — stop requested / app shutting down
-        };
-        let mut dirs: HashSet<String> = HashSet::new();
-        collect(first, &root, &mut dirs);
-        let deadline = Instant::now() + DEBOUNCE;
-        while let Ok(ev) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            collect(ev, &root, &mut dirs);
-        }
-        for dir in dirs {
-            let _ = app.emit(
-                "file_tree:changed",
-                serde_json::json!({ "project_path": project_path, "dir": dir }),
-            );
+    // `recv` errors once the watcher is dropped — stop requested / app shutting down.
+    std::thread::spawn(move || {
+        while let Ok(first) = rx.recv() {
+            let mut dirs: HashSet<String> = HashSet::new();
+            collect(first, &root, &mut dirs);
+            let deadline = Instant::now() + DEBOUNCE;
+            while let Ok(ev) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                collect(ev, &root, &mut dirs);
+            }
+            for dir in dirs {
+                let _ = app.emit(
+                    "file_tree:changed",
+                    serde_json::json!({ "project_path": project_path, "dir": dir }),
+                );
+            }
         }
     });
 }

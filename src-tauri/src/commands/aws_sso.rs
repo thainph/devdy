@@ -206,7 +206,7 @@ pub async fn list_aws_profiles() -> Result<Vec<AwsProfileInfo>, String> {
             }
         })
         .collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     Ok(out)
 }
 
@@ -2166,7 +2166,7 @@ aws_session_token = tok
                 access_key_id: id.into(),
                 secret_access_key: secret.into(),
             };
-            let err = merge_credentials("", "malme", &k).err().expect("rejected");
+            let err = merge_credentials("", "malme", &k).expect_err("rejected");
             assert!(secret.is_empty() || !err.contains("Zq9"), "{err}");
             assert!(!err.contains(id), "{err}");
         }

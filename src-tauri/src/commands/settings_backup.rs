@@ -2430,16 +2430,16 @@ async fn apply_bundle(
     remap_bundle_paths(&mut bundle, std::env::var("HOME").ok().as_deref());
 
     import_settings(db, &bundle, &mut report).await;
-    crate::remote::live_lists::emit_appearance_changed(&app);
+    crate::remote::live_lists::emit_appearance_changed(app);
     crate::browser::reload_settings(db).await;
 
     for entry in &bundle.skills {
-        let result = import_skill(&app, db, entry).await;
+        let result = import_skill(app, db, entry).await;
         record_with_sync(&mut report, "skills", &entry.name, result);
     }
     for entry in &bundle.rules {
         let result = rules::import_backup_rule(
-            &app,
+            app,
             db,
             &entry.id,
             &entry.name,
@@ -2636,7 +2636,7 @@ async fn apply_bundle(
                 state.enqueue(id, false);
             }
         }
-        crate::slack_threads::emit_all_changed(&app);
+        crate::slack_threads::emit_all_changed(app);
     }
 
     report
@@ -4435,7 +4435,7 @@ pub(crate) async fn update_project_row(
     let no_board = entry
         .github_project_board_url
         .as_deref()
-        .map_or(true, str::is_empty);
+        .is_none_or(str::is_empty);
     let board = if clears && no_board {
         sqlx::query("UPDATE projects SET github_board_id = NULL WHERE id = ? AND github_board_id IS NOT NULL")
             .bind(id)
@@ -6019,7 +6019,14 @@ mod tests {
                 0o700
             );
         }
-        let row: (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        type CfRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: CfRow = sqlx::query_as(
             "SELECT cf_account_id, cf_account_name, tags, user_email, scopes FROM cloudflare_accounts WHERE id = ?",
         )
         .bind(&entry.id)
@@ -6304,7 +6311,7 @@ mod tests {
         assert!(json.contains("\"managed_key\":true"));
         // private_key_path may appear as null; just verify the parsed value is None.
         let back: VpsEntry = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.managed_key, true);
+        assert!(back.managed_key);
         assert!(back.private_key_path.is_none());
     }
 

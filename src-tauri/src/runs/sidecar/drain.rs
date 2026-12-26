@@ -1307,10 +1307,10 @@ async fn on_engine_message(
         crate::commands::projects::emit_projects_changed(&cx.app);
     }
     let created = st.pr_creates.see(v);
-    if !created.is_empty() {
-        if crate::my_prs::links::record_created(&cx.db_pool, &cx.run_id, &created).await {
-            crate::my_prs::announce(&cx.app, &cx.db_pool).await;
-        }
+    if !created.is_empty()
+        && crate::my_prs::links::record_created(&cx.db_pool, &cx.run_id, &created).await
+    {
+        crate::my_prs::announce(&cx.app, &cx.db_pool).await;
     }
     // End the turn: closing stdin makes the sidecar's
     // input stream close, the query finish, and the

@@ -286,7 +286,7 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
             runs: b.runs.len() as i64,
         })
         .collect();
-    by_engine.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    by_engine.sort_by_key(|x| std::cmp::Reverse(x.tokens));
 
     let mut by_project: Vec<ProjectStat> = by_project
         .into_iter()
@@ -298,7 +298,7 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
             runs: b.runs.len() as i64,
         })
         .collect();
-    by_project.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    by_project.sort_by_key(|x| std::cmp::Reverse(x.tokens));
 
     let mut by_model: Vec<ModelStat> = by_model
         .into_iter()
@@ -313,7 +313,7 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
             runs: b.runs.len() as i64,
         })
         .collect();
-    by_model.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    by_model.sort_by_key(|x| std::cmp::Reverse(x.tokens));
 
     let by_account = account_stats(by_account);
     let by_codex_account = account_stats(by_codex_account);
@@ -340,7 +340,7 @@ fn account_stats(buckets: HashMap<String, (Option<String>, Bucket)>) -> Vec<Acco
             runs: b.runs.len() as i64,
         })
         .collect();
-    out.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    out.sort_by_key(|x| std::cmp::Reverse(x.tokens));
     out
 }
 
@@ -423,7 +423,8 @@ pub async fn backfill_usage(db: State<'_, Db>) -> Result<BackfillResult, String>
                     }
                 }
                 Some("result") => {
-                    if insert_usage_from_result(
+                    // Side-effecting insert kept out of a match guard on purpose.
+                    let recorded = insert_usage_from_result(
                         db.inner(),
                         &run_id,
                         &project_id,
@@ -433,8 +434,8 @@ pub async fn backfill_usage(db: State<'_, Db>) -> Result<BackfillResult, String>
                         &v,
                         &created_at,
                     )
-                    .await
-                    {
+                    .await;
+                    if recorded {
                         inserted += 1;
                     }
                 }
@@ -900,14 +901,13 @@ pub async fn probe_claude_plan_usage(
                                 .get("rate_limits")
                                 .and_then(|v| v.as_object())
                                 .is_some()
+                            && persist_plan_usage(&db_pool, &plan_usage_key, usage).await
                         {
-                            if persist_plan_usage(&db_pool, &plan_usage_key, usage).await {
-                                let _ = app.emit(
-                                    "plan_usage_updated",
-                                    serde_json::json!({ "source": "probe" }),
-                                );
-                                return Ok(true);
-                            }
+                            let _ = app.emit(
+                                "plan_usage_updated",
+                                serde_json::json!({ "source": "probe" }),
+                            );
+                            return Ok(true);
                         }
                     }
                 }

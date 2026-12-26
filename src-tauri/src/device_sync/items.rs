@@ -772,7 +772,7 @@ pub(crate) fn extract_items(
                 .iter()
                 .map(|r| json!({ "key": crate::commands::settings_backup::repo_identity(r), "name": r.name }))
                 .collect();
-            repos.sort_by_key(|r| crate::device_sync::versioning::canonical_json(r));
+            repos.sort_by_key(crate::device_sync::versioning::canonical_json);
             if !repos.is_empty() {
                 proj["repos"] = json!(repos);
             }

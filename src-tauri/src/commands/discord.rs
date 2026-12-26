@@ -73,7 +73,7 @@ impl TokenOperations {
         write()
     }
 }
-static TOKEN_OPERATIONS: LazyLock<Arc<TokenOperations>> = LazyLock::new(|| Arc::default());
+static TOKEN_OPERATIONS: LazyLock<Arc<TokenOperations>> = LazyLock::new(Arc::default);
 fn storage_result<T>(result: anyhow::Result<T>) -> Result<T, String> {
     result.map_err(|_| STORAGE_ERROR.to_owned())
 }

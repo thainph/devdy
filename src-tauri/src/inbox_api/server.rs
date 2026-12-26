@@ -608,6 +608,9 @@ fn english_error(msg: &str) -> String {
 
 /// Shared front half of `/v1/translate` and `/v1/grammar`: auth → content
 /// type → body (≤ 64 KB). Returns the request headers and the raw body.
+// `Err` is the ready-to-send axum `Response` (128 bytes); boxing it would
+// only add noise to an early-return handler helper.
+#[allow(clippy::result_large_err)]
 async fn read_engine_body(
     state: &HttpState,
     req: Request,
@@ -663,6 +666,8 @@ fn validate_text(text: &str) -> Result<String, (StatusCode, String)> {
 
 /// JSON mode: wait (one overall deadline) for the turn's final text, mapping
 /// engine errors / timeout / shutdown to their responses.
+// See `read_engine_body`: `Err` is the axum `Response` to send.
+#[allow(clippy::result_large_err)]
 async fn wait_done(
     state: &HttpState,
     turn: u64,

@@ -262,7 +262,7 @@ async fn handle_kill_pid(ctx: &HandlerCtx, cmd: &CmdPayload) {
         return;
     };
 
-    let targets = tracker.targets(Some(&[entry_id.clone()]));
+    let targets = tracker.targets(Some(std::slice::from_ref(&entry_id)));
     let Some(target) = targets.first() else {
         reject(ctx, action, None, RejectReason::NotFound).await;
         command_ack(ctx, cmd, false, Some(RejectReason::NotFound.as_str())).await;

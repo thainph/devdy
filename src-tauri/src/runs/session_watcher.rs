@@ -125,13 +125,10 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
         apply_codex_watches(desired_codex_watches(&codex_homes));
         let in_flight: InFlight = Arc::default();
 
-        loop {
-            // Block until something changes, then drain a short debounce window
-            // so a flurry of line-appends becomes one reconcile per file.
-            let first = match rx.recv() {
-                Ok(ev) => ev,
-                Err(_) => break, // sender dropped — app shutting down
-            };
+        // Block until something changes, then drain a short debounce window
+        // so a flurry of line-appends becomes one reconcile per file. `recv`
+        // errors once the sender is dropped — app shutting down.
+        while let Ok(first) = rx.recv() {
             let mut files: HashSet<PathBuf> = HashSet::new();
             let mut new_store = new_codex_store(&first);
             collect(first, &mut files);

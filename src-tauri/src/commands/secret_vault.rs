@@ -133,11 +133,14 @@ pub async fn secret_vault_setup(
     Ok(recovery)
 }
 
+/// Derives the vault key from the header and a password / recovery secret.
+type VaultOpener = fn(&vault::VaultHeader, &str) -> Result<zeroize::Zeroizing<[u8; 32]>, String>;
+
 async fn unlock_with(
     app: &AppHandle,
     secret: String,
     via_recovery: bool,
-    open: fn(&vault::VaultHeader, &str) -> Result<zeroize::Zeroizing<[u8; 32]>, String>,
+    open: VaultOpener,
 ) -> Result<(), String> {
     let _gate = PASSWORD_GATE.lock().await;
     vault::check_throttle()?;

@@ -594,7 +594,7 @@ async fn process_line(
     let (decision, wrangler_paths, cf_meta) = match cred_need {
         Some(need) => match wrangler_preflight(db, app, &req, run_id, decision, need).await {
             Ok(v) => v,
-            Err(resp) => return resp,
+            Err(resp) => return *resp,
         },
         None => (decision, None, None),
     };
@@ -1160,11 +1160,20 @@ fn wrangler_paths(_project_id: &str) -> Result<WranglerPaths, String> {
     })
 }
 
+/// What a passed wrangler preflight hands on: the (possibly downgraded)
+/// decision, the run's wrangler paths and the account metadata.
+type WranglerPreflight = (
+    PolicyDecision,
+    Option<WranglerPaths>,
+    Option<token::CloudflareRuntimeMetadata>,
+);
+
 /// wrangler checks BEFORE any approval prompt (and before any token is
 /// minted): forbidden `.env` state, the managed wrangler version (every
 /// command), and — for a command that needs a credential — the account
 /// metadata and LOCAL login state only (`is_logged_in`, no wrangler run, no
-/// refresh), plus the `account_id` guard. `Err` = the deny to send.
+/// refresh), plus the `account_id` guard. `Err` = the deny to send (boxed:
+/// `BrokerResponse` is large and the Ok path is the common one).
 async fn wrangler_preflight(
     db: &Db,
     app: Option<&AppHandle>,
@@ -1172,20 +1181,13 @@ async fn wrangler_preflight(
     run_id: &str,
     decision: PolicyDecision,
     need: policy::CredentialNeed,
-) -> Result<
-    (
-        PolicyDecision,
-        Option<WranglerPaths>,
-        Option<token::CloudflareRuntimeMetadata>,
-    ),
-    BrokerResponse,
-> {
+) -> Result<WranglerPreflight, Box<BrokerResponse>> {
     if matches!(decision, PolicyDecision::Deny { .. }) {
         return Ok((decision, None, None));
     }
     let deny = |code: &str, reason: String| {
         audit::audit_request(run_id, &req.tool, &req.argv, "deny", Some(code));
-        BrokerResponse::deny(reason)
+        Box::new(BrokerResponse::deny(reason))
     };
     if req.cf_env_file_error == Some(true) {
         return Err(deny(
@@ -1256,11 +1258,7 @@ fn cloudflare_account_guard(
     }
     // The id comes from a project file: echo it only in the shape of a real
     // Cloudflare account id (32 hex chars), never arbitrary text.
-    let shown = if target.len() == 32
-        && target
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F'))
-    {
+    let shown = if target.len() == 32 && target.bytes().all(|b: u8| b.is_ascii_hexdigit()) {
         target.to_string()
     } else {
         "(invalid account_id)".to_string()

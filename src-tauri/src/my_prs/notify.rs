@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn the_first_fetch_only_records() {
         let item = ready(did(commented(pr(1), T0), "ann", Approved, T0));
-        let mut seen = seeded(&[item.clone()]);
+        let mut seen = seeded(std::slice::from_ref(&item));
         assert_eq!(step(&mut seen, &[item], T1), []);
     }
 
@@ -355,7 +355,7 @@ mod tests {
             (commented(pr(1), T1), Kind::Commented),
         ] {
             let mut seen = seeded(&[pr(1)]);
-            assert_eq!(step(&mut seen, &[item.clone()], T2), [kind]);
+            assert_eq!(step(&mut seen, std::slice::from_ref(&item), T2), [kind]);
             assert_eq!(step(&mut seen, &[item], T3), []);
         }
     }
@@ -389,10 +389,13 @@ mod tests {
     fn ready_follows_an_approval_that_had_to_wait_for_ci() {
         let mut seen = seeded(&[pr(1)]);
         let item = did(pr(1), "ann", Approved, T1);
-        assert_eq!(step(&mut seen, &[item.clone()], T2), [Kind::Approved]);
+        assert_eq!(
+            step(&mut seen, std::slice::from_ref(&item), T2),
+            [Kind::Approved]
+        );
         assert_eq!(step(&mut seen, &[ready(item.clone())], T3), [Kind::Ready]);
         // CI runs again, with no new approval.
-        assert_eq!(step(&mut seen, &[item.clone()], T3), []);
+        assert_eq!(step(&mut seen, std::slice::from_ref(&item), T3), []);
         assert_eq!(step(&mut seen, &[ready(item.clone())], T4), []);
         // One more approval on a ready PR.
         assert_eq!(
@@ -406,7 +409,10 @@ mod tests {
         let mut seen = seeded(&[pr(1)]);
         // Approved, then pushed to, between two fetches: the PR is waiting.
         let item = did(pr(1), "ann", Approved, T1);
-        assert_eq!(step(&mut seen, &[item.clone()], T2), [Kind::Approved]);
+        assert_eq!(
+            step(&mut seen, std::slice::from_ref(&item), T2),
+            [Kind::Approved]
+        );
         assert_eq!(step(&mut seen, &[item], T3), []);
         assert_eq!(
             step(&mut seen, &[ready(did(pr(1), "ann", Approved, T3))], T4),
@@ -421,7 +427,7 @@ mod tests {
         let both = did(ann.clone(), "bob", ChangesRequested, T2);
         assert_eq!(step(&mut seen, &[both], T3), [Kind::ChangesRequested]);
         // bob's is dismissed.
-        assert_eq!(step(&mut seen, &[ann.clone()], T3), []);
+        assert_eq!(step(&mut seen, std::slice::from_ref(&ann), T3), []);
         // bob asks for changes again.
         assert_eq!(
             step(&mut seen, &[did(ann, "bob", ChangesRequested, T4)], T4),
@@ -439,7 +445,10 @@ mod tests {
             [Kind::Ready]
         );
         // It turned out to conflict: approved, not ready.
-        assert_eq!(step(&mut seen, &[item.clone()], T3), [Kind::Approved]);
+        assert_eq!(
+            step(&mut seen, std::slice::from_ref(&item), T3),
+            [Kind::Approved]
+        );
         assert_eq!(step(&mut seen, &[ready(item.clone())], T3), [Kind::Ready]);
         // Unknown again: still the ready that was reported.
         assert_eq!(step(&mut seen, &[unknown(ready(item.clone()))], T4), []);
@@ -449,10 +458,13 @@ mod tests {
     #[test]
     fn a_comment_before_a_quiet_approval_still_notifies() {
         let item = ready(did(pr(1), "ann", Approved, T0));
-        let mut seen = seeded(&[item.clone()]);
+        let mut seen = seeded(std::slice::from_ref(&item));
         // The last thing that happened is an approval nobody needs to hear of.
         let item = did(commented(item, T1), "bob", Approved, T2);
-        assert_eq!(step(&mut seen, &[item.clone()], T3), [Kind::Commented]);
+        assert_eq!(
+            step(&mut seen, std::slice::from_ref(&item), T3),
+            [Kind::Commented]
+        );
         assert_eq!(step(&mut seen, &[item], T4), []);
     }
 

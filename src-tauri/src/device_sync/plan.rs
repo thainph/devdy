@@ -331,7 +331,6 @@ pub(crate) fn build_plan(
         HashSet::new()
     };
     let mut local = local;
-    let mut incoming = incoming;
     let mut items = Vec::new();
     for (kind, key) in keys {
         let Some(info) = kind_info(&kind) else {
