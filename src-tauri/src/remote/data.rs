@@ -648,12 +648,12 @@ async fn todo_add(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
     Ok(Some(todo.id))
 }
 
+/// `due_time`, `priority`, `estimate_min` of a `todo_add`.
+type TodoFocus = (Option<String>, Option<i64>, Option<i64>);
+
 /// The Focus fields of a `todo_add`: `due_time` (needs a date), `priority`,
 /// `estimate_min`; each optional.
-pub fn new_todo_focus(
-    cmd: &CmdPayload,
-    has_date: bool,
-) -> Result<(Option<String>, Option<i64>, Option<i64>), RejectReason> {
+pub fn new_todo_focus(cmd: &CmdPayload, has_date: bool) -> Result<TodoFocus, RejectReason> {
     use crate::focus::validate as v;
     let bad = |_| RejectReason::Malformed;
     let due_time = v::due_time(cmd.due_time.as_deref()).map_err(bad)?;

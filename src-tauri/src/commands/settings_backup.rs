@@ -6019,7 +6019,14 @@ mod tests {
                 0o700
             );
         }
-        let row: (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        type CfRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: CfRow = sqlx::query_as(
             "SELECT cf_account_id, cf_account_name, tags, user_email, scopes FROM cloudflare_accounts WHERE id = ?",
         )
         .bind(&entry.id)
