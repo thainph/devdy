@@ -16,14 +16,14 @@ const CODE = ['github', 'gitlab', 'aws', 'azure', 'cloudflare']
 test('desktop: four groups, in order', () => {
   assert.deepEqual(desktopSettingsGroups().map((g) => g.id), ['app', 'ai', 'code', 'chat'])
   assert.deepEqual(ids(desktopSettingsGroups()), {
-    app: ['general', 'focus', 'devices', 'backup'],
+    app: ['general', 'focus', 'devices', 'backup', 'storage'],
     ai: AI,
     code: CODE,
     chat: ['slack', 'discord', 'google', 'inbox'],
   })
 })
 
-test('web: the same plus Layout last in App; an older Host has Slack customers instead of Slack and Discord', () => {
+test('web: the same (without Storage) plus Layout last in App; an older Host has Slack customers instead of Slack and Discord', () => {
   const app = ['general', 'focus', 'devices', 'backup', 'layout']
   assert.deepEqual(ids(webSettingsGroups(true)), { app, ai: WEB_AI, code: CODE, chat: ['slack', 'discord', 'google', 'inbox'] })
   assert.deepEqual(ids(webSettingsGroups(false)), { app, ai: WEB_AI, code: CODE, chat: ['slackCustomers', 'google', 'inbox'] })

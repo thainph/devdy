@@ -4,7 +4,7 @@
 // Icons are in components/settings/settingsSectionIcons.ts.
 
 const GROUPS = [
-  { id: 'app', sections: ['general', 'focus', 'devices', 'backup', 'layout'] },
+  { id: 'app', sections: ['general', 'focus', 'devices', 'backup', 'storage', 'layout'] },
   { id: 'ai', sections: ['claude', 'codex', 'ai', 'engine', 'browser', 'prompts', 'usage'] },
   { id: 'code', sections: ['github', 'gitlab', 'aws', 'azure', 'cloudflare'] },
   { id: 'chat', sections: ['slack', 'discord', 'slackCustomers', 'google', 'inbox'] },
@@ -24,8 +24,9 @@ export const DEFAULT_SETTINGS_SECTION: SettingsSectionId = 'general'
 
 /** Not on the desktop: `layout` is the web's own, `slackCustomers` a part of Slack. */
 const WEB_ONLY: SettingsSectionId[] = ['layout', 'slackCustomers']
-/** Not on the web: the shared browser runs on (and is driven from) the desktop only. */
-const DESKTOP_ONLY: SettingsSectionId[] = ['browser']
+/** Not on the web: the shared browser runs on (and is driven from) the desktop only; deleting
+ *  files on the Host (Storage) is not a remote action. */
+const DESKTOP_ONLY: SettingsSectionId[] = ['browser', 'storage']
 /** On the web, only with a Host that has the `slack_accounts` feature. */
 const NEEDS_SLACK_ACCOUNTS: SettingsSectionId[] = ['slack', 'discord']
 

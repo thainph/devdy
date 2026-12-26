@@ -28,7 +28,8 @@
     "slackCustomers": "Slack customers",
     "slack": "Slack",
     "discord": "Discord",
-    "browser": "Browser"
+    "browser": "Browser",
+    "storage": "Storage"
   },
   "general": {
     "theme": "Theme",
