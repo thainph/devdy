@@ -2,9 +2,13 @@
 //!
 //! - Run logs (`<project>/.devdy/runs/{run_id}.log`) are never removed with their run otherwise:
 //!   a log whose run no longer exists (no row in `runs`) is deleted once it is older than
-//!   [`ORPHAN_MIN_AGE`]; the logs of runs that ended long ago are deleted only when the user opted
-//!   in (setting [`RETENTION_SETTING`], days; absent / 0 = off, the default).
+//!   [`ORPHAN_MIN_AGE`]; the logs of runs that ended longer ago than the retention (setting
+//!   [`RETENTION_SETTING`], days; absent = [`DEFAULT_RETENTION_DAYS`], `0` = off) are deleted,
+//!   except pinned / protected runs.
 //! - The database file is compacted (`VACUUM`) once its free pages pass [`VACUUM_FREE_BYTES`].
+//! - Devdy's daily app logs past the cap are trimmed (files from before the appender had one).
+//! - Abandoned worktrees (`<project>/.devdy/worktrees/*` unknown to the DB and to git) are only
+//!   counted and logged — never deleted here (Settings → Storage lets the user do that).
 //!
 //! Only files named `<uuid>.log` directly in the `runs` folder of a project the database knows
 //! are ever considered; a log a run row points at (`output_path`) or whose run is still running
@@ -25,21 +29,23 @@ const INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 pub(crate) const ORPHAN_MIN_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Settings key (days, integer): delete the logs of runs that ended longer ago than that.
 pub(crate) const RETENTION_SETTING: &str = "run_log_retention_days";
+/// Retention when the setting was never set (new installs and existing users alike).
+pub(crate) const DEFAULT_RETENTION_DAYS: u64 = 30;
 /// `VACUUM` once the free pages of the database file pass this many bytes.
 const VACUUM_FREE_BYTES: i64 = 20 * 1024 * 1024;
 
 /// Start the maintenance loop (call once at startup).
-pub fn start(db: Db) {
+pub fn start(db: Db, app_data_dir: PathBuf) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_DELAY).await;
         loop {
-            run_once(&db).await;
+            run_once(&db, &app_data_dir).await;
             tokio::time::sleep(INTERVAL).await;
         }
     });
 }
 
-async fn run_once(db: &Db) {
+async fn run_once(db: &Db, app_data_dir: &Path) {
     match sweep_run_logs(db).await {
         Ok(s) if s.files > 0 => tracing::info!(
             event = "run_logs_swept",
@@ -57,6 +63,7 @@ async fn run_once(db: &Db) {
     if let Err(e) = vacuum_if_fragmented(db).await {
         tracing::warn!(event = "db_vacuum_failed", error = %e, "database vacuum failed");
     }
+    crate::storage_cleanup::maintenance_pass(db, app_data_dir).await;
 }
 
 // ---- Run logs -----------------------------------------------------------------------------
@@ -140,20 +147,33 @@ fn is_run_log_name(path: &Path) -> bool {
     run_id_of(path).is_some()
 }
 
-/// Parse the retention setting (days): `None` when absent, not a number or 0 (off).
+/// Parse the retention setting (days): absent or not a number → [`DEFAULT_RETENTION_DAYS`];
+/// `0` → `None` (off).
 pub(crate) fn retention_of(value: Option<&str>) -> Option<Duration> {
-    let days: u64 = value?.trim().parse().ok()?;
+    let days: u64 = value
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(DEFAULT_RETENTION_DAYS);
     (days > 0).then(|| Duration::from_secs(days.saturating_mul(24 * 60 * 60)))
 }
 
-#[derive(Debug, Default)]
-struct Swept {
-    files: u64,
-    orphan_files: u64,
-    bytes: u64,
+/// The retention in effect (setting or default).
+pub(crate) async fn read_retention(db: &Db) -> Result<Option<Duration>, String> {
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(RETENTION_SETTING)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(retention_of(value.as_deref()))
 }
 
-fn list_logs(runs_dir: &Path) -> Vec<LogFile> {
+#[derive(Debug, Default)]
+pub(crate) struct Swept {
+    pub files: u64,
+    pub orphan_files: u64,
+    pub bytes: u64,
+}
+
+pub(crate) fn list_logs(runs_dir: &Path) -> Vec<LogFile> {
     let Ok(entries) = std::fs::read_dir(runs_dir) else {
         return Vec::new();
     };
@@ -190,63 +210,76 @@ fn parse_time(s: &str) -> Option<SystemTime> {
 }
 
 async fn sweep_run_logs(db: &Db) -> Result<Swept, String> {
-    let retention: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-        .bind(RETENTION_SETTING)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?;
-    let retention = retention_of(retention.as_deref());
+    let retention = read_retention(db).await?;
     let projects: Vec<String> = sqlx::query_scalar("SELECT path FROM projects")
         .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
     let mut swept = Swept::default();
     for project in projects {
-        let runs_dir = Path::new(&project).join(".devdy").join("runs");
-        let files = tokio::task::spawn_blocking(move || list_logs(&runs_dir))
+        let picked = plan_run_logs(db, Path::new(&project), ORPHAN_MIN_AGE, retention).await?;
+        if picked.is_empty() {
+            continue;
+        }
+        let done = tokio::task::spawn_blocking(move || delete_logs(picked))
             .await
             .map_err(|e| e.to_string())?;
-        if files.is_empty() {
-            continue;
-        }
-        // Read the runs AFTER listing the files: a run created meanwhile has its row here, so its
-        // brand-new log is never taken for an orphan (it is also far younger than the cutoff).
-        let (runs, referenced) = load_runs(db).await?;
-        let chosen = select_logs(
-            &files,
-            &runs,
-            &referenced,
-            SystemTime::now(),
-            ORPHAN_MIN_AGE,
-            retention,
-        );
-        if chosen.is_empty() {
-            continue;
-        }
-        let picked: Vec<(PathBuf, u64, Reason)> = chosen
-            .into_iter()
-            .map(|(i, r)| (files[i].path.clone(), files[i].size, r))
-            .collect();
-        let done = tokio::task::spawn_blocking(move || {
-            let mut s = Swept::default();
-            for (path, size, reason) in picked {
-                if std::fs::remove_file(&path).is_ok() {
-                    s.files += 1;
-                    s.bytes += size;
-                    if reason == Reason::Orphan {
-                        s.orphan_files += 1;
-                    }
-                }
-            }
-            s
-        })
-        .await
-        .map_err(|e| e.to_string())?;
         swept.files += done.files;
         swept.orphan_files += done.orphan_files;
         swept.bytes += done.bytes;
     }
     Ok(swept)
+}
+
+/// The logs of one project the sweep would delete: (path, size, why). Never a log a run row
+/// points at or whose run is still going (see [`select_logs`]).
+pub(crate) async fn plan_run_logs(
+    db: &Db,
+    project: &Path,
+    orphan_age: Duration,
+    retention: Option<Duration>,
+) -> Result<Vec<(PathBuf, u64, Reason)>, String> {
+    let runs_dir = project.join(".devdy").join("runs");
+    let files = tokio::task::spawn_blocking(move || list_logs(&runs_dir))
+        .await
+        .map_err(|e| e.to_string())?;
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Read the runs AFTER listing the files: a run created meanwhile has its row here, so its
+    // brand-new log is never taken for an orphan (it is also far younger than the cutoff).
+    let (runs, referenced) = load_runs(db).await?;
+    let chosen = select_logs(
+        &files,
+        &runs,
+        &referenced,
+        SystemTime::now(),
+        orphan_age,
+        retention,
+    );
+    Ok(chosen
+        .into_iter()
+        .map(|(i, r)| (files[i].path.clone(), files[i].size, r))
+        .collect())
+}
+
+/// Delete planned logs (blocking); counts what was actually removed.
+pub(crate) fn delete_logs(picked: Vec<(PathBuf, u64, Reason)>) -> Swept {
+    let mut s = Swept::default();
+    for (path, size, reason) in picked {
+        // Re-checked at the last moment: still a regular file, never a symlink.
+        let is_file = std::fs::symlink_metadata(&path)
+            .map(|m| m.is_file())
+            .unwrap_or(false);
+        if is_file && std::fs::remove_file(&path).is_ok() {
+            s.files += 1;
+            s.bytes += size;
+            if reason == Reason::Orphan {
+                s.orphan_files += 1;
+            }
+        }
+    }
+    s
 }
 
 /// Every run row (keyed by id, lowercase) and the log paths rows point at.
@@ -395,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn retention_off_by_default_and_only_for_ended_runs() {
+    fn retention_off_and_only_for_ended_runs() {
         let files = [log(A, 40 * DAY), log(B, 40 * DAY)];
         let mut runs = HashMap::from([
             (A.to_string(), ended(40 * DAY)),
@@ -432,6 +465,25 @@ mod tests {
     }
 
     #[test]
+    fn retention_defaults_to_thirty_days_when_never_set() {
+        assert_eq!(retention_of(None), Some(30 * DAY));
+        assert_eq!(retention_of(Some("")), Some(30 * DAY));
+        assert_eq!(retention_of(Some("abc")), Some(30 * DAY));
+        // With the default: a run ended 31 days ago goes, 29 days ago stays, pinned stays.
+        let files = [log(A, 31 * DAY), log(B, 31 * DAY)];
+        let mut runs = HashMap::from([
+            (A.to_string(), ended(31 * DAY)),
+            (B.to_string(), ended(29 * DAY)),
+        ]);
+        assert_eq!(
+            pick(&files, &runs, retention_of(None)),
+            vec![(0, Reason::Expired)]
+        );
+        runs.get_mut(A).unwrap().keep = true;
+        assert!(pick(&files, &runs, retention_of(None)).is_empty());
+    }
+
+    #[test]
     fn a_file_from_the_future_is_kept() {
         let mut f = log(A, Duration::ZERO);
         f.modified = now() + DAY;
@@ -449,9 +501,8 @@ mod tests {
             run_id_of(Path::new("/x/0b9c5c1e3f7a4d2b9a516f1d2c3b4a5e.log")),
             None
         );
-        assert_eq!(retention_of(None), None);
         assert_eq!(retention_of(Some("0")), None);
-        assert_eq!(retention_of(Some("abc")), None);
-        assert_eq!(retention_of(Some(" 30 ")), Some(30 * DAY));
+        assert_eq!(retention_of(Some(" 7 ")), Some(7 * DAY));
+        assert_eq!(retention_of(Some("90")), Some(90 * DAY));
     }
 }

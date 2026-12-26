@@ -74,7 +74,8 @@
     "rescan": "Rescan",
     "scanning": "Scanning disk…",
     "note": "Read-only. To free space, delete sessions in History; that removes the session's Devdy log, fetched issue/PR files and Claude/Codex CLI transcripts together. Token stats are kept.",
-    "fileCount": "{n} files"
+    "fileCount": "{n} files",
+    "manage": "Manage storage"
   },
   "resetModal": {
     "title": "Reset usage statistics",

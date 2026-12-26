@@ -52,6 +52,7 @@ pub mod slack_accounts;
 pub mod slack_threads;
 pub mod stats;
 pub mod storage;
+pub mod storage_cleanup;
 pub mod todos;
 pub mod translate;
 pub mod tray;

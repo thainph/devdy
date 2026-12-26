@@ -74,7 +74,8 @@
     "rescan": "Quét lại",
     "scanning": "Đang quét ổ đĩa…",
     "note": "Chỉ để xem. Muốn giải phóng dung lượng, hãy xoá session trong History: log Devdy, file issue/PR đã tải và transcript Claude/Codex CLI của session đó sẽ bị xoá cùng lúc. Thống kê token vẫn được giữ.",
-    "fileCount": "{n} file"
+    "fileCount": "{n} file",
+    "manage": "Quản lý dung lượng"
   },
   "resetModal": {
     "title": "Đặt lại thống kê sử dụng",

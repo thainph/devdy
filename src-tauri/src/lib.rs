@@ -36,6 +36,7 @@ mod secret_vault;
 mod secrets;
 mod slack_threads;
 mod ssh_keys;
+mod storage_cleanup;
 pub mod sync_freeze;
 mod worktrees;
 
@@ -183,6 +184,7 @@ use commands::stats::{
     refresh_codex_plan_usage, refresh_plan_usage, refresh_plan_usage_overview, reset_usage_stats,
 };
 use commands::storage::get_storage_stats;
+use commands::storage_cleanup::{storage_clean, storage_scan};
 use commands::todos::{
     add_todo, clear_completed_todos, delete_todo, delete_todos, list_todos, reorder_todos,
     set_todo_due_date, set_todo_project, toggle_todo, update_todo, update_todo_fields,
@@ -282,16 +284,26 @@ pub fn run() {
                 static LOG_GUARD: OnceLock<WorkerGuard> = OnceLock::new();
                 let logs_dir = app_data_dir.join("logs");
                 let _ = std::fs::create_dir_all(&logs_dir);
-                let file_appender = tracing_appender::rolling::daily(&logs_dir, "devdy.log");
-                let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
-                let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-                let _ = tracing_subscriber::fmt()
-                    .with_env_filter(filter)
-                    .with_ansi(false)
-                    .with_writer(non_blocking)
-                    .try_init();
-                let _ = LOG_GUARD.set(guard);
+                // Same file names as the old `rolling::daily` (`devdy.log.YYYY-MM-DD`), now
+                // capped: the appender prunes past the cap at each rollover, and the
+                // maintenance pass trims files left over from before the cap.
+                // A log folder that can't be opened only costs the file log, never the app.
+                if let Ok(file_appender) = tracing_appender::rolling::RollingFileAppender::builder()
+                    .rotation(tracing_appender::rolling::Rotation::DAILY)
+                    .filename_prefix(storage_cleanup::app_logs::PREFIX)
+                    .max_log_files(storage_cleanup::app_logs::MAX_FILES)
+                    .build(&logs_dir)
+                {
+                    let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
+                    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+                        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+                    let _ = tracing_subscriber::fmt()
+                        .with_env_filter(filter)
+                        .with_ansi(false)
+                        .with_writer(non_blocking)
+                        .try_init();
+                    let _ = LOG_GUARD.set(guard);
+                }
             }
 
             // Load the consolidated Keychain store on a blocking thread before
@@ -333,7 +345,7 @@ pub fn run() {
                 });
             }
             // Old run logs + database compaction: a few minutes after startup, then daily.
-            maintenance::start(db.clone());
+            maintenance::start(db.clone(), app_data_dir.clone());
             // Devdy-managed SSH key files from older versions → the Keychain
             // (release builds only; retried at the next start until it works).
             {
@@ -931,6 +943,8 @@ pub fn run() {
             reconcile_claude_sessions,
             reconcile_codex_sessions,
             get_storage_stats,
+            storage_scan,
+            storage_clean,
             list_todos,
             add_todo,
             toggle_todo,

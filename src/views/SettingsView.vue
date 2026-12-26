@@ -41,6 +41,7 @@ const UsageTab = defineAsyncComponent(() => import('@/components/settings/UsageT
 const PromptsTab = defineAsyncComponent(() => import('@/components/settings/PromptsTab.vue'))
 const DevicesSettings = defineAsyncComponent(() => import('@/components/DevicesSettings.vue'))
 const SettingsBackup = defineAsyncComponent(() => import('@/components/SettingsBackup.vue'))
+const StorageSettings = defineAsyncComponent(() => import('@/components/settings/StorageSettings.vue'))
 const FocusSettings = defineAsyncComponent(() => import('@/components/FocusSettings.vue'))
 const InboxApiSettings = defineAsyncComponent(() => import('@/components/InboxApiSettings.vue'))
 const SlackSettings = defineAsyncComponent(() => import('@/components/settings/SlackSettings.vue'))
@@ -225,6 +226,11 @@ onUnmounted(() => {
         <!-- Backup: export / import the whole Devdy configuration as a file -->
         <div v-if="!loading && activeSection === 'backup'" class="max-w-3xl">
           <SettingsBackup @open-devices="activeSection = 'devices'" />
+        </div>
+
+        <!-- Storage: disk usage by group and cleanups. Mounted only while shown (it measures on open). -->
+        <div v-if="!loading && activeSection === 'storage'" class="max-w-2xl">
+          <StorageSettings />
         </div>
 
         <!-- Focus board: working hours. Mounted only while shown so it reads the live settings. -->

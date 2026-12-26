@@ -28,7 +28,8 @@
     "slackCustomers": "Khách hàng Slack",
     "slack": "Slack",
     "discord": "Discord",
-    "browser": "Trình duyệt"
+    "browser": "Trình duyệt",
+    "storage": "Dung lượng"
   },
   "general": {
     "theme": "Giao diện",
