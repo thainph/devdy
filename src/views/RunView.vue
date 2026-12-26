@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, shallowRef, markRaw, computed, onMounted, onBeforeUnmount, onUnmounted, onActivated, onDeactivated, watch, nextTick, type ComponentPublicInstance } from 'vue'
+import { ref, shallowRef, computed, onMounted, onBeforeUnmount, onUnmounted, onActivated, onDeactivated, watch, nextTick, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore, type Repo } from '@/stores/projects'
@@ -36,6 +36,7 @@ import { useRunConductor } from '@/composables/useRunConductor'
 import { useRunHistoryList } from '@/composables/useRunHistoryList'
 import { useRunSelectionActions } from '@/composables/useRunSelectionActions'
 import { useRunTranscriptNav } from '@/composables/useRunTranscriptNav'
+import { useRunSidePanels } from '@/composables/useRunSidePanels'
 import { HISTORY_STATUS_DOT } from '@/lib/runViewHelpers'
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -43,8 +44,8 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog'
 import {
   GitPullRequest, Cpu, Terminal, FileText, RotateCcw, MessageSquare,
-  Trash2, Languages, StickyNote, ListTodo, Loader2, Network,
-  FilePen, SquareTerminal, Plus, ArrowUpDown, SquareArrowOutUpRight
+  Trash2, Languages, StickyNote, ListTodo, Loader2,
+  Plus, ArrowUpDown, SquareArrowOutUpRight
 } from 'lucide-vue-next'
 import { type SavedPrompt, parseSavedPrompts } from '@/lib/savedPrompts'
 import CapturePicker from '@/components/CapturePicker.vue'
@@ -76,11 +77,6 @@ import { mergeContextModel, selectContextModel } from '@/lib/contextLimits'
 import FileTree from '@/components/FileTree.vue'
 import { nativeDropPoint, treeDropTargetAt } from '@/lib/fileTreeDnd'
 import SidePanelStrip from '@/components/sidePanels/SidePanelStrip.vue'
-import WorkerSidePanel from '@/components/sidePanels/WorkerSidePanel.vue'
-import MessagesSidePanel from '@/components/sidePanels/MessagesSidePanel.vue'
-import FilesSidePanel from '@/components/sidePanels/FilesSidePanel.vue'
-import BashSidePanel from '@/components/sidePanels/BashSidePanel.vue'
-import type { SidePanelDef } from '@/components/sidePanels/types'
 import { changedFiles } from '@/lib/toolFiles'
 import { bashHistory } from '@/lib/bashHistory'
 import { memoOnTools } from '@/lib/entryCache'
@@ -477,19 +473,14 @@ onBeforeUnmount(() => {
 
 // ── Conductor ──────────────────────────────────────────────────────────────
 // The worker sidebar's state for a conductor session (see useRunConductor).
+const conductorPanel = useRunConductor({ currentRunId, currentStatus, projectId })
 const {
   conductorWorkers,
   workerSettingsOpen,
   onWorkerSettingsApplied,
-  anchorWorkerCount,
   conductorIdsWithRunningWorker,
-  savingWorkerCap,
-  shownWorkerCap,
-  stepWorkerCap,
   conductorMaxWorkers,
-  pendingConductor,
-  showWorkerPanel,
-} = useRunConductor({ currentRunId, currentStatus, projectId })
+} = conductorPanel
 
 // The History rail's rows, search and status filter (see useRunHistoryList).
 const {
@@ -601,27 +592,7 @@ const {
 // Scrolling the transcript: paging its window older / newer, following the
 // end, jumping between the user's prompts and remembering where the reader
 // was (see useRunTranscriptNav).
-const {
-  showEarlierHistory,
-  showLaterHistory,
-  jumpToHistoryOffset,
-  scrollOutputToBottom,
-  turnScrollEl,
-  navTurns,
-  scrollMemory,
-  showTurnNav,
-  activeTurnSeq,
-  refreshActiveTurn,
-  jumpToSessionTurn,
-  prevTurnTarget,
-  nextTurnTarget,
-  prevTurn,
-  nextTurn,
-  onTurnNavKey,
-  scrollToLatest,
-  onConvScroll,
-  landRun,
-} = useRunTranscriptNav({
+const transcriptNav = useRunTranscriptNav({
   convEl,
   transcriptRef,
   currentRunId,
@@ -639,177 +610,44 @@ const {
   pendingRequest,
   clearTranslateTrigger,
 })
+const {
+  showEarlierHistory,
+  showLaterHistory,
+  scrollOutputToBottom,
+  scrollMemory,
+  onTurnNavKey,
+  scrollToLatest,
+  onConvScroll,
+  landRun,
+} = transcriptNav
 // Whether the transcript is scrolled up from its end — shows the
 // jump-to-latest button; also kept as content grows (see useFollowAfterSend).
 const { awayFromBottom } = follow
 
 // ── Side panels ─────────────────────────────────────────────────────────────
-// The strip on the run view's right edge: one icon button per panel, ONE panel
-// open at a time. The open panel is a global, persisted choice (uiLayout);
-// before the user ever picks one, Worker opens for a session that has workers.
-// While the body is narrow the panel floats over the chat, starts closed and
-// its open state isn't remembered.
-const sideOverlay = ref<string | null>(null)
-watch(bodyNarrow, () => {
-  sideOverlay.value = null
-})
-const WORKER_PANEL = markRaw(WorkerSidePanel)
-const MESSAGES_PANEL = markRaw(MessagesSidePanel)
-const FILES_PANEL = markRaw(FilesSidePanel)
-const BASH_PANEL = markRaw(BashSidePanel)
-// Messages / Changed files / Bash follow the run on screen — the session
-// itself or the worker opened in its place.
-const sidePanelSession = computed(() => (currentRun.value ? runLabel(currentRun.value) : null))
-const sidePanels = computed<SidePanelDef[]>(() => {
-  const panels: SidePanelDef[] = []
-  if (showWorkerPanel.value) {
-    panels.push({
-      id: 'workers',
-      labelKey: 'sidePanels.workers.name',
-      icon: Network,
-      count: conductorWorkers.value.length,
-      alert: conductorWorkers.value.some((w) => w.status === 'failed' || w.status === 'error' || w.status === 'errored'),
-      component: WORKER_PANEL,
-      props: {
-        workers: conductorWorkers.value,
-        activeWorkerId: currentRunId.value,
-        conductorRunId: conductorStore.selectedId,
-        cap: shownWorkerCap.value,
-        savingCap: savingWorkerCap.value,
-        preLaunch: pendingConductor.value,
-      },
-      on: {
-        openSession: (id: string) => void openSession(id),
-        backToConductor: () => void openSession(conductorStore.selectedId ?? ''),
-        menu: openWorkerMenu,
-        stepCap: stepWorkerCap,
-        openSettings: () => {
-          workerSettingsOpen.value = true
-        },
-      },
-    })
-  }
-  const turns = navTurns.value
-  panels.push({
-    id: 'messages',
-    labelKey: 'sidePanels.messages.name',
-    icon: MessageSquare,
-    count: turns.length,
-    component: MESSAGES_PANEL,
-    props: {
-      turns,
-      activeSeq: activeTurnSeq.value,
-      canPrev: showTurnNav.value && prevTurnTarget(activeTurnSeq.value) >= 0,
-      canNext: showTurnNav.value && nextTurnTarget(activeTurnSeq.value) < turns.length,
-      session: sidePanelSession.value,
-    },
-    on: {
-      jump: (seq: number) => void jumpToSessionTurn(seq, true),
-      prev: prevTurn,
-      next: nextTurn,
-    },
-  })
-  panels.push({
-    id: 'files',
-    labelKey: 'sidePanels.files.name',
-    icon: FilePen,
-    count: sessionChangedFiles.value.length,
-    component: FILES_PANEL,
-    props: { files: sessionChangedFiles.value, session: sidePanelSession.value },
-    on: { openFile: (path: string) => openFile(path) },
-  })
-  const bash = sessionBashCommands.value
-  panels.push({
-    id: 'bash',
-    labelKey: 'sidePanels.bash.name',
-    icon: SquareTerminal,
-    count: bash.length,
-    alert: bash.some((c) => c.status === 'failed'),
-    component: BASH_PANEL,
-    props: {
-      commands: bash,
-      runId: currentRunId.value,
-      persisted: !tLive.value,
-      fetchToolResult: (runId: string, toolId: string) => runsStore.getRunToolResult(runId, toolId),
-    },
-    on: { openFile: (path: string, line: number) => openFile(path, line), showInChat: (id: string) => void showToolInChat(id) },
-  })
-  return panels
-})
-const sidePanelOpenId = computed<string | null>(() => {
-  let id: string | null
-  if (bodyNarrow.value) id = sideOverlay.value
-  else {
-    const chosen = uiLayout.sidePanel
-    if (chosen === undefined) id = showWorkerPanel.value && anchorWorkerCount.value > 0 ? 'workers' : null
-    else id = chosen === 'none' ? null : chosen
-  }
-  return id && sidePanels.value.some((p) => p.id === id) ? id : null
-})
-function setSidePanel(id: string | null) {
-  if (bodyNarrow.value) sideOverlay.value = id
-  else uiLayout.setSidePanel(id)
-}
-
-// Keep the Messages panel's highlight on the prompt in view: on open, when the
-// prompt list changes, and once scrolling settles.
-watch(
-  () => [sidePanelOpenId.value === 'messages', navTurns.value.length, turnScrollEl.value] as const,
-  async ([open]) => {
-    if (!open) return
-    await nextTick()
-    refreshActiveTurn()
-  },
-)
-let turnScrollTimer: ReturnType<typeof setTimeout> | null = null
-function onTurnScrollSettle() {
-  if (sidePanelOpenId.value !== 'messages') return
-  if (turnScrollTimer) clearTimeout(turnScrollTimer)
-  turnScrollTimer = setTimeout(() => {
-    turnScrollTimer = null
-    refreshActiveTurn()
-  }, 150)
-}
-watch(turnScrollEl, (el, prev) => {
-  prev?.removeEventListener('scroll', onTurnScrollSettle)
-  el?.addEventListener('scroll', onTurnScrollSettle, { passive: true })
-}, { immediate: true })
-onBeforeUnmount(() => {
-  turnScrollEl.value?.removeEventListener('scroll', onTurnScrollSettle)
-  if (turnScrollTimer) clearTimeout(turnScrollTimer)
+// Worker / Messages / Changed files / Bash on the right edge (see useRunSidePanels).
+const {
+  sidePanels,
+  sidePanelOpenId,
+  setSidePanel,
+} = useRunSidePanels({
+  bodyNarrow,
+  currentRunId,
+  currentRun,
+  runLabel,
+  conductorPanel,
+  transcriptNav,
+  follow,
+  jumpGuard,
+  historyBashOffsets,
+  sessionChangedFiles,
+  sessionBashCommands,
+  tLive,
+  openSession: (id) => openSession(id),
+  openWorkerMenu: (id, e) => openWorkerMenu(id, e),
+  openFile: (path, line) => openFile(path, line),
 })
 
-// Bash panel → "Show in chat": scroll the chat to that tool step and flash it.
-// A persisted run jumps directly to the tool record outside the loaded window.
-const TOOL_FLASH = ['ring-2', 'ring-primary/40', 'rounded-md']
-async function showToolInChat(toolId: string) {
-  follow.onUserScrollUp() // jumping to a specific tool ends follow
-  jumpGuard.allow()
-  const find = () =>
-    turnScrollEl.value?.querySelector<HTMLElement>(`[data-tool-id="${CSS.escape(toolId)}"]`) ?? null
-  const runId = currentRunId.value
-  let el = find()
-  if (!el) {
-    const offset = historyBashOffsets.get(toolId)
-    if (offset !== undefined) {
-      await jumpToHistoryOffset(offset)
-      if (currentRunId.value !== runId) return
-      await nextTick()
-      if (currentRunId.value !== runId) return
-      el = find()
-    }
-  }
-  if (currentRunId.value !== runId) return
-  if (!el) {
-    toast.info(t('sidePanels.bash.notInChat'))
-    return
-  }
-  const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' })
-  const target = el
-  target.classList.add(...TOOL_FLASH)
-  setTimeout(() => target.classList.remove(...TOOL_FLASH), 1200)
-}
 
 // Slack threads / todos / notes linked to this session, for the header menus.
 const linked = useRunLinkedItems(currentRunId)
