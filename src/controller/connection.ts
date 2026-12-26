@@ -28,8 +28,6 @@ import {
   requestHistoryCmd,
   openRunCmd,
   closeRunCmd,
-  listRunsCmd,
-  listProjectsCmd,
   CLIENT_FEATURES,
   listSavedPromptsCmd,
   listSlashCommandsCmd,
@@ -50,6 +48,7 @@ import {
 import { verifyOffer, deriveSessionKey, sessionSecretBytes, HandshakeError } from './handshake'
 import * as tokenStore from './sessionTokenStore'
 import { setHostLocale } from './language'
+import { jitteredDelay, livenessVerdict, wrongRunOf } from './reconnectPolicy'
 
 /** RECONNECT_WINDOW — auto-reconnect budget after a drop for a fresh (OTP) link. */
 export const RECONNECT_WINDOW_MS = 60_000
@@ -77,13 +76,18 @@ const GAP_BACKFILL_THROTTLE_MS = 3_000
  * cutoff of typical proxies) and refreshes the relay room's idle clock. */
 const KEEPALIVE_MS = 15_000
 /** Zombie-socket watchdog. The relay echoes every keepalive, so a live socket
- * receives an inbound frame at least every KEEPALIVE_MS. If nothing arrives for
- * this long while the socket still reports OPEN, it has gone half-open (mobile
- * network drop with no FIN/onclose) — force a fresh socket. Set to ~2 missed
- * beats + slack so a single dropped echo doesn't cause needless churn. This is
- * the only recovery path while the page is FOREGROUNDED (wake events don't fire),
- * which is exactly when a run is streaming and the socket silently dies. */
+ * answers each one with an inbound frame. If a keepalive stays unanswered this
+ * long while the heartbeat ticks on time and the socket still reports OPEN, it
+ * has gone half-open (mobile network drop with no FIN/onclose) — force a fresh
+ * socket. ~2 missed beats + slack so a single dropped echo doesn't cause
+ * needless churn. This is the only recovery path while the page is FOREGROUNDED
+ * (wake events don't fire), which is exactly when a run is streaming and the
+ * socket silently dies. */
 const LIVENESS_TIMEOUT_MS = KEEPALIVE_MS * 2 + 5_000
+/** A heartbeat tick arriving this long after the previous one was throttled by
+ * the browser (a hidden tab gets ~1 timer/min): the silence it measured says
+ * nothing about the socket, so the watchdog starts over instead of reconnecting. */
+const LATE_TICK_MS = KEEPALIVE_MS * 1.5
 /** How long to wait for ANY host-originated frame after we send a command that
  * must elicit one (the auth gate `request_history`, or a `start_run` turn). The
  * relay's keepalive echoes come from the RELAY, not the host, so a silent host
@@ -227,9 +231,18 @@ export class ControllerConnection {
    * timestamp it went hidden — used to decide whether the socket likely died. */
   private hidden = false
   private hiddenAt = 0
-  /** ms timestamp of the last inbound frame (any type — including the relay's
-   * keepalive echo). Drives the zombie-socket watchdog in the keepalive loop. */
-  private lastInboundAt = 0
+  /** ms timestamp of the oldest keepalive not yet followed by an inbound frame
+   * (any type — including the relay's echo); null once answered. Drives the
+   * zombie-socket watchdog in the keepalive loop. */
+  private probeSentAt: number | null = null
+  /** ms timestamp of the last heartbeat tick: a tick much later than scheduled
+   * means the browser throttled the timer (see LATE_TICK_MS). */
+  private lastTickAt = 0
+  /** The run the last gate frame replayed (null: none was on screen). */
+  private gateRun: string | null = null
+  /** The last gate frame was `list_plan_usage` (no run to replay), so the
+   * post-gate parity pull need not ask for it again. */
+  private gateWasPlanUsage = false
   /** Set when we send a command that MUST elicit a host-originated frame (auth
    * gate or a `start_run` turn); cleared the moment any openable host frame
    * arrives. If it stays set past HOST_RESPONSE_TIMEOUT_MS the host is silent /
@@ -309,9 +322,25 @@ export class ControllerConnection {
     return this.sendCommand(openRunCmd(runId, history))
   }
 
-  /** The `history` cursor the gate frame's replay of the link run carries
-   * (set by the UI, which knows what it already holds). */
+  /** The `history` cursor the gate frame's replay carries (set by the UI,
+   * which knows what it already holds). */
   historyCursorFor: ((runId: string) => HistoryCursor | null) | null = null
+
+  /** Which run the gate frame (the first sealed frame of every socket) replays:
+   * the run on screen that should be back right away, or null for none — then
+   * the gate is a run-less read and nothing is replayed. Unset: the link's run
+   * (the legacy behaviour). */
+  gateRunFor: (() => string | null) | null = null
+
+  /** The run the last accepted gate replayed (null: none). The UI re-opens the
+   * other runs on screen itself. */
+  get gateRunId(): string | null {
+    return this.gateRun
+  }
+
+  /** Called when the Host says it does not have `runId` (deleted, or outside
+   * this Controller's scope): a `wrong_run` refusal, as a notice or an ack. */
+  onWrongRun: ((runId: string) => void) | null = null
 
   /** Ask the Host to stop streaming `runId`'s transcript. Its permission
    * requests and status changes keep arriving. */
@@ -333,13 +362,23 @@ export class ControllerConnection {
   private startKeepalive(): void {
     if (this.keepaliveTimer !== null) return
     this.keepaliveTimer = setInterval(() => {
-      if (this.ws?.readyState !== WebSocket.OPEN) return
+      const now = Date.now()
       // Zombie-socket watchdog: the relay echoes every keepalive, so a live
-      // socket sees inbound traffic at least this often. Silence past the
-      // liveness timeout means the socket went half-open (no onclose fired) —
-      // replace it. This is what recovers a foregrounded, mid-run session whose
-      // socket silently died (the "stuck, no stream until reload" bug).
-      if (this.lastInboundAt > 0 && Date.now() - this.lastInboundAt > LIVENESS_TIMEOUT_MS) {
+      // socket answers each one. A keepalive unanswered past the liveness
+      // timeout while ticks run on time means the socket went half-open (no
+      // onclose fired) — replace it. This is what recovers a foregrounded,
+      // mid-run session whose socket silently died (the "stuck, no stream
+      // until reload" bug). A throttled (late) tick only restarts the wait, and
+      // a hidden page leaves its socket to the relay's own pings.
+      const verdict = livenessVerdict(
+        { now, lastTickAt: this.lastTickAt, probeSentAt: this.probeSentAt, hidden: this.pageHidden() },
+        { lateTickMs: LATE_TICK_MS, echoTimeoutMs: LIVENESS_TIMEOUT_MS },
+      )
+      this.lastTickAt = now
+      if (this.ws?.readyState !== WebSocket.OPEN) return
+      if (verdict === 'late') {
+        this.probeSentAt = null
+      } else if (verdict === 'dead') {
         this.forceReconnect()
         return
       }
@@ -357,7 +396,14 @@ export class ControllerConnection {
         return
       }
       this.sendEnvelope(keepaliveFrame(this.state.roomId.value ?? ''))
+      this.probeSentAt ??= now
     }, KEEPALIVE_MS)
+  }
+
+  /** The page is hidden (tab in the background, screen locked). */
+  private pageHidden(): boolean {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return true
+    return this.hidden
   }
 
   private stopKeepalive(): void {
@@ -591,9 +637,9 @@ export class ControllerConnection {
 
   private onOpen(): void {
     this.lastOpenAt = Date.now()
-    // Prime the liveness clock so the watchdog measures from the (re)open, not
-    // from a stale timestamp of the previous socket (which would fire instantly).
-    this.lastInboundAt = Date.now()
+    // A fresh socket owes no echo: the watchdog measures from its first
+    // keepalive, not from a probe the previous socket never answered.
+    this.probeSentAt = null
     // A fresh socket re-runs the gate (which re-arms this if needed); clear any
     // pending await from the dead socket so it can't fire on the new one.
     this.awaitingHostSince = null
@@ -649,8 +695,8 @@ export class ControllerConnection {
 
   private onMessage(ev: MessageEvent<unknown>): void {
     // Any inbound frame — including the relay's keepalive echo — proves the
-    // socket is alive; refresh the liveness clock before anything else.
-    this.lastInboundAt = Date.now()
+    // socket is alive; it answers every keepalive sent so far.
+    this.probeSentAt = null
     const env = decodeEnvelope(ev.data)
     if (!env) return
     switch (env.t) {
@@ -779,8 +825,15 @@ export class ControllerConnection {
     this.backoff = BACKOFF_BASE_MS
     if (this.state.auth.value !== 'authenticated') this.state.auth.value = 'pending'
     this.otpAttemptAt = Date.now()
+    // The Host dispatches the gate frame as an ordinary command. Replay only a
+    // run that is actually on screen: replaying the link's run on every
+    // reconnect re-sent its log tail for nothing, and a run since deleted was
+    // refused (`wrong_run`) on every single reconnect.
+    const runId = this.gateRunFor ? this.gateRunFor() : this.link.run_id
+    this.gateRun = runId
+    this.gateWasPlanUsage = !runId
     this.sendSealedCommand({
-      ...requestHistoryCmd(this.link.run_id, this.historyCursorFor?.(this.link.run_id)),
+      ...(runId ? requestHistoryCmd(runId, this.historyCursorFor?.(runId)) : listPlanUsageCmd()),
       auth_mode: this.authMode,
       // The gate frame is the only place the Host reads capabilities from.
       client_features: CLIENT_FEATURES,
@@ -865,6 +918,9 @@ export class ControllerConnection {
       // ok:true is redundant with session_token; wait for the token.
       return
     }
+    // The Host does not have a run we asked about (after the stores saw the
+    // frame, so the UI's reaction has the last word).
+    const goneRun = wrongRunOf(payload)
     if (payload.kind === 'command_ack') {
       const ack = this.pendingCommandAcks.get(payload.command_id)
       if (ack) {
@@ -872,6 +928,7 @@ export class ControllerConnection {
         clearTimeout(ack.timer)
         ack.handler(payload.accepted, payload.reason, payload.run_id, payload.item_id, payload.count)
       }
+      if (goneRun) this.onWrongRun?.(goneRun)
       return
     }
     // The Host lost live events before it could forward them, so our transcript
@@ -882,6 +939,7 @@ export class ControllerConnection {
       return
     }
     this.onStream(payload)
+    if (goneRun) this.onWrongRun?.(goneRun)
   }
 
   /** Auth SUCCEEDED: persist the token (link_secret + session_secret), flip to
@@ -910,12 +968,10 @@ export class ControllerConnection {
     this.sendCommand(listSlashCommandsCmd())
     this.sendCommand(listSavedPromptsCmd())
     this.sendCommand(listEngineModelsCmd())
-    this.sendCommand(listProjectFilesCmd(this.link.run_id))
-    this.sendCommand(listPlanUsageCmd())
-    // Run browser data. An older Host refuses `list_projects` for an unknown
-    // action and we simply render an ungrouped list.
-    this.sendCommand(listRunsCmd())
-    this.sendCommand(listProjectsCmd())
+    // Only for a run on screen: the link's run may be closed — or deleted.
+    if (this.gateRun) this.sendCommand(listProjectFilesCmd(this.gateRun))
+    if (!this.gateWasPlanUsage) this.sendCommand(listPlanUsageCmd())
+    // The run and project lists are re-pulled by the session on `authEpoch`.
     this.state.authEpoch.value += 1
   }
 
@@ -1029,7 +1085,8 @@ export class ControllerConnection {
     this.state.reconnectAttempt.value += 1
     this.state.downSince.value ??= now
     const cap = durable ? BACKOFF_MAX_MS : this.reconnectDeadline - now
-    const delay = Math.min(this.backoff, cap)
+    // ±20% jitter: clients that lost the relay together don't re-dial in step.
+    const delay = Math.min(jitteredDelay(this.backoff), cap)
     this.backoff = Math.min(this.backoff * 2, BACKOFF_MAX_MS)
     this.clearReconnectTimer()
     this.reconnectTimer = setTimeout(() => this.openSocket(), delay)

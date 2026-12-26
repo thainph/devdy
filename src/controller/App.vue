@@ -1218,6 +1218,14 @@ const offLayout = session.setLayout({
     if (id === runId.value) running.value = true
   },
   onVisible: markActiveSeen,
+  // The Host no longer has the run on screen: back to the browser, without a
+  // `close_run` the Host would refuse too.
+  closeRun(id) {
+    if (runId.value !== id) return
+    draftProjectId.value = null
+    store.clearActiveRun()
+    refreshRuns()
+  },
 })
 const entries = computed(() => runView.value?.entries ?? [])
 // A7: True while a run is open but its history replay hasn't finished yet.

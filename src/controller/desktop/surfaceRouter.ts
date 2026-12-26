@@ -35,6 +35,7 @@ import {
   paneKeyOf,
   parseSurfaceHash,
   refForEntry,
+  runIdOf,
   sameSurface,
   surfaceHash,
   surfaceRefKey,
@@ -76,6 +77,9 @@ export interface SurfaceRouter {
   /** Forget every tab, the split and the hash (the device unpaired: another
    * Host's projects must not show up under its tabs). */
   forgetAll: () => void
+  /** The Host no longer has `runId`: no tab resumes onto it, and a pane showing
+   * it goes back to its project's session list (or the default surface). */
+  forgetRun: (runId: string) => void
 
   // ── The tab strip (the desktop's lib/tabActions, for this router) ──────────
   /** The tab the user is on: the focused half's. */
@@ -455,6 +459,15 @@ export function createSurfaceRouter(projectOf: (runId: string) => string | undef
       }
       left.value = DEFAULT_SURFACE
       history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
+    },
+    forgetRun(runId) {
+      tabs.forgetRun(runId)
+      const cur = left.value
+      if (runIdOf(cur) !== runId) return
+      const next: SurfaceRef =
+        cur.kind === 'project' ? { kind: 'project', projectId: cur.projectId, runId: null } : DEFAULT_SURFACE
+      register(next)
+      setLeft(next, true)
     },
     currentEntry,
     lookOf,

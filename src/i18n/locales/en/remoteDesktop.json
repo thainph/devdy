@@ -97,6 +97,8 @@
     "targetLocked": "The transport, command, arguments and URL decide what the Host runs or connects to, so they can only be changed in the Devdy desktop app.",
     "maskedNote": "Credentials in the URL or arguments are hidden.",
     "stdioOnDesktop": "stdio servers run a process on the Host, so they are added in the Devdy desktop app.",
+    "enableDesktopOnly": "Only the Devdy desktop app can turn this server on — the web turns on only http / sse servers with an https:// URL on a public host.",
+    "createdOff": "Saved turned off — servers created from the web start off.",
     "saveBeforeTest": "Save the server first, then test it on the Host.",
     "testOk": "Connected",
     "testFailed": "Connection failed",

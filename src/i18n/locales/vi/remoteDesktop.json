@@ -97,6 +97,8 @@
     "targetLocked": "Transport, lệnh, tham số và URL quyết định Host sẽ chạy hay kết nối tới đâu, nên chỉ đổi được trong ứng dụng Devdy trên desktop.",
     "maskedNote": "Thông tin đăng nhập trong URL hoặc tham số được ẩn.",
     "stdioOnDesktop": "Server stdio chạy một tiến trình trên Host, nên chỉ thêm được trong ứng dụng Devdy trên desktop.",
+    "enableDesktopOnly": "Chỉ bật được server này trong ứng dụng Devdy trên desktop — web chỉ bật được server http / sse có URL https:// tới host công khai.",
+    "createdOff": "Đã lưu ở trạng thái tắt — server tạo từ web luôn bắt đầu ở trạng thái tắt.",
     "saveBeforeTest": "Hãy lưu server trước, rồi kiểm tra trên Host.",
     "testOk": "Đã kết nối",
     "testFailed": "Kết nối thất bại",
