@@ -155,7 +155,7 @@ pub fn source_fingerprint(dir: &Path) -> Option<String> {
     for (rel, path) in files {
         let body = std::fs::read(&path).ok()?;
         h.update(rel.as_bytes());
-        h.update([0]);
+        h.update([0u8]);
         h.update((body.len() as u64).to_le_bytes());
         h.update(&body);
     }
