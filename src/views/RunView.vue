@@ -37,6 +37,7 @@ import { useRunHistoryList } from '@/composables/useRunHistoryList'
 import { useRunSelectionActions } from '@/composables/useRunSelectionActions'
 import { useRunTranscriptNav } from '@/composables/useRunTranscriptNav'
 import { useRunSidePanels } from '@/composables/useRunSidePanels'
+import { useRunIssueFetch } from '@/composables/useRunIssueFetch'
 import { HISTORY_STATUS_DOT } from '@/lib/runViewHelpers'
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -66,7 +67,6 @@ import RunLatestButton from '@/components/run/RunLatestButton.vue'
 import RunDock from '@/components/run/RunDock.vue'
 import RunComposer from '@/components/run/RunComposer.vue'
 import RunFetchPanel from '@/components/run/RunFetchPanel.vue'
-import { findRepoBySlug, parseIssueOrPrUrl, repoSlug } from '@/lib/issueRefUrl'
 import BudgetBadge from '@/components/BudgetBadge.vue'
 import RunAttentionBanner from '@/components/RunAttentionBanner.vue'
 import EngineBanner from '@/components/run/EngineBanner.vue'
@@ -198,19 +198,25 @@ watch(activeRunId, () => {
 
 const repos = ref<Repo[]>([])
 
-// Fetch takes a URL and nothing else: the URL is the only input that states all
-// three things a fetch needs — which repo, issue vs PR, and the number. A bare
-// number is ambiguous on both the repo and the kind (GitHub shares one number
-// space between issues and PRs), so it is rejected rather than guessed at.
-const refInput = ref('')
-const detectedRef = ref<
-  { kind: 'issue' | 'pr'; number: number; repoId: string; repoName: string } | null
->(null)
-const fetching = ref(false)
-// The fetch form lives in a panel opened from the History header's ⋯ menu, so
-// the run History gets the space. Closes on outside click, ✕ / Esc and after a
-// successful fetch.
-const fetchOpen = ref(false)
+// The "Fetch issue / PR" form and the fetched issue / PR content shown beside
+// the run (see useRunIssueFetch).
+const {
+  refInput,
+  detectedRef,
+  fetching,
+  fetchOpen,
+  fetchError,
+  needsLinkedIssue,
+  linkedIssueInput,
+  inputContent,
+  inputContentRunId,
+  inputContentError,
+  inputContentLoading,
+  loadInputContent,
+  handleFetch,
+  handleSubmitLinkedIssue,
+  handleRefInput,
+} = useRunIssueFetch({ projectId, currentRunId, repos })
 
 // Left rail view: session controls/history, or the project file tree.
 const leftTab = ref<'session' | 'files'>('session')
@@ -257,10 +263,6 @@ async function popoutSession(runId: string) {
   draftsStore.flush()
   await openSessionWindow(projectId.value, runId)
 }
-const fetchError = ref<string | null>(null)
-const needsLinkedIssue = ref(false)
-const linkedIssueInput = ref('')
-
 // The composer (components/run/RunComposer) holds the textarea and the run
 // settings menu; both are read through its ref.
 const composerRef = ref<InstanceType<typeof RunComposer> | null>(null)
@@ -399,11 +401,6 @@ const tMeta = computed(() => transcriptRef.value?.meta ?? null)
 const HISTORY_PAGE_STEP = TRANSCRIPT_PAGE_STEP
 // Whole-run tool / Bash scans for the side panels (see useRunToolScans).
 const { bashScanEntries, historyBashOffsets, withLiveTools, toolScanEntries } = useRunToolScans({ currentRunId, transcriptRef })
-
-const inputContent = ref<string>('')
-const inputContentRunId = ref<string | null>(null)
-const inputContentError = ref<string | null>(null)
-const inputContentLoading = ref(false)
 
 // effectiveEngine is now a computed from currentRun.engine — no extra sync needed.
 
@@ -875,65 +872,6 @@ onUnmounted(() => {
   mentionUnlisten?.()
   mentionUnlisten = null
 })
-
-async function loadInputContent(runId: string) {
-  if (inputContentRunId.value === runId && inputContent.value) return
-  inputContentRunId.value = runId
-  inputContentLoading.value = true
-  inputContentError.value = null
-  inputContent.value = ''
-  try {
-    const content = await runsStore.readRunInput(runId)
-    // Another run's content may have been requested meanwhile — keep that one.
-    if (inputContentRunId.value === runId) inputContent.value = content
-  } catch (e) {
-    if (inputContentRunId.value === runId) inputContentError.value = String(e)
-  } finally {
-    if (inputContentRunId.value === runId) inputContentLoading.value = false
-  }
-}
-
-async function handleFetch(linkedIssueOverride?: number) {
-  const target = detectedRef.value
-  if (!target) {
-    // fetchError may already name the unmapped repo — don't overwrite that.
-    if (!fetchError.value) fetchError.value = t('run.refMustBeUrl')
-    return
-  }
-
-  fetchError.value = null
-  fetching.value = true
-  try {
-    let run: RunRecord
-    if (target.kind === 'issue') {
-      run = await runsStore.fetchIssue(projectId.value, target.repoId, target.number)
-    } else {
-      run = await runsStore.fetchPr(projectId.value, target.repoId, target.number, linkedIssueOverride)
-    }
-    await runsStore.fetchRuns(projectId.value)
-    currentRunId.value = run.id
-    needsLinkedIssue.value = false
-    linkedIssueInput.value = ''
-    fetchOpen.value = false
-    await loadInputContent(run.id)
-  } catch (e) {
-    const msg = String(e)
-    if (target.kind === 'pr' && msg.includes('NO_LINKED_ISSUE')) {
-      needsLinkedIssue.value = true
-      fetchError.value = t('run.prNoLinkedIssue')
-    } else {
-      fetchError.value = msg
-    }
-  } finally {
-    fetching.value = false
-  }
-}
-
-async function handleSubmitLinkedIssue() {
-  const n = parseInt(linkedIssueInput.value.trim())
-  if (isNaN(n) || n <= 0) { fetchError.value = t('run.enterValidIssueNumber'); return }
-  await handleFetch(n)
-}
 
 function setLocalRunStatus(runId: string, status: RunRecord['status'], engine?: string) {
   const run = runsStore.runs.find(r => r.id === runId)
@@ -2517,34 +2455,6 @@ async function handleOpenInTerminal() {
     await projectStore.openInTerminal(project.value.path, settings.terminal_app)
   } catch (e) {
     toast.error(String(e))
-  }
-}
-
-function handleRefInput(val: string) {
-  refInput.value = val
-  needsLinkedIssue.value = false
-  linkedIssueInput.value = ''
-  fetchError.value = null
-  detectedRef.value = null
-  if (!val.trim()) return
-
-  // Stay quiet while a URL is still half-typed — `handleFetch` reports the
-  // "not a URL" case on submit. An unmapped repo, by contrast, comes from a
-  // fully parsed URL, so it is safe to flag live.
-  const parsed = parseIssueOrPrUrl(val)
-  if (!parsed) return
-  // The URL names its own repo — resolve it rather than trusting a selection,
-  // so #N is never pulled from a different repo than the one that was pasted.
-  const match = findRepoBySlug(repos.value, parsed.slug, repoSlug)
-  if (!match) {
-    fetchError.value = t('run.repoNotInProject', { slug: parsed.slug })
-    return
-  }
-  detectedRef.value = {
-    kind: parsed.kind,
-    number: parsed.number,
-    repoId: match.id,
-    repoName: match.name,
   }
 }
 </script>
