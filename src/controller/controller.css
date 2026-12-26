@@ -36,6 +36,8 @@
 @source "../components/CapturePickerMenu.vue";
 /* Settings cards shared with the desktop Settings (FocusSettingsCard). */
 @source "../components/settings";
+/* Device sync from the browser reuses the desktop's conflict card. */
+@source "../components/deviceSync/SyncConflictCard.vue";
 @import "../assets/base.css";
 /* Same as the desktop: 1x screens (a desktop browser on an external monitor),
  * then Reduce transparency / Increase contrast / forced colors (data-reduce-

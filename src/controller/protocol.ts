@@ -24,6 +24,12 @@ import {
   type ResumeResult,
 } from '../lib/interruptedRuns.ts'
 import { providerOf, type ThreadProvider } from '../lib/providerOf.ts'
+import {
+  parseDeviceSyncFrame,
+  type DeviceSyncDevicesFrame,
+  type DeviceSyncProgressFrame,
+  type DeviceSyncResultFrame,
+} from '../lib/deviceSyncRemote.ts'
 import type { SlackAccount } from '../lib/slackAccounts.ts'
 import {
   parseProjectDetected,
@@ -754,6 +760,13 @@ export interface FocusAiResultKind {
   result: AiSuggestion | null
   error: string | null
 }
+
+/** The online devices a pull can come from (host feature `device_sync`). */
+export type DeviceSyncDevicesKind = DeviceSyncDevicesFrame
+/** Progress of a web-started analysis / apply, matched by `request_id`. */
+export type DeviceSyncProgressKind = DeviceSyncProgressFrame
+/** The end of a web-started analysis (`plan`) / apply (`report`), or a short `error` code. */
+export type DeviceSyncResultKind = DeviceSyncResultFrame
 
 /** One note (Markdown) — mirror of Host `NoteInfo`. */
 export interface NoteInfo {
@@ -1678,6 +1691,9 @@ export type StreamPayload =
   | TodoListKind
   | FocusSettingsKind
   | FocusAiResultKind
+  | DeviceSyncDevicesKind
+  | DeviceSyncProgressKind
+  | DeviceSyncResultKind
   | NoteListKind
   | ProjectTogglesKind
   | NoteKind
@@ -2061,6 +2077,10 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
       return Array.isArray(o.todos)
         ? { kind: 'todo_list', todos: (o.todos as unknown[]).filter(isTodoInfo) }
         : null
+    case 'device_sync_devices':
+    case 'device_sync_progress':
+    case 'device_sync_result':
+      return parseDeviceSyncFrame(o)
     case 'focus_ai_result': {
       if (typeof o.request_id !== 'string' || typeof o.ok !== 'boolean') return null
       const r = o.result as Record<string, unknown> | null | undefined
@@ -3314,6 +3334,15 @@ export type CmdAction =
   | LibraryAction
   | McpAdminAction
   | EnginesStatusAction
+  | DeviceSyncAction
+
+/** Pull from another online Devdy desktop (host feature {@link FEATURE_DEVICE_SYNC}, needs
+ * FEATURE_DATA and FEATURE_MULTI_RUN). */
+export type DeviceSyncAction =
+  | 'device_sync_devices'
+  | 'device_sync_analyze'
+  | 'device_sync_apply'
+  | 'device_sync_discard'
 
 /** The MCP servers screen (host feature `mcp_admin`, needs FEATURE_DATA and
  * FEATURE_MULTI_RUN). */
@@ -3505,6 +3534,20 @@ export interface CmdPayload {
   /** `mcp_server_create` / `_update` / `_test`: the server's fields. Secret
    * values in it are write-only (never sent back, never persisted here). */
   mcp?: McpCmdWire
+  // ---- Device sync (host feature `device_sync`) ----
+  /** `device_sync_*`: what to pull / apply. Never a password: the Host uses only the key it
+   * remembers (it refuses an unknown field). */
+  sync?: DeviceSyncCmdWire
+}
+
+/** The `sync` object of a `device_sync_*` command. */
+export interface DeviceSyncCmdWire {
+  device_id?: string
+  alias?: string
+  categories?: string[]
+  plan_id?: string
+  /** Conflict id → `a` (the other machine's copy) / `b` (this machine's). */
+  choices?: Record<string, 'a' | 'b'>
 }
 
 /** Which window of a run log to replay: `before` pages older, `after` catches
@@ -3732,6 +3775,11 @@ export const FEATURE_ENGINES_STATUS = 'engines_status'
  * / rename remain desktop-only. */
 export const FEATURE_CODEX_ACCOUNTS = 'codex_accounts'
 
+/** Host lets a browser make it pull from another online Devdy desktop (list, analyze with the
+ * remembered key, review conflicts, apply, discard). Web categories only; project matching,
+ * history / undo and re-logins stay on the desktop. */
+export const FEATURE_DEVICE_SYNC = 'device_sync'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -3789,6 +3837,7 @@ export type HostFeature =
   | 'codex_accounts'
   | 'my_prs'
   | 'run_recovery'
+  | 'device_sync'
 
 function asAccountInfo(a: unknown): SettingsAccountInfo | null {
   if (!a || typeof a !== 'object') return null
@@ -5174,4 +5223,46 @@ export function settingsSetCodexAutoBalanceCmd(enabled: boolean): CmdPayload {
 /** `engines.status` — an {@link EnginesStatusKind} frame. Read-only. */
 export function enginesStatusCmd(): CmdPayload {
   return { kind: 'cmd', action: 'engines.status' }
+}
+
+/** `device_sync_devices` — answered by a {@link DeviceSyncDevicesKind}. */
+export function deviceSyncDevicesCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'device_sync_devices', sync: {} }
+}
+
+/** `device_sync_analyze` — progress then a {@link DeviceSyncResultKind} (`op: analyze`). */
+export function deviceSyncAnalyzeCmd(input: {
+  requestId: string
+  deviceId: string
+  alias: string
+  categories: string[]
+}): CmdPayload {
+  return {
+    kind: 'cmd',
+    action: 'device_sync_analyze',
+    request_id: input.requestId,
+    sync: { device_id: input.deviceId, alias: input.alias, categories: [...input.categories] },
+  }
+}
+
+/** `device_sync_apply` — progress then a {@link DeviceSyncResultKind} (`op: apply`); applied
+ * once per `client_msg_id`. */
+export function deviceSyncApplyCmd(input: {
+  requestId: string
+  planId: string
+  choices: Record<string, 'a' | 'b'>
+  clientMsgId: string
+}): CmdPayload {
+  return {
+    kind: 'cmd',
+    action: 'device_sync_apply',
+    request_id: input.requestId,
+    client_msg_id: input.clientMsgId,
+    sync: { plan_id: input.planId, choices: { ...input.choices } },
+  }
+}
+
+/** `device_sync_discard` — drop an analysed plan (the user cancelled). */
+export function deviceSyncDiscardCmd(planId: string): CmdPayload {
+  return { kind: 'cmd', action: 'device_sync_discard', sync: { plan_id: planId } }
 }

@@ -7,7 +7,7 @@
  */
 import { computed, inject, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Bell, BellOff, ChevronRight, Languages, Layout, LogOut, Palette, RefreshCw, Target } from 'lucide-vue-next'
+import { ArrowDownToLine, Bell, BellOff, ChevronRight, Languages, Layout, LogOut, Palette, RefreshCw, Target } from 'lucide-vue-next'
 import { FOLLOW_HOST } from '@/lib/controllerAppearance'
 import { appearanceOverride } from '../appearance'
 import { languageChoice } from '../language'
@@ -20,6 +20,8 @@ defineProps<{
   pushOn: boolean | null
   /** The Host has Focus: offer its settings. */
   focus?: boolean
+  /** The Host can pull from another device (`device_sync`): offer it. */
+  sync?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -66,6 +68,17 @@ function useAutoLayout(): void {
         <button type="button" :class="row" @click="emit('open', 'focus')">
           <Target class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
           <span class="min-w-0 flex-1 truncate">{{ t('controller.focus.settings.row') }}</span>
+          <ChevronRight class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
+        </button>
+      </div>
+    </template>
+
+    <template v-if="sync">
+      <h2 :class="heading">{{ t('deviceSync.card.title') }}</h2>
+      <div class="ui-card overflow-hidden rounded-xl border border-border bg-card">
+        <button type="button" :class="row" data-settings-row="sync" @click="emit('open', 'sync')">
+          <ArrowDownToLine class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
+          <span class="min-w-0 flex-1 truncate">{{ t('deviceSync.title') }}</span>
           <ChevronRight class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
         </button>
       </div>

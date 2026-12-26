@@ -841,5 +841,34 @@
       "review": "Duyệt",
       "answer": "Trả lời"
     }
+  },
+  "deviceSync": {
+    "intro": "Máy desktop này kéo dữ liệu mới nhất từ một máy Devdy khác của bạn đang online. Chỉ những gì thay đổi mới được áp dụng.",
+    "devices": {
+      "title": "Kéo từ",
+      "noKey": "Đồng bộ một lần trên ứng dụng desktop với ô “Ghi nhớ” được chọn để chọn máy này ở đây."
+    },
+    "categories": {
+      "from": "Kéo gì từ {name}",
+      "desktopOnly": "Chỉ trên ứng dụng desktop",
+      "desktopOnlyHint": "Cài đặt, MCP server, VPS server, tài khoản và ghi chú bí mật chỉ đồng bộ được từ ứng dụng desktop.",
+      "analyze": "So sánh với {name}"
+    },
+    "report": {
+      "done": "Đã đồng bộ từ {name}.",
+      "again": "Đồng bộ lại",
+      "historyOnDesktop": "Lịch sử và hoàn tác nằm trong ứng dụng desktop (Cài đặt → Thiết bị).",
+      "detailOnDesktop": "chi tiết trong ứng dụng desktop"
+    },
+    "errors": {
+      "desktop_only": "Chỉ ứng dụng desktop mới đồng bộ được các mục này.",
+      "project_match_required": "Một số project cần được ghép thủ công. Hãy xử lý trong hộp thoại đồng bộ của ứng dụng desktop rồi đồng bộ lại.",
+      "sync_failed": "Đồng bộ thất bại — chưa có gì thay đổi. Xem chi tiết trong ứng dụng desktop.",
+      "connection_lost": "Mất kết nối tới máy desktop. Kết nối lại rồi thử lại.",
+      "not_found": "Bản so sánh không còn nữa. Hãy đồng bộ lại.",
+      "malformed": "Máy desktop không đọc được yêu cầu. Tải lại trang này rồi thử lại.",
+      "action_not_allowed": "Máy desktop này không cho phép đồng bộ thiết bị từ trình duyệt.",
+      "host_ack_timeout": "Máy desktop không trả lời kịp. Hãy thử lại."
+    }
   }
 }

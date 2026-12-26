@@ -68,4 +68,5 @@ export function toggleRows(tg: ProjectTogglesKind, group: ToggleGroup): ToggleRo
   }
 }
 
-export type SettingsPage = 'theme' | 'language' | 'push' | 'focus'
+/** `sync`: pull from another online Devdy desktop (host feature `device_sync`). */
+export type SettingsPage = 'theme' | 'language' | 'push' | 'focus' | 'sync'
