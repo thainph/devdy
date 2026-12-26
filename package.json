@@ -15,6 +15,7 @@
     "typecheck": "vue-tsc --noEmit",
     "test:e2e:controller": "playwright test -c e2e/controller/playwright.config.ts",
     "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix",
+    "lint:ci": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts",
     "format": "prettier --write src/"
   },
   "dependencies": {

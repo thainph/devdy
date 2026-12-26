@@ -115,6 +115,14 @@ jobs:
       - name: Build frontend
         run: pnpm build:vite
 
+      # eslint without --fix. Non-blocking for now: main still has a few
+      # pre-existing errors (src/controller no-restricted-imports /
+      # no-mutating-props, a no-this-alias in a test). Drop continue-on-error
+      # once `pnpm lint:ci` is clean.
+      - name: Lint
+        continue-on-error: true
+        run: pnpm lint:ci
+
       - name: Run frontend unit tests
         run: node --test src/lib/__tests__/*.test.mjs
 
@@ -140,23 +148,37 @@ jobs:
         working-directory: sidecar
         run: npm ci --omit=optional
 
-      # Deterministic tests only. Left out because they make real model turns
-      # and need a logged-in CLI: test-smoke.mjs, sidecar/test-input-closed.mjs,
-      # sidecar/test-askuserquestion.mjs, and codex deny-latency, deny-resume, resume.
+      # Every test-*.mjs of each sidecar runs, except those listed in SKIP:
+      # they make real model turns / need a logged-in or installed CLI —
+      #   claude: test-smoke, test-input-closed, test-askuserquestion,
+      #           test-guard-cli (real Claude CLI binary);
+      #   codex:  test-smoke, test-resume, test-deny-latency, test-deny-resume,
+      #           test-accept-edits, test-config-applied (real codex + login);
+      # and test-fixture-*.mjs are fixtures other tests spawn, not tests.
+      # A new test-*.mjs is picked up automatically; add it to SKIP only when
+      # it needs a real model/CLI.
       - name: Run sidecar tests
         run: |
           set -euo pipefail
           node --test sidecar-proxy/*.test.mjs
           node --test scripts/engines-manifest.test.mjs
+          skip=(
+            sidecar/test-smoke.mjs sidecar/test-input-closed.mjs sidecar/test-askuserquestion.mjs sidecar/test-guard-cli.mjs
+            sidecar-codex/test-smoke.mjs sidecar-codex/test-resume.mjs sidecar-codex/test-deny-latency.mjs
+            sidecar-codex/test-deny-resume.mjs sidecar-codex/test-accept-edits.mjs sidecar-codex/test-config-applied.mjs
+          )
           run() { echo "::group::$1/$2"; (cd "$1" && node "$2"); echo "::endgroup::"; }
-          run sidecar test-mocked.mjs
           unset DEVDY_STRICT_MCP DEVDY_MCP_CONFIG DEVDY_PERMISSION_MODE DEVDY_MODEL DEVDY_RESUME_SESSION DEVDY_BROKER_SOCK DEVDY_RUN_ID
-          for t in always-allow codex-home codex-path deny exit-signal framing-seed keychain-rules mcp-permission-key \
-                   not-logged-in no-tools-fail-closed no-tools stdin-eof-midturn; do
-            run sidecar-codex "test-$t.mjs"
-          done
-          for t in atomic-write cloud-accounts github-inbox google-server groups item-links projects radar slack-threads sync-freeze todos; do
-            run sidecar-mcp "test-$t.mjs"
+          for dir in sidecar sidecar-codex sidecar-mcp; do
+            for f in "$dir"/test-*.mjs; do
+              t=${f#"$dir"/}
+              [[ "$t" == test-fixture-* ]] && continue
+              if [[ " ${skip[*]} " == *" $f "* ]]; then
+                echo "skip $f (needs a real model / CLI)"
+                continue
+              fi
+              run "$dir" "$t"
+            done
           done
 
   rust:
@@ -174,6 +196,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master @ 2026-10-16
         with:
           toolchain: stable
+          components: rustfmt, clippy
 
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -182,8 +205,21 @@ jobs:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # Non-blocking for now: most of src-tauri predates rustfmt (~200 files
+      # would change). Make it blocking after a one-off `cargo fmt` commit
+      # landed while no other branches are open (it touches every file).
+      - name: Check Rust formatting
+        continue-on-error: true
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+      # Non-blocking at first: clippy has never run on this code, so the
+      # existing warnings need a cleanup pass before `-D warnings` can gate PRs.
+      - name: Run clippy
+        continue-on-error: true
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
