@@ -1109,8 +1109,50 @@ function toolList() {
 
 // ---- JSON-RPC plumbing ------------------------------------------------------
 
+// Frames go out in order through a queue: while stdout is backed up (write()
+// returned false) new frames wait here and stdin is paused, so a slow client
+// can't make us buffer without bound; 'drain' flushes the queue in order.
+const outQueue = [];
+let outBlocked = false;
+let onOutFlushed = null;
+function flushOut() {
+  outBlocked = false;
+  let i = 0;
+  while (i < outQueue.length) {
+    const ok = process.stdout.write(outQueue[i++]);
+    if (!ok) {
+      outBlocked = true;
+      break;
+    }
+  }
+  outQueue.splice(0, i);
+  if (outBlocked) {
+    process.stdout.once('drain', flushOut);
+    return;
+  }
+  process.stdin.resume();
+  if (onOutFlushed) onOutFlushed();
+}
 function send(msg) {
-  process.stdout.write(`${JSON.stringify(msg)}\n`);
+  const line = `${JSON.stringify(msg)}\n`;
+  if (outBlocked) {
+    outQueue.push(line);
+    return;
+  }
+  if (!process.stdout.write(line)) {
+    outBlocked = true;
+    process.stdin.pause();
+    process.stdout.once('drain', flushOut);
+  }
+}
+/** Exit once every queued frame has reached stdout's pipe. */
+function exitWhenFlushed(code) {
+  if (!outBlocked && !process.stdout.writableLength) process.exit(code);
+  onOutFlushed = () => {
+    if (!process.stdout.writableLength) process.exit(code);
+    else process.stdout.once('drain', () => process.exit(code));
+  };
+  if (!outBlocked) onOutFlushed();
 }
 function reply(id, result) {
   send({ jsonrpc: '2.0', id, result });
@@ -1163,7 +1205,7 @@ function handle(msg) {
           inflight += 1;
           text.then(ok, fail).finally(() => {
             inflight -= 1;
-            if (stdinEnded && inflight === 0) process.exit(0);
+            if (stdinEnded && inflight === 0) exitWhenFlushed(0);
           });
         } else {
           ok(text);
@@ -1221,7 +1263,7 @@ process.stdin.on('data', (chunk) => {
 });
 process.stdin.on('end', () => {
   stdinEnded = true;
-  if (inflight === 0) process.exit(0);
+  if (inflight === 0) exitWhenFlushed(0);
 });
 process.on('SIGTERM', () => process.exit(0));
 process.on('SIGINT', () => process.exit(0));
