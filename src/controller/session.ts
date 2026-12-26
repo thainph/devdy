@@ -47,6 +47,7 @@ import type { SecretSource } from './connection'
 import { createConnection, type ControllerConnectionLike } from './connectionFactory'
 import { createDataStore, type SendCommand } from './dataStore'
 import { createFileStore } from './fileStore'
+import { isGoneRun, markGoneRun, unmarkGoneRuns } from './goneRuns'
 import { useControllerErrors } from './focusErrors'
 import type { LoginGrant } from './login'
 import { createMentionsStore } from './mentionsStore'
@@ -125,6 +126,9 @@ export interface SessionLayout {
   onOutboxStarted?(runId: string): void
   /** The page came back on screen, before the session's catch-up. */
   onVisible?(): void
+  /** The Host does not have `runId` (deleted): close it and show the run list
+   * instead. Nothing is sent for it (the Host would refuse that too). */
+  closeRun?(runId: string): void
 }
 
 /** The offline message queue (B6): turns typed while disconnected, sent in
@@ -583,9 +587,10 @@ export function createControllerSession(): ControllerSession {
       if (brid) {
         withLayout((l) => l.showRun(brid, 'boot'))
       } else {
-        if (!onScreen.length && land) withLayout((l) => l.showRun(linkRunId, 'land'))
+        if (!onScreen.length && land && !isGoneRun(linkRunId)) withLayout((l) => l.showRun(linkRunId, 'land'))
         for (const id of onScreen) {
-          if (id === linkRunId) continue
+          // The gate frame already replayed it.
+          if (id === c.gateRunId) continue
           store.clearAttention(id)
           c.openRun(id, store.historyQuery(id))
         }
@@ -610,17 +615,46 @@ export function createControllerSession(): ControllerSession {
     },
   )
 
-  // The Host dropped live events (bus lag): backfill the runs on screen (else
-  // the link's run, the only one subscribed by default).
+  // The Host dropped live events (bus lag): backfill the runs on screen. A run
+  // not on screen is rebuilt from its log when it is opened anyway.
   watch(
     () => conn.value?.state.streamGaps.value ?? 0,
     (gaps) => {
       if (!gaps || !link.value) return
-      const onScreen = openRunIds()
-      for (const id of onScreen.length ? onScreen : [link.value.run_id]) {
+      for (const id of openRunIds()) {
         conn.value?.sendCommand(requestHistoryCmd(id, store.historyQuery(id)))
       }
     },
+  )
+
+  // ── runs the Host does not have ─────────────────────────────────────────────
+  /** Which run the gate frame replays: the link's run when it is on screen or
+   * about to be landed on (the Host re-subscribes this one on every gate; the
+   * others on screen are re-opened above). Null: no history replay at all. */
+  function gateRunFor(): string | null {
+    const linkRunId = link.value?.run_id
+    if (!linkRunId || isGoneRun(linkRunId)) return null
+    const onScreen = openRunIds()
+    if (onScreen.includes(linkRunId)) return linkRunId
+    if (!onScreen.length && session.landOnLinkRun && !bootRunId) return linkRunId
+    return null
+  }
+
+  /** The Host refused `runId` as unknown (`wrong_run`): it was deleted (or is
+   * out of scope). Close it, stop landing on it, and remember it so no
+   * reconnect asks for it again — retrying would only be refused again. */
+  function onWrongRun(runId: string): void {
+    markGoneRun(runId)
+    if (bootRunId === runId) bootRunId = null
+    if (link.value?.run_id === runId) session.landOnLinkRun = false
+    store.clearAttention(runId)
+    store.state.notice = friendlyNotice('wrong_run')
+    if (openRunIds().includes(runId)) withLayout((l) => l.closeRun?.(runId))
+  }
+  // A run the Host lists again is not gone (a scope that widened, a restore).
+  watch(
+    () => store.state.runList,
+    (list) => unmarkGoneRuns(list.map((r) => r.id)),
   )
 
   // ── page visibility and notification taps ───────────────────────────────────
@@ -797,6 +831,8 @@ export function createControllerSession(): ControllerSession {
     for (const cb of resetSubs) cb('connect')
     const c = createConnection(link.value, secret, applyFrame)
     c.historyCursorFor = (id) => store.historyQuery(id)
+    c.gateRunFor = gateRunFor
+    c.onWrongRun = onWrongRun
     conn.value = c
     // Never show a transcript cached from another Host: check the cache's Host
     // before the first history request goes out.

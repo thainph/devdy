@@ -8,7 +8,8 @@
  *   - `connect()` authenticates at once with a stored token, or waits for
  *     `submitOtp(fixture.otp)` on a fresh link;
  *   - every accepted gate sends `onAuth` frames, then replays the link's run
- *     (`replies["open_run:<link run>"]`), as the Host does;
+ *     (`replies["open_run:<link run>"]`) — fixtures carry the Host's pending
+ *     prompts there, so it stays even when the gate (`gateRunFor`) names none;
  *   - each command is recorded and answered with `replies["<action>:<run_id>"]`,
  *     `replies["<action>:<item_id>"]` or `replies["<action>"]` frames, then
  *     acked (with `ackRunId` / `ackItemId` / `ackCount` by action).
@@ -22,6 +23,7 @@ import { ref } from 'vue'
 import type { AuthState, CommandAckHandler, ConnStatus, SecretSource, StreamHandler } from '../connection'
 import type { ControllerConnectionLike } from '../connectionFactory'
 import { setHostLocale } from '../language'
+import { wrongRunOf } from '../reconnectPolicy'
 import {
   closeRunCmd,
   openRunCmd,
@@ -91,6 +93,9 @@ function control(): FakeControl {
 class FakeConnection {
   readonly state: ControllerConnectionLike['state']
   historyCursorFor: ((runId: string) => HistoryCursor | null) | null = null
+  gateRunFor: (() => string | null) | null = null
+  onWrongRun: ((runId: string) => void) | null = null
+  private gateRun: string | null = null
 
   private readonly link: SessionLinkPayload
   private readonly secret: SecretSource | null
@@ -138,6 +143,10 @@ class FakeConnection {
 
   get initialRunId(): string {
     return this.link.run_id
+  }
+
+  get gateRunId(): string | null {
+    return this.gateRun
   }
 
   async connect(): Promise<void> {
@@ -217,9 +226,11 @@ class FakeConnection {
     setHostLocale(params.get('hostLocale') ?? fx.hostLocale)
     this.state.hostVersion.value = fx.hostVersion ?? null
     this.state.connectedSince.value = Date.now()
+    // The run the gate names (the session skips re-opening it).
+    this.gateRun = this.gateRunFor ? this.gateRunFor() : this.link.run_id
     this.state.authEpoch.value += 1
     for (const f of fx.onAuth ?? []) this.deliver(f)
-    // Like the Host, every gate replays the link's run.
+    // Fixtures put the Host's state for the link's run here: replayed on every gate.
     for (const f of fx.replies?.[`open_run:${this.link.run_id}`] ?? []) this.deliver(f)
   }
 
@@ -231,6 +242,8 @@ class FakeConnection {
     }
     this.state.live.value = true
     this.onStream(p)
+    const goneRun = wrongRunOf(p)
+    if (goneRun) this.onWrongRun?.(goneRun)
   }
 }
 

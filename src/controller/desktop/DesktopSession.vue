@@ -45,6 +45,8 @@ const offLayout = session.setLayout({
   composerFor: runPaneComposer,
   onOutboxStarted: runPaneOutboxStarted,
   onVisible: runPanesVisible,
+  // A run the Host no longer has: its pane returns to the session list.
+  closeRun: (id) => router.forgetRun(id),
 })
 
 // Unpairing forgets this browser's tabs: they name the old Host's projects.

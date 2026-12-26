@@ -259,6 +259,7 @@
     "deliveryFailed": "Host chưa nhận được phản hồi — hãy thử lại.",
     "rememberNotAllowed": "Không thể lưu \"Luôn\" cho công cụ này.",
     "notFound": "Không còn tồn tại trên host.",
+    "wrong_run": "Phiên này không còn tồn tại trên host.",
     "rateLimited": "Thao tác quá nhanh — đợi một chút.",
     "forbidden": "Thao tác này không được phép.",
     "pairInvalid": "Link không hợp lệ hoặc đã hết hạn.",
