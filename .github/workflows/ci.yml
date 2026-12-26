@@ -115,12 +115,8 @@ jobs:
       - name: Build frontend
         run: pnpm build:vite
 
-      # eslint without --fix. Non-blocking for now: main still has a few
-      # pre-existing errors (src/controller no-restricted-imports /
-      # no-mutating-props, a no-this-alias in a test). Drop continue-on-error
-      # once `pnpm lint:ci` is clean.
+      # eslint without --fix; errors fail the job (warnings don't).
       - name: Lint
-        continue-on-error: true
         run: pnpm lint:ci
 
       - name: Run frontend unit tests
@@ -205,18 +201,14 @@ jobs:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Non-blocking for now: most of src-tauri predates rustfmt (~200 files
-      # would change). Make it blocking after a one-off `cargo fmt` commit
-      # landed while no other branches are open (it touches every file).
       - name: Check Rust formatting
-        continue-on-error: true
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
 
-      # Non-blocking at first: clippy has never run on this code, so the
-      # existing warnings need a cleanup pass before `-D warnings` can gate PRs.
+      # Non-blocking: ~94 existing warnings (0 errors) need a cleanup pass
+      # before `-D warnings` can gate PRs.
       - name: Run clippy
         continue-on-error: true
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets
