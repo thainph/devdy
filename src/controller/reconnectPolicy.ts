@@ -57,8 +57,8 @@ export const WRONG_RUN_NOTICE = 'command rejected: wrong_run'
  * `command_ack` with reason `wrong_run`, each naming the run. Null otherwise. */
 export function wrongRunOf(frame: {
   kind: string
-  text?: string
-  accepted?: boolean
+  text?: string | null
+  accepted?: boolean | null
   reason?: string | null
   run_id?: string | null
 }): string | null {

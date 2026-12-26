@@ -3029,7 +3029,9 @@ struct DeltaHead<'a> {
 /// thread (no `parent_tool_use_id`, as [`is_main_turn_activity`] decides).
 /// None for any other line, which then takes the full parse.
 fn partial_delta_head(line: &str) -> Option<bool> {
-    if !line.contains("stream_event") {
+    // Objects only: serde's derived Deserialize also accepts a JSON array for a
+    // struct (fields in order), which would read `["stream_event"]` as a delta.
+    if !line.trim_start().starts_with('{') || !line.contains("stream_event") {
         return None;
     }
     let head: DeltaHead = serde_json::from_str(line).ok()?;
