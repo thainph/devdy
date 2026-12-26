@@ -93,7 +93,7 @@ test('fs_* commands carry a client_msg_id when given (the Host claims it once)',
   assert.equal(fsDeleteCmd('p1', 'a', 'm4').client_msg_id, 'm4')
   assert.equal('client_msg_id' in fsDeleteCmd('p1', 'a', ''), false)
   // The Host's claim (remote/file_ops.rs `claim_key`) reads exactly this field.
-  assert.match(read('src-tauri/src/remote/file_ops.rs'), /cmd\.client_msg_id\.as_deref\(\)/)
+  assert.match(read('src-tauri/src/remote/file_ops.rs'), /cmd\s*\.client_msg_id\s*\.as_deref\(\)/)
 })
 
 test('fs_* ack error codes have a message in both locales', () => {
