@@ -1809,17 +1809,49 @@ pub fn with_builtin_devdy(
         env.insert("DEVDY_SSH_CONFIG".into(), config.to_string_lossy().into());
         env.insert("DEVDY_SSH_AUTH_SOCK".into(), sock.to_string_lossy().into());
     }
-    let script = script.to_string_lossy();
-    let args = [crate::runs::sidecar::OWN_NODE_FLAGS, &[script.as_ref()]].concat();
+    let script_str = script.to_string_lossy();
+    let flags = crate::runs::sidecar::OWN_NODE_FLAGS;
+    let args = [flags, &[script_str.as_ref()]].concat();
     map.entry("devdy".to_string()).or_insert_with(|| {
-        serde_json::json!({
+        let cfg = serde_json::json!({
             "type": "stdio",
             "command": launch.node_bin,
             "args": args,
             "env": env,
-        })
+        });
+        lazy_builtin(cfg, launch, "devdy", script, flags)
     });
     serde_json::Value::Object(map)
+}
+
+/// Wrap a built-in node server in the lazy-start wrapper (when available), so
+/// it is only spawned on its first `tools/call`; `tools/list` etc. come from a
+/// cache keyed by the server's source hash (`mcp_lazy::builtin_cache_file`).
+/// The wrapper runs with the same node `flags` as the server.
+fn lazy_builtin(
+    cfg: serde_json::Value,
+    launch: &McpLaunch,
+    name: &str,
+    script: &std::path::Path,
+    flags: &[&str],
+) -> serde_json::Value {
+    use crate::commands::mcp_lazy;
+    let (Some(lazy), Some(root)) = (launch.lazy_script.as_deref(), mcp_lazy::cache_root()) else {
+        return cfg;
+    };
+    if launch.node_bin.is_empty() || !lazy.exists() {
+        return cfg;
+    }
+    let Some(cache) = mcp_lazy::builtin_cache_file(root, name, script) else {
+        return cfg;
+    };
+    let mut wrapped = mcp_lazy::wrap(cfg, &launch.node_bin, lazy, &cache);
+    if let Some(args) = wrapped["args"].as_array_mut() {
+        for (i, f) in flags.iter().enumerate() {
+            args.insert(i, serde_json::json!(f));
+        }
+    }
+    wrapped
 }
 
 /// Add the built-in `google` stdio MCP server (Drive + Gmail + Calendar) to an
@@ -2012,6 +2044,34 @@ mod tests {
         assert_eq!(args.len(), crate::runs::sidecar::OWN_NODE_FLAGS.len() + 1);
         assert_eq!(args[0], "--max-semi-space-size=1");
         assert_eq!(args.last().unwrap(), &serde_json::json!(script.to_string_lossy()));
+    }
+
+    #[test]
+    fn the_builtin_devdy_server_starts_lazily_when_the_wrapper_is_available() {
+        let dir = std::env::temp_dir().join(format!("devdy-builtin-lazy-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("mcp")).unwrap();
+        let lazy = dir.join("lazy.mjs");
+        std::fs::write(&lazy, "").unwrap();
+        let script = dir.join("mcp/main.mjs");
+        std::fs::write(&script, "// server").unwrap();
+        crate::commands::mcp_lazy::set_cache_root(dir.join("cache"));
+        let l = McpLaunch { lazy_script: Some(lazy.clone()), ..launch() };
+        let mcp = super::with_builtin_devdy(serde_json::Value::Null, &l, &script, std::path::Path::new("/db"), "/p", None);
+        let d = &mcp["devdy"];
+        assert_eq!(d["command"], "/opt/node");
+        let args: Vec<&str> = d["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+        let n = crate::runs::sidecar::OWN_NODE_FLAGS.len();
+        // node <flags> lazy.mjs --cache <file> -- node <flags> main.mjs
+        assert_eq!(&args[..n], crate::runs::sidecar::OWN_NODE_FLAGS);
+        assert_eq!(args[n], lazy.to_string_lossy());
+        assert_eq!(args[n + 1], "--cache");
+        assert!(args[n + 2].contains("builtin_devdy-"));
+        assert_eq!(args[n + 3], "--");
+        assert_eq!(args[n + 4], "/opt/node");
+        assert_eq!(&args[n + 5..n + 5 + n], crate::runs::sidecar::OWN_NODE_FLAGS);
+        assert_eq!(*args.last().unwrap(), script.to_string_lossy());
+        assert_eq!(d["env"]["DEVDY_DB_PATH"], "/db");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
