@@ -438,15 +438,75 @@ fn header_ok(key: &str) -> Result<(), Refusal> {
     }
 }
 
+/// A URL the web may point a server at: `https://` to a public host. Plain
+/// `http://`, loopback, LAN / private / link-local addresses and local-only
+/// names would let a phone aim the Host at its own network — those stay the
+/// desktop's call (`desktop_only`). Anything unparsable is `malformed`.
 fn clean_url(raw: Option<&str>) -> Result<String, Refusal> {
     let url = raw.map(str::trim).unwrap_or("");
     if url.is_empty() || url.len() > MAX_URL {
         return Err(MALFORMED);
     }
-    match reqwest::Url::parse(url) {
-        Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => Ok(url.to_string()),
-        _ => Err(MALFORMED),
+    let u = reqwest::Url::parse(url).map_err(|_| MALFORMED)?;
+    if !matches!(u.scheme(), "http" | "https") || u.host().is_none() {
+        return Err(MALFORMED);
     }
+    if !remote_url_allowed(&u) {
+        return Err(DESKTOP_ONLY);
+    }
+    Ok(url.to_string())
+}
+
+/// Whether a parsed URL is `https://` to a public host (see [`clean_url`]).
+fn remote_url_allowed(u: &reqwest::Url) -> bool {
+    if u.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = u.host_str() else { return false };
+    // An IPv6 literal comes back bracketed.
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    match bare.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => public_v4(ip),
+        Ok(std::net::IpAddr::V6(ip)) => public_v6(ip),
+        Err(_) => public_domain(host),
+    }
+}
+
+fn public_domain(domain: &str) -> bool {
+    let d = domain.trim_end_matches('.').to_ascii_lowercase();
+    // A single label ("router", "nas") only resolves on a local network.
+    if !d.contains('.') {
+        return false;
+    }
+    const LOCAL_SUFFIXES: [&str; 6] = [".localhost", ".local", ".lan", ".internal", ".home.arpa", ".localdomain"];
+    !LOCAL_SUFFIXES.iter().any(|s| d.ends_with(s))
+}
+
+fn public_v4(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || a == 0
+        // 100.64.0.0/10 (carrier-grade NAT, Tailscale).
+        || (a == 100 && (64..128).contains(&b)))
+}
+
+fn public_v6(ip: std::net::Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return public_v4(v4);
+    }
+    let first = ip.segments()[0];
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        // fc00::/7 unique local, fe80::/10 link-local.
+        || (first & 0xfe00) == 0xfc00
+        || (first & 0xffc0) == 0xfe80)
 }
 
 async fn name_taken(db: &Db, name: &str, except: Option<&str>) -> Result<bool, Refusal> {
@@ -536,7 +596,9 @@ async fn create(db: &Db, store: &dyn McpSecretStore, cmd: &CmdPayload) -> Result
             url: Some(url),
             env: Vec::new(),
             headers,
-            enabled: w.enabled.unwrap_or(true),
+            // Off until the desktop turns it on: a phone never adds a server
+            // that runs straight away (`w.enabled` is ignored).
+            enabled: false,
         },
         store,
     )
@@ -609,6 +671,14 @@ pub(crate) async fn test_payload(db: &Db, cmd: &CmdPayload) -> Result<(mcp::McpS
         return Err(DESKTOP_ONLY);
     }
     let stdio = s.transport == "stdio";
+    // A test connects from the Host: the same target rule as creating one, so
+    // a desktop-made local / plain-http server is only tested on the desktop.
+    if !stdio {
+        let target_ok = s.url.as_deref().and_then(|u| reqwest::Url::parse(u.trim()).ok()).is_some_and(|u| remote_url_allowed(&u));
+        if !target_ok {
+            return Err(DESKTOP_ONLY);
+        }
+    }
     let stored_keys = if stdio { &s.env_keys } else { &s.header_keys };
     let rows = if stdio { w.env.unwrap_or_default() } else { w.headers.unwrap_or_default() };
     // Only values for the keys already saved: a test never adds a variable.
@@ -982,6 +1052,69 @@ mod tests {
             let c = cmd(json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "x", "mcp": bad }));
             assert_eq!(apply(&db, &store, &c).await, Err(MALFORMED), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_web_created_server_starts_disabled() {
+        let (db, store) = (db().await, MemSecrets::default());
+        let c = cmd(json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "c1",
+            "mcp": { "name": "on", "transport": "sse", "url": "https://mcp.ctx.test/sse", "enabled": true } }));
+        let id = apply(&db, &store, &c).await.unwrap().item.unwrap();
+        assert!(!mcp::get_mcp_server_inner(&db, &id).await.unwrap().enabled, "only the desktop turns it on");
+    }
+
+    #[tokio::test]
+    async fn local_or_plain_http_targets_are_desktop_only() {
+        let (db, store) = (db().await, MemSecrets::default());
+        for url in [
+            "http://mcp.example.com/mcp",
+            "https://localhost:3000/mcp",
+            "https://api.localhost/mcp",
+            "https://nas.local/mcp",
+            "https://router/mcp",
+            "https://127.0.0.1/mcp",
+            "https://10.0.0.5/mcp",
+            "https://172.16.1.1/mcp",
+            "https://192.168.1.10/mcp",
+            "https://169.254.169.254/latest",
+            "https://100.100.1.1/mcp",
+            "https://0.0.0.0/mcp",
+            "https://[::1]/mcp",
+            "https://[fd00::1]/mcp",
+            "https://[fe80::1]/mcp",
+            "https://[::ffff:192.168.0.1]/mcp",
+        ] {
+            let c = cmd(json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "x",
+                "mcp": { "name": "a", "transport": "http", "url": url } }));
+            assert_eq!(apply(&db, &store, &c).await, Err(DESKTOP_ONLY), "{url}");
+        }
+        for url in ["https://mcp.example.com/mcp", "https://8.8.8.8/mcp", "https://[2606:4700::1111]/mcp"] {
+            assert!(clean_url(Some(url)).is_ok(), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_test_of_a_local_server_is_desktop_only() {
+        let (db, store) = (db().await, MemSecrets::default());
+        let local = mcp::create_mcp_server_inner(
+            &db,
+            mcp::CreateMcpServerPayload {
+                name: "local".into(),
+                description: String::new(),
+                transport: "http".into(),
+                command: None,
+                args: Vec::new(),
+                url: Some("http://127.0.0.1:8080/mcp".into()),
+                env: Vec::new(),
+                headers: Vec::new(),
+                enabled: true,
+            },
+            &store,
+        )
+        .await
+        .unwrap();
+        let c = cmd(json!({ "kind": "cmd", "action": "mcp_server_test", "item_id": local.id }));
+        assert_eq!(test_payload(&db, &c).await.err(), Some(DESKTOP_ONLY));
     }
 
     #[tokio::test]

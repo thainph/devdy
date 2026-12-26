@@ -48,6 +48,31 @@ use tokio_tungstenite::tungstenite::Message;
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(15);
 
+/// `d` spread by ±20 %, so Hosts dropped by the same relay restart do not all
+/// redial in the same instant.
+fn jittered(d: Duration) -> Duration {
+    use rand::Rng;
+    d.mul_f64(rand::thread_rng().gen_range(0.8..=1.2))
+}
+
+/// Re-persisting the reconnect credential only to slide its idle expiry is
+/// skipped while the stored expiry is within this many seconds of the new one.
+const SESSION_REWRITE_SLACK_SECS: u64 = 3600;
+
+/// Whether `new` must be written to the Keychain over `stored`: a different
+/// credential, or the same one whose idle expiry moved by more than
+/// [`SESSION_REWRITE_SLACK_SECS`].
+fn session_needs_write(stored: Option<&crate::secrets::RemoteSession>, new: &crate::secrets::RemoteSession) -> bool {
+    let Some(old) = stored else { return true };
+    old.run_id != new.run_id
+        || old.rendezvous_code != new.rendezvous_code
+        || old.session_secret != new.session_secret
+        || old.host_pub != new.host_pub
+        || old.host_secret != new.host_secret
+        || old.link_secret != new.link_secret
+        || old.idle_expires_at.abs_diff(new.idle_expires_at) > SESSION_REWRITE_SLACK_SECS
+}
+
 /// Wait before dialing again after the relay refused this Host because another
 /// running Devdy uses the same device id. Retrying fast cannot help (the other
 /// one stays connected); a new device id (`remote_regenerate_device_id`)
@@ -228,9 +253,10 @@ pub async fn run_agent(
                 if started.elapsed() > Duration::from_secs(30) {
                     backoff = BACKOFF_MIN;
                 }
-                tracing::info!(event = "remote_reconnect_wait", secs = backoff.as_secs());
+                let wait = jittered(backoff);
+                tracing::info!(event = "remote_reconnect_wait", ms = wait.as_millis() as u64);
                 tokio::select! {
-                    _ = tokio::time::sleep(backoff) => {}
+                    _ = tokio::time::sleep(wait) => {}
                     _ = stop.changed() => { if *stop.borrow() { break; } }
                 }
                 backoff = (backoff * 2).min(BACKOFF_MAX);
@@ -1247,7 +1273,7 @@ async fn try_authenticate_first_frame(
     let idle_expires = now_unix() + IDLE_TTL_SECS;
     idle.store(idle_expires, Ordering::SeqCst);
 
-    let (token, rendezvous_code) = {
+    let (token, rendezvous_code, cred) = {
         let mut bound = deps.bound.lock().await;
         let Some(b) = bound.as_mut() else { return; };
         b.authenticated = true;
@@ -1261,11 +1287,19 @@ async fn try_authenticate_first_frame(
             idle_expires_at: idle_expires,
             link_secret: b.link_secret.clone(),
         };
-        let _ = crate::secrets::set_remote_session(&cred);
         // The opaque token is the session_secret (bearer for the controller); it
         // is only meaningful combined with the controller-held link_secret.
-        (b.session_secret.clone(), b.rendezvous_code.clone())
+        (b.session_secret.clone(), b.rendezvous_code.clone(), cred)
     };
+    // Persisted off the async workers (the Keychain is blocking I/O), and only
+    // when the credential changed or its expiry moved by more than an hour —
+    // a reconnect every few seconds must not rewrite the Keychain each time.
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if session_needs_write(crate::secrets::get_remote_session().as_ref(), &cred) {
+            let _ = crate::secrets::set_remote_session(&cred);
+        }
+    })
+    .await;
 
     // Send the session token (sealed).
     let token_payload = StreamPayload::SessionToken {
@@ -1501,11 +1535,42 @@ struct Disconnected {
 #[cfg(test)]
 mod tests {
     use super::{
-        device_conflict_wait, login_listen_frame, normalize_locale, should_ignore_handshake,
-        DEVICE_CONFLICT_RETRY,
+        device_conflict_wait, jittered, login_listen_frame, normalize_locale, session_needs_write,
+        should_ignore_handshake, DEVICE_CONFLICT_RETRY, SESSION_REWRITE_SLACK_SECS,
     };
     use std::time::Duration;
     use crate::remote::protocol::FrameType;
+
+    #[test]
+    fn backoff_jitter_stays_within_twenty_percent() {
+        let base = Duration::from_secs(10);
+        for _ in 0..200 {
+            let d = jittered(base);
+            assert!(d >= Duration::from_secs(8) && d <= Duration::from_secs(12), "{d:?}");
+        }
+    }
+
+    #[test]
+    fn the_session_credential_is_rewritten_only_when_it_changes() {
+        let cred = crate::secrets::RemoteSession {
+            run_id: "r".into(),
+            rendezvous_code: "rc".into(),
+            session_secret: "s".into(),
+            host_pub: "p".into(),
+            host_secret: "k".into(),
+            idle_expires_at: 1_000_000,
+            link_secret: "l".into(),
+        };
+        assert!(session_needs_write(None, &cred));
+        let mut later = cred.clone();
+        later.idle_expires_at += SESSION_REWRITE_SLACK_SECS;
+        assert!(!session_needs_write(Some(&cred), &later), "within the slack");
+        later.idle_expires_at += 1;
+        assert!(session_needs_write(Some(&cred), &later), "expiry moved past the slack");
+        let mut other = cred.clone();
+        other.session_secret = "s2".into();
+        assert!(session_needs_write(Some(&cred), &other), "a new secret");
+    }
 
     #[test]
     fn a_first_device_id_conflict_is_rechecked_before_it_is_reported() {

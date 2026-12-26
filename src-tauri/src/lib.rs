@@ -427,6 +427,8 @@ pub fn run() {
             ));
             // Focus reminders (focus::scheduler): a 60 s tick while the app runs.
             focus::scheduler::start(app.handle().clone(), app.state::<db::Db>().inner().clone());
+            // Remote Control audit retention (90 days / 50k rows): background, then every 24h.
+            remote::audit::spawn_prune_loop(app.state::<db::Db>().inner().clone());
             // Device sync undo history: recover rows a crash left pending, then drop what is
             // past its retention (3 days / 5 syncs).
             {

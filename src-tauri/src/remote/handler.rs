@@ -189,13 +189,17 @@ impl HandlerCtx {
         if deadline.saturating_sub(prev) < 60 {
             return;
         }
-        if let Some(mut cred) = crate::secrets::get_remote_session() {
-            // The credential is per SESSION, keyed by the link's run.
-            if cred.run_id == self.initial_run_id {
-                cred.idle_expires_at = deadline;
-                let _ = crate::secrets::set_remote_session(&cred);
+        // The Keychain is blocking I/O: keep it off the async workers.
+        let run_id = self.initial_run_id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Some(mut cred) = crate::secrets::get_remote_session() {
+                // The credential is per SESSION, keyed by the link's run.
+                if cred.run_id == run_id {
+                    cred.idle_expires_at = deadline;
+                    let _ = crate::secrets::set_remote_session(&cred);
+                }
             }
-        }
+        });
     }
 
     /// `None` for a multi-run Controller (list every run), otherwise the single
@@ -413,6 +417,7 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     if let Some(rid) = run_id.as_deref() {
         if !ctx.may_touch(rid).await {
             reject(ctx, action, run_id.as_deref(), RejectReason::WrongRun).await;
+            command_ack(ctx, &cmd, false, Some(RejectReason::WrongRun.as_str())).await;
             return;
         }
     }
@@ -694,8 +699,14 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     }
 }
 
-/// Record an accepted command (AC-14).
+/// Record an accepted command (AC-14). Accepted read-only actions
+/// ([`crate::remote::command::READ_ONLY_ACTIONS`]: browsing lists, reading
+/// files…) are not recorded — they change nothing and would flood the table on
+/// every screen the phone opens. Rejections are always recorded by [`reject`].
 pub(super) async fn accept(ctx: &HandlerCtx, action: &str, run_id: Option<&str>, reason: Option<&str>) {
+    if !should_audit_accepted(action) {
+        return;
+    }
     audit::audit(
         &ctx.db,
         None,
@@ -706,6 +717,12 @@ pub(super) async fn accept(ctx: &HandlerCtx, action: &str, run_id: Option<&str>,
         reason,
     )
     .await;
+}
+
+/// Whether an accepted `action` gets an audit row: everything except the
+/// read-only actions.
+fn should_audit_accepted(action: &str) -> bool {
+    !crate::remote::command::is_read_only_action(action)
 }
 
 /// Media types the engines accept as image blocks. Anything else (a .zip, a
@@ -1878,6 +1895,16 @@ async fn handle_run_mark_unread(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepted_read_only_actions_are_not_audited() {
+        for a in crate::remote::command::READ_ONLY_ACTIONS {
+            assert!(!should_audit_accepted(a), "{a} is read-only");
+        }
+        for a in ["start_run", "send_message", "delete_run", "respond_permission"] {
+            assert!(should_audit_accepted(a), "{a} changes data");
+        }
+    }
 
     #[test]
     fn delete_refusals_map_to_codes_not_messages() {
