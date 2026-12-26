@@ -40,6 +40,7 @@ import type { FetchedModel } from '@/lib/engineOptions'
 import { shortModelLabel } from '@/lib/modelShortLabel'
 import type { CmdAttachment, SavedPromptInfo, SlashCommand } from '../protocol'
 import { promptLabel } from '@/lib/savedPrompts'
+import { scoreMention } from '@/lib/runViewHelpers'
 
 /** One outbound turn assembled by the composer. */
 export interface ComposerTurn {
@@ -575,24 +576,6 @@ const mentionOpen = ref(false)
 const mentionQuery = ref('')
 const mentionStart = ref(0)
 const mentionIndex = ref(0)
-
-function scoreMention(path: string, q: string): number {
-  const lp = path.toLowerCase()
-  const slash = lp.lastIndexOf('/')
-  const base = slash >= 0 ? lp.slice(slash + 1) : lp
-  if (base === q) return 1000
-  if (base.startsWith(q)) return 900 - base.length
-  const bi = base.indexOf(q)
-  if (bi >= 0) return 700 - bi - base.length * 0.01
-  const pi = lp.indexOf(q)
-  if (pi >= 0) return 500 - pi - lp.length * 0.01
-  let qi = 0
-  for (let i = 0; i < lp.length && qi < q.length; i++) {
-    if (lp[i] === q[qi]) qi++
-  }
-  if (qi === q.length) return 200 - lp.length * 0.01
-  return -1
-}
 
 const mentionItems = computed<string[]>(() => {
   const q = mentionQuery.value.toLowerCase()
