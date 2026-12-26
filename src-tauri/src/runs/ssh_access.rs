@@ -333,9 +333,39 @@ pub async fn build_project_ssh_context(db: &Db, project_id: &str) -> String {
 
 /// A run's ssh scratch dir, its config and its agent socket (`<app_data>/ssh-runs/<run_id>/`).
 /// The devdy MCP server gets the last two explicitly (Codex starts it with a minimal env).
+///
+/// The dir is named after a short slug of the run id, not the full UUID: a Unix
+/// socket path is capped at 104 bytes on macOS, and `~/Library/Application
+/// Support/vn.papay.devdy/ssh-runs/<36-char uuid>/agent.sock` is already ~114, so
+/// `ssh-agent -a` refused to bind, no key was loaded and every `ssh` / `vps_run`
+/// of the run failed with "Permission denied (publickey)".
 pub fn run_paths(app_data: &Path, run_id: &str) -> (PathBuf, PathBuf, PathBuf) {
-    let dir = app_data.join("ssh-runs").join(run_id);
+    let dir = app_data.join("ssh-runs").join(run_dir_name(run_id));
     (dir.clone(), dir.join("config"), dir.join("agent.sock"))
+}
+
+/// `r-` + the first 12 alphanumerics of the run id (48 random bits of a UUID v4:
+/// unique among the runs alive at once). Deterministic, so every caller of
+/// [`run_paths`] agrees on the dir.
+fn run_dir_name(run_id: &str) -> String {
+    let short: String = run_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(12)
+        .collect();
+    if short.is_empty() {
+        "r-run".to_string()
+    } else {
+        format!("r-{short}")
+    }
+}
+
+/// Longest Unix socket path ssh-agent can bind (`sun_path` is 104 bytes on macOS,
+/// 108 on Linux; keep the smaller, minus the NUL).
+const MAX_SOCK_PATH: usize = 103;
+
+fn sock_path_fits(sock: &Path) -> bool {
+    sock.as_os_str().len() <= MAX_SOCK_PATH
 }
 
 /// RAII handle for a run's transparent-ssh resources. On Drop it kills the
@@ -487,6 +517,14 @@ pub async fn prepare_ssh_access(
 /// Spawn `ssh-agent -a <sock>` and return its pid. Returns `None` (fail-soft) if
 /// the agent could not be started.
 async fn spawn_agent(sock_path: &std::path::Path) -> Option<u32> {
+    if !sock_path_fits(sock_path) {
+        // ssh-agent would only fail with "too long for Unix domain socket".
+        eprintln!(
+            "devdy: ssh-agent socket path is {} bytes (max {MAX_SOCK_PATH}); transparent ssh degraded",
+            sock_path.as_os_str().len()
+        );
+        return None;
+    }
     // `ssh-agent -a <sock>` daemonizes and prints the agent pid; we parse it so
     // the guard can kill it. `-D` (foreground) would block, so use the default.
     let out = Command::new("ssh-agent")
@@ -1123,6 +1161,25 @@ mod tests {
     }
 
     // ---- AC-308 / AC-305: context block ----
+
+    #[test]
+    fn run_paths_keep_the_agent_socket_under_the_unix_socket_limit() {
+        // The real macOS app data dir; the full-UUID dir made this 114 bytes.
+        let base = Path::new("/Users/someusername/Library/Application Support/vn.papay.devdy");
+        let run_id = "e828878b-84e6-440b-af5c-85b1a68d838c";
+        let (dir, config, sock) = run_paths(base, run_id);
+        assert!(sock_path_fits(&sock), "{} bytes", sock.as_os_str().len());
+        assert_eq!(dir.file_name().unwrap(), "r-e828878b84e6");
+        assert_eq!(config, dir.join("config"));
+        // Deterministic: the MCP env and prepare_ssh_access must agree.
+        assert_eq!(run_paths(base, run_id).2, sock);
+        assert_ne!(
+            run_paths(base, "f0000000-0000-4000-8000-000000000000").0,
+            dir
+        );
+        // The old layout would not have fit.
+        assert!(!sock_path_fits(&base.join("ssh-runs").join(run_id).join("agent.sock")));
+    }
 
     #[test]
     fn build_ssh_context_empty_is_noop() {
