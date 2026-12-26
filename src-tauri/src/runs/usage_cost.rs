@@ -35,13 +35,19 @@ pub fn turn_cost(prev: PrevTotal, cumulative: f64, turn_estimate: f64) -> (f64, 
 }
 
 pub async fn previous_total(db: &SqlitePool, run_id: &str) -> PrevTotal {
-    sqlx::query("SELECT cost_cumulative_usd FROM run_usage WHERE run_id = ? ORDER BY rowid DESC LIMIT 1")
-        .bind(run_id)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-        .map(|row| row.try_get::<Option<f64>, _>("cost_cumulative_usd").ok().flatten())
+    sqlx::query(
+        "SELECT cost_cumulative_usd FROM run_usage WHERE run_id = ? ORDER BY rowid DESC LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .map(|row| {
+        row.try_get::<Option<f64>, _>("cost_cumulative_usd")
+            .ok()
+            .flatten()
+    })
 }
 
 /// Whether a legacy row's `cost` reads as a running total (given the previous
@@ -141,7 +147,13 @@ async fn load_rows(db: &SqlitePool, since: bool) -> anyhow::Result<Vec<LedgerRow
                 r.get("cache_creation_tokens"),
                 r.get("cache_read_tokens"),
             );
-            LedgerRow { id: r.get("id"), run_id: r.get("run_id"), model, cost: r.get("cost_usd"), estimate }
+            LedgerRow {
+                id: r.get("id"),
+                run_id: r.get("run_id"),
+                model,
+                cost: r.get("cost_usd"),
+                estimate,
+            }
         })
         .collect())
 }
@@ -258,7 +270,10 @@ mod tests {
 
     #[test]
     fn turn_cost_differences_running_total() {
-        assert_eq!(turn_cost(Some(Some(316.3)), 316.65, 0.9), (316.65 - 316.3, false));
+        assert_eq!(
+            turn_cost(Some(Some(316.3)), 316.65, 0.9),
+            (316.65 - 316.3, false)
+        );
     }
 
     #[test]
@@ -304,7 +319,10 @@ mod tests {
 
     #[test]
     fn no_start_for_per_turn_runs() {
-        assert_eq!(cumulative_start(&[0.9, 0.4, 1.1, 0.7], &[0.9, 0.4, 1.1, 0.7]), None);
+        assert_eq!(
+            cumulative_start(&[0.9, 0.4, 1.1, 0.7], &[0.9, 0.4, 1.1, 0.7]),
+            None
+        );
         assert_eq!(cumulative_start(&[1.2], &[1.0]), None);
     }
 
@@ -344,11 +362,13 @@ mod tests {
     }
 
     async fn costs(db: &SqlitePool, run: &str) -> Vec<(f64, Option<f64>)> {
-        sqlx::query_as("SELECT cost_usd, cost_cumulative_usd FROM run_usage WHERE run_id = ? ORDER BY rowid")
-            .bind(run)
-            .fetch_all(db)
-            .await
-            .unwrap()
+        sqlx::query_as(
+            "SELECT cost_usd, cost_cumulative_usd FROM run_usage WHERE run_id = ? ORDER BY rowid",
+        )
+        .bind(run)
+        .fetch_all(db)
+        .await
+        .unwrap()
     }
 
     #[tokio::test]
@@ -357,7 +377,15 @@ mod tests {
         // Per-turn history before the cutoff calibrates estimates: opus cache
         // read is listed at $1.5/M, these turns really cost ~$0.5/M.
         for i in 0..30 {
-            insert(&db, &format!("old{i}"), "calib", "2026-09-20T00:00:00+00:00", 1_000_000, 0.5).await;
+            insert(
+                &db,
+                &format!("old{i}"),
+                "calib",
+                "2026-09-20T00:00:00+00:00",
+                1_000_000,
+                0.5,
+            )
+            .await;
         }
         // Run A: two per-turn rows before the cutoff, then running totals.
         insert(&db, "a1", "A", "2026-10-01T00:00:00+00:00", 1_000_000, 0.6).await;
@@ -371,7 +399,13 @@ mod tests {
         repair_cumulative_costs(&db).await.unwrap();
         assert_eq!(
             costs(&db, "A").await,
-            vec![(0.6, None), (0.4, None), (0.5, Some(0.5)), (0.5, Some(1.0)), (1.0, Some(2.0))]
+            vec![
+                (0.6, None),
+                (0.4, None),
+                (0.5, Some(0.5)),
+                (0.5, Some(1.0)),
+                (1.0, Some(2.0))
+            ]
         );
         assert_eq!(costs(&db, "B").await, vec![(0.5, Some(0.5))]);
 

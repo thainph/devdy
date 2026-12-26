@@ -115,7 +115,9 @@ impl SlackCtx {
     /// Keychain can't be read: jobs retry that one at the next start.
     pub async fn sources(&self) -> Result<Vec<TokenSource>, CodedError> {
         self.ensure_imported().await;
-        let rows = super::accounts::list_rows(&self.db).await.map_err(internal)?;
+        let rows = super::accounts::list_rows(&self.db)
+            .await
+            .map_err(internal)?;
         if rows.is_empty() {
             return Ok(Vec::new());
         }

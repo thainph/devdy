@@ -34,7 +34,10 @@ fn row_to_board(row: &sqlx::sqlite::SqliteRow) -> GithubBoard {
 }
 
 /// The board enabled on a project, if any.
-pub(crate) async fn project_board(db: &Db, project_id: &str) -> Result<Option<GithubBoard>, String> {
+pub(crate) async fn project_board(
+    db: &Db,
+    project_id: &str,
+) -> Result<Option<GithubBoard>, String> {
     let row = sqlx::query(
         "SELECT b.id, b.account_id, b.url, b.title, b.field_mappings, b.created_at \
          FROM projects p JOIN github_boards b ON b.id = p.github_board_id WHERE p.id = ?",
@@ -98,11 +101,13 @@ pub(crate) async fn upsert_board(
 }
 
 async fn get_board(db: &Db, id: &str) -> Result<GithubBoard, String> {
-    let row = sqlx::query(&format!("SELECT {BOARD_COLUMNS} FROM github_boards WHERE id = ?"))
-        .bind(id)
-        .fetch_one(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let row = sqlx::query(&format!(
+        "SELECT {BOARD_COLUMNS} FROM github_boards WHERE id = ?"
+    ))
+    .bind(id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(row_to_board(&row))
 }
 
@@ -140,7 +145,11 @@ pub async fn save_github_board(
 
 /// Remove a board; projects that had it enabled lose it (ON DELETE SET NULL).
 #[tauri::command]
-pub async fn delete_github_board(app: AppHandle, db: State<'_, Db>, id: String) -> Result<(), String> {
+pub async fn delete_github_board(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+) -> Result<(), String> {
     let _sync = crate::sync_freeze::shared().await?;
     sqlx::query("DELETE FROM github_boards WHERE id = ?")
         .bind(&id)

@@ -12,15 +12,10 @@
 use crate::db::Db;
 use crate::remote::bus::{RemoteBus, RemoteRunEvent};
 use crate::remote::outbound::OutboundTx;
-use tauri::AppHandle;
 use crate::remote::protocol::{
-    ClaudeAccountChoice, ClaudeAccountUsage, CodexAccountUsage, DiscoveredModel, EngineOption,
-    Envelope, FrameType, ModelOption,
-    AccountLink, OutputLine, ProjectInfo, ProjectLinks,
-    RunInfo, ServerLink,
-    SavedPromptInfo,
-    SlashCommandInfo,
-    StreamPayload,
+    AccountLink, ClaudeAccountChoice, ClaudeAccountUsage, CodexAccountUsage, DiscoveredModel,
+    EngineOption, Envelope, FrameType, ModelOption, OutputLine, ProjectInfo, ProjectLinks, RunInfo,
+    SavedPromptInfo, ServerLink, SlashCommandInfo, StreamPayload,
 };
 use remote_e2e::Session;
 use sqlx::Row;
@@ -29,6 +24,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tauri::AppHandle;
 
 /// Cap on how many project files a `list_project_files` push returns.
 const PROJECT_FILES_MAX: usize = 500;
@@ -139,16 +135,21 @@ pub(crate) fn to_payload(ev: RemoteRunEvent) -> StreamPayload {
                 remembered: None,
             }
         }
-        RemoteRunEvent::Attention { run_id, key, active, kind, message, params } => {
-            StreamPayload::RunAttention {
-                run_id,
-                key,
-                active,
-                kind: active.then_some(kind).filter(|k| !k.is_empty()),
-                message: active.then_some(message).filter(|m| !m.is_empty()),
-                params: active.then_some(params),
-            }
-        }
+        RemoteRunEvent::Attention {
+            run_id,
+            key,
+            active,
+            kind,
+            message,
+            params,
+        } => StreamPayload::RunAttention {
+            run_id,
+            key,
+            active,
+            kind: active.then_some(kind).filter(|k| !k.is_empty()),
+            message: active.then_some(message).filter(|m| !m.is_empty()),
+            params: active.then_some(params),
+        },
     }
 }
 
@@ -310,18 +311,26 @@ pub async fn forward_loop(
 
                 // A prompt the desktop may still auto-answer: send it only if it
                 // is still open once that had its chance.
-                if let RemoteRunEvent::PermissionRequest { request_id, tool, .. } = &ev {
+                if let RemoteRunEvent::PermissionRequest {
+                    request_id, tool, ..
+                } = &ev
+                {
                     if settles_first(tool) {
                         let request_id = request_id.clone();
-                        let payload = crate::remote::conductor_workers::with_conductor(to_payload(ev), conductor);
+                        let payload = crate::remote::conductor_workers::with_conductor(
+                            to_payload(ev),
+                            conductor,
+                        );
                         let (session, room_id, out, seq) =
                             (session.clone(), room_id.clone(), out.clone(), seq.clone());
                         tokio::spawn(async move {
                             tokio::time::sleep(PROMPT_SETTLE).await;
-                            if crate::runs::permission::peek_pending(&run_id, &request_id).is_none() {
+                            if crate::runs::permission::peek_pending(&run_id, &request_id).is_none()
+                            {
                                 return;
                             }
-                            if let Some(env) = seal_stream(&session, &room_id, &payload, seq.next()) {
+                            if let Some(env) = seal_stream(&session, &room_id, &payload, seq.next())
+                            {
                                 let _ = out.send(env);
                             }
                         });
@@ -331,7 +340,8 @@ pub async fn forward_loop(
 
                 let is_done = matches!(ev, RemoteRunEvent::Done { .. });
                 // Live transcript is backfillable; status/permission/meta is not.
-                let payload = crate::remote::conductor_workers::with_conductor(to_payload(ev), conductor);
+                let payload =
+                    crate::remote::conductor_workers::with_conductor(to_payload(ev), conductor);
                 if let Some(env) = seal_stream(&session, &room_id, &payload, seq.next()) {
                     let sent = if is_transcript {
                         out.send_lossy(env)
@@ -351,7 +361,16 @@ pub async fn forward_loop(
                     }
                     // A finished run changes the browse list; refresh it so the
                     // Controller's run list does not show a stale status.
-                    send_run_list(&db, &scope.registry, &session, &room_id, &out, &seq, scope.list_filter()).await;
+                    send_run_list(
+                        &db,
+                        &scope.registry,
+                        &session,
+                        &room_id,
+                        &out,
+                        &seq,
+                        scope.list_filter(),
+                    )
+                    .await;
                 }
             }
             Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
@@ -469,7 +488,12 @@ pub async fn live_run_ids(registry: &crate::runs::RunRegistry) -> HashSet<String
 /// `done` in the DB), or a conductor between turns whose workers still run.
 /// A `fetched` issue / PR run never started, and a `running` row outside the
 /// registry is left over: neither has anything to show.
-pub(crate) fn run_is_live(id: &str, status: &str, live: &HashSet<String>, live_workers: i64) -> bool {
+pub(crate) fn run_is_live(
+    id: &str,
+    status: &str,
+    live: &HashSet<String>,
+    live_workers: i64,
+) -> bool {
     (status == "running" && live.contains(id)) || live_workers > 0
 }
 
@@ -488,7 +512,8 @@ async fn live_workers_by_conductor(db: &Db, live: &HashSet<String>) -> HashMap<S
     for r in rows {
         let id: String = r.get("id");
         if live.contains(&id) {
-            *out.entry(r.get::<String, _>("conductor_run_id")).or_insert(0) += 1;
+            *out.entry(r.get::<String, _>("conductor_run_id"))
+                .or_insert(0) += 1;
         }
     }
     out
@@ -498,7 +523,8 @@ async fn live_workers_by_conductor(db: &Db, live: &HashSet<String>) -> HashMap<S
 /// [`build_live_workers`].
 fn run_list_columns() -> String {
     use crate::runs::run_history::REPO_JOIN;
-    const ACTIVITY: &str = "COALESCE(r.last_activity_at, r.finished_at, r.started_at, r.created_at)";
+    const ACTIVITY: &str =
+        "COALESCE(r.last_activity_at, r.finished_at, r.started_at, r.created_at)";
     format!(
         "SELECT r.id AS id, r.project_id AS project_id, p.name AS project_name,
                 r.title AS title, r.type AS run_type, r.ref_number AS ref_number,
@@ -519,7 +545,11 @@ fn run_list_columns() -> String {
     )
 }
 
-fn run_info_from_row(r: &sqlx::sqlite::SqliteRow, live: &HashSet<String>, live_workers: &HashMap<String, i64>) -> RunInfo {
+fn run_info_from_row(
+    r: &sqlx::sqlite::SqliteRow,
+    live: &HashSet<String>,
+    live_workers: &HashMap<String, i64>,
+) -> RunInfo {
     let id: String = r.get("id");
     let status: String = r.get("status");
     let workers_running = live_workers.get(&id).copied().unwrap_or(0);
@@ -555,12 +585,18 @@ fn run_info_from_row(r: &sqlx::sqlite::SqliteRow, live: &HashSet<String>, live_w
         worktree_branch: r.get("worktree_branch"),
         live,
         web_url,
-        role: r.get::<Option<String>, _>("role").filter(|s| !s.is_empty() && s != "normal"),
+        role: r
+            .get::<Option<String>, _>("role")
+            .filter(|s| !s.is_empty() && s != "normal"),
         conductor_run_id: r.get("conductor_run_id"),
     }
 }
 
-pub async fn build_run_list(db: &Db, only_run_id: Option<&str>, live: &HashSet<String>) -> Vec<RunInfo> {
+pub async fn build_run_list(
+    db: &Db,
+    only_run_id: Option<&str>,
+    live: &HashSet<String>,
+) -> Vec<RunInfo> {
     let columns = run_list_columns();
     let rows = match only_run_id {
         Some(run_id) => sqlx::query(&format!("{columns} WHERE r.id = ?"))
@@ -583,7 +619,9 @@ pub async fn build_run_list(db: &Db, only_run_id: Option<&str>, live: &HashSet<S
     }
     .unwrap_or_default();
     let live_workers = live_workers_by_conductor(db, live).await;
-    rows.iter().map(|r| run_info_from_row(r, live, &live_workers)).collect()
+    rows.iter()
+        .map(|r| run_info_from_row(r, live, &live_workers))
+        .collect()
 }
 
 /// The conductor workers running now (a live sidecar), each with its
@@ -621,7 +659,11 @@ pub async fn send_run_list(
     let live = live_run_ids(registry).await;
     let runs = build_run_list(db, only_run_id, &live).await;
     // A Controller scoped to one run has no Dashboard: no workers for it.
-    let workers = if only_run_id.is_none() { build_live_workers(db, &live).await } else { Vec::new() };
+    let workers = if only_run_id.is_none() {
+        build_live_workers(db, &live).await
+    } else {
+        Vec::new()
+    };
     let payload = StreamPayload::RunList { runs, workers };
     if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
         let _ = out.send(env);
@@ -643,14 +685,21 @@ pub async fn send_run_meta(
 ) {
     // Engine, the model the next spawn uses and the pin come from the run row
     // + Settings; the permission mode is the composer selection the store caches.
-    let (engine, model, pin) = match crate::commands::runs::effective_run_model(db, bound_run_id).await {
-        Some((engine, model, pin)) => (Some(engine), model, Some(pin.unwrap_or_default())),
-        None => (None, None, None),
-    };
+    let (engine, model, pin) =
+        match crate::commands::runs::effective_run_model(db, bound_run_id).await {
+            Some((engine, model, pin)) => (Some(engine), model, Some(pin.unwrap_or_default())),
+            None => (None, None, None),
+        };
     // Settings defaults for the run's engine (feature `pre_start_engine`).
     let (default_engine, default_model) = {
         let de = crate::commands::settings::resolve_default_engine(db).await;
-        let key = engine.as_deref().map(|e| if e == "codex" { "codex_model" } else { "claude_model" });
+        let key = engine.as_deref().map(|e| {
+            if e == "codex" {
+                "codex_model"
+            } else {
+                "claude_model"
+            }
+        });
         let dm: String = match key {
             Some(k) => sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
                 .bind(k)
@@ -667,14 +716,13 @@ pub async fn send_run_meta(
     // — the global ~/.claude / ~/.codex — which the Controller must be able
     // to tell from "not reported".
     let (claude_account_id, codex_account_id) = {
-        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT claude_account_id, codex_account_id FROM runs WHERE id = ?",
-        )
-        .bind(bound_run_id)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten();
+        let row: Option<(Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT claude_account_id, codex_account_id FROM runs WHERE id = ?")
+                .bind(bound_run_id)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten();
         match row {
             Some((c, x)) => (Some(c.unwrap_or_default()), Some(x.unwrap_or_default())),
             None => (None, None),
@@ -685,14 +733,13 @@ pub async fn send_run_meta(
     // Best-effort — if the bridge times out or the window is unavailable the
     // field is simply omitted from this frame.
     let allowed_tools = {
-        let project_id: Option<String> = sqlx::query_scalar(
-            "SELECT project_id FROM runs WHERE id = ?",
-        )
-        .bind(bound_run_id)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten();
+        let project_id: Option<String> =
+            sqlx::query_scalar("SELECT project_id FROM runs WHERE id = ?")
+                .bind(bound_run_id)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten();
         match project_id {
             Some(pid) => crate::remote::tool_perms::request(
                 app,
@@ -763,7 +810,11 @@ pub fn parse_saved_prompts(raw: &str) -> Vec<SavedPromptInfo> {
         .enumerate()
         .filter_map(|(i, item)| {
             let body = item.get("body")?.as_str()?.to_string();
-            let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let title = item
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             if title.trim().is_empty() && body.trim().is_empty() {
                 return None;
             }
@@ -786,7 +837,9 @@ pub async fn send_saved_prompt_list(
     out: &OutboundTx,
     seq: &SeqCounter,
 ) {
-    let raw = crate::remote::get_setting(db, "saved_prompts").await.unwrap_or_default();
+    let raw = crate::remote::get_setting(db, "saved_prompts")
+        .await
+        .unwrap_or_default();
     let payload = StreamPayload::SavedPromptList {
         prompts: parse_saved_prompts(&raw),
     };
@@ -926,7 +979,11 @@ pub async fn send_plan_usage_frame(
 
 /// The `plan_usage` frame for the run `bound_run_id`: the default account
 /// (legacy fields), every managed account, and Codex — each with both windows.
-pub(crate) async fn plan_usage_payload(db: &Db, bound_run_id: &str, refreshing: bool) -> StreamPayload {
+pub(crate) async fn plan_usage_payload(
+    db: &Db,
+    bound_run_id: &str,
+    refreshing: bool,
+) -> StreamPayload {
     // Every run's next turn executes on the current default account (Settings),
     // so that is the row that matters right now.
     let _ = bound_run_id;
@@ -1108,9 +1165,10 @@ pub async fn send_project_file_list(
         Some(root) => {
             // The walk is blocking I/O; git runs as a child with a deadline.
             let walk_root = root.clone();
-            let (files, dirs) = tokio::task::spawn_blocking(move || list_project_entries(&walk_root))
-                .await
-                .unwrap_or_default();
+            let (files, dirs) =
+                tokio::task::spawn_blocking(move || list_project_entries(&walk_root))
+                    .await
+                    .unwrap_or_default();
             let status = git_status(&root).await;
             (files, dirs, status)
         }
@@ -1153,7 +1211,9 @@ fn list_project_entries(root: &str) -> (Vec<String>, Vec<String>) {
                 continue; // skip .git / .devdy / dotfiles
             }
             let Ok(ft) = entry.file_type() else { continue };
-            let Ok(rel) = path.strip_prefix(&root_path) else { continue };
+            let Ok(rel) = path.strip_prefix(&root_path) else {
+                continue;
+            };
             let rel = rel.to_string_lossy().to_string();
             if ft.is_dir() {
                 if dirs.len() < PROJECT_FILES_MAX {
@@ -1176,7 +1236,11 @@ const GIT_STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5
 
 /// A `git` command for a read-only probe of `root`: no credential helper, no
 /// fsmonitor, no prompt, no optional locks. Killed after `timeout` (`None`).
-pub(crate) async fn git_probe(root: &str, args: &[&str], timeout: std::time::Duration) -> Option<String> {
+pub(crate) async fn git_probe(
+    root: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Option<String> {
     let child = tokio::process::Command::new("git")
         .args(args)
         .current_dir(root)
@@ -1194,8 +1258,13 @@ pub(crate) async fn git_probe(root: &str, args: &[&str], timeout: std::time::Dur
         .spawn()
         .ok()?;
     // On timeout the future (and with it the child) is dropped: killed.
-    let out = tokio::time::timeout(timeout, child.wait_with_output()).await.ok()?.ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let out = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Run `git status --porcelain` in `root` and return a path → status-char map
@@ -1207,10 +1276,21 @@ async fn git_status(root: &str) -> Option<std::collections::HashMap<String, Stri
     let deadline = tokio::time::Instant::now() + GIT_STATUS_TIMEOUT;
     let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
     let prefix = git_probe(root, &["rev-parse", "--show-prefix"], left()).await?;
-    let args = ["status", "--porcelain", "-z", "--untracked-files=normal", "--", "."];
+    let args = [
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=normal",
+        "--",
+        ".",
+    ];
     let stdout = git_probe(root, &args, left()).await?;
     let map = parse_porcelain_z(&stdout, prefix.trim_end_matches(['\n', '\r']));
-    if map.is_empty() { None } else { Some(map) }
+    if map.is_empty() {
+        None
+    } else {
+        Some(map)
+    }
 }
 
 /// Parse `git status --porcelain -z` output. Entries are NUL-separated
@@ -1232,7 +1312,9 @@ fn parse_porcelain_z(stdout: &str, prefix: &str) -> std::collections::HashMap<St
             // Skip the old path that follows a rename / copy.
             entries.next();
         }
-        let Some(path) = entry[3..].strip_prefix(prefix) else { continue };
+        let Some(path) = entry[3..].strip_prefix(prefix) else {
+            continue;
+        };
         if !path.is_empty() {
             map.insert(path.to_string(), status_code(x, y).to_string());
         }
@@ -1243,10 +1325,18 @@ fn parse_porcelain_z(stdout: &str, prefix: &str) -> std::collections::HashMap<St
 /// Collapse the two-character `git status --porcelain` XY code into a single
 /// display character: `D`elete > `R`ename > `A`dd > `M`odify > `?` untracked.
 fn status_code(x: char, y: char) -> char {
-    if x == 'D' || y == 'D' { return 'D'; }
-    if x == 'R' || x == 'C' { return 'R'; }
-    if x == 'A' { return 'A'; }
-    if x == 'M' || y == 'M' { return 'M'; }
+    if x == 'D' || y == 'D' {
+        return 'D';
+    }
+    if x == 'R' || x == 'C' {
+        return 'R';
+    }
+    if x == 'A' {
+        return 'A';
+    }
+    if x == 'M' || y == 'M' {
+        return 'M';
+    }
     '?'
 }
 
@@ -1281,8 +1371,16 @@ pub async fn build_project_list(db: &Db, with_links: bool) -> Vec<ProjectInfo> {
     .fetch_all(db)
     .await
     .unwrap_or_default();
-    let mut servers = if with_links { project_server_links(db).await } else { HashMap::new() };
-    let conflicts = if with_links { crate::remote::projects_admin::conflict_counts(db).await } else { HashMap::new() };
+    let mut servers = if with_links {
+        project_server_links(db).await
+    } else {
+        HashMap::new()
+    };
+    let conflicts = if with_links {
+        crate::remote::projects_admin::conflict_counts(db).await
+    } else {
+        HashMap::new()
+    };
     rows.into_iter()
         .map(|r| {
             let id: String = r.get("id");
@@ -1338,12 +1436,14 @@ async fn project_server_links(db: &Db) -> HashMap<String, Vec<ServerLink>> {
     .unwrap_or_default();
     let mut out: HashMap<String, Vec<ServerLink>> = HashMap::new();
     for r in rows {
-        out.entry(r.get("project_id")).or_default().push(ServerLink {
-            id: r.get("id"),
-            label: r.get("label"),
-            role: r.get("role"),
-            status: r.get("status"),
-        });
+        out.entry(r.get("project_id"))
+            .or_default()
+            .push(ServerLink {
+                id: r.get("id"),
+                label: r.get("label"),
+                role: r.get("role"),
+                status: r.get("status"),
+            });
     }
     out
 }
@@ -1642,9 +1742,14 @@ fn split_records(buf: &[u8], base: u64) -> Vec<LogRecord> {
         if *b != b'\n' {
             continue;
         }
-        let text = String::from_utf8_lossy(&buf[s..i]).trim_end_matches('\r').to_string();
+        let text = String::from_utf8_lossy(&buf[s..i])
+            .trim_end_matches('\r')
+            .to_string();
         if !text.trim().is_empty() {
-            out.push(LogRecord { start: base + s as u64, text });
+            out.push(LogRecord {
+                start: base + s as u64,
+                text,
+            });
         }
         s = i + 1;
     }
@@ -1696,7 +1801,11 @@ fn oversize_record(f: &mut std::fs::File, start: u64, end: u64) -> std::io::Resu
 /// about what it ships. When even the record ending at `before` does not fit,
 /// it alone comes back as an [`oversize_record`] placeholder (its true start
 /// still anchors the next page). Oldest first.
-fn read_records_before(f: &mut std::fs::File, before: u64, limit: usize) -> std::io::Result<Vec<LogRecord>> {
+fn read_records_before(
+    f: &mut std::fs::File,
+    before: u64,
+    limit: usize,
+) -> std::io::Result<Vec<LogRecord>> {
     use std::io::{Read, Seek, SeekFrom};
     let mut chunks: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
     let mut region_start = before;
@@ -1713,7 +1822,11 @@ fn read_records_before(f: &mut std::fs::File, before: u64, limit: usize) -> std:
         chunks.push_front(chunk);
         region_start = from;
         // The oldest newline closes a record whose head is still unread.
-        let whole = if region_start == 0 { newlines } else { newlines.saturating_sub(1) };
+        let whole = if region_start == 0 {
+            newlines
+        } else {
+            newlines.saturating_sub(1)
+        };
         if whole >= limit {
             break;
         }
@@ -1726,7 +1839,8 @@ fn read_records_before(f: &mut std::fs::File, before: u64, limit: usize) -> std:
         // Only the newline ending the record at `before` was read: that
         // record is bigger than the cap — unless the read stopped exactly on
         // its start.
-        let only_last = buf.iter().rposition(|b| *b == b'\n') == buf.iter().position(|b| *b == b'\n');
+        let only_last =
+            buf.iter().rposition(|b| *b == b'\n') == buf.iter().position(|b| *b == b'\n');
         if only_last && !is_record_boundary(f, region_start) {
             let start = record_start_before(f, region_start)?;
             let text = oversize_record(f, start, before)?;
@@ -1734,7 +1848,10 @@ fn read_records_before(f: &mut std::fs::File, before: u64, limit: usize) -> std:
         }
         if !is_record_boundary(f, region_start) {
             // Drop the partial head record.
-            let cut = buf.iter().position(|b| *b == b'\n').map_or(buf.len(), |i| i + 1);
+            let cut = buf
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(buf.len(), |i| i + 1);
             buf.drain(..cut);
             region_start += cut as u64;
         }
@@ -1827,7 +1944,8 @@ fn read_records_after(
 ) -> std::io::Result<(Vec<LogRecord>, Vec<u64>, u64)> {
     use std::io::{BufRead, Read, Seek, SeekFrom};
     f.seek(SeekFrom::Start(from))?;
-    let mut reader = std::io::BufReader::with_capacity(PAGE_SCAN_CHUNK, &mut *f).take(stop.saturating_sub(from));
+    let mut reader =
+        std::io::BufReader::with_capacity(PAGE_SCAN_CHUNK, &mut *f).take(stop.saturating_sub(from));
     let mut recs: Vec<LogRecord> = Vec::new();
     // Where each kept record ends (so the page can stop after any of them).
     let mut ends: Vec<u64> = Vec::new();
@@ -1837,7 +1955,9 @@ fn read_records_after(
     while pos < stop && recs.len() < limit {
         buf.clear();
         let room = PAGE_SCAN_RAW_BYTES.saturating_sub(held);
-        let n = (&mut reader).take(room as u64 + 1).read_until(b'\n', &mut buf)?;
+        let n = (&mut reader)
+            .take(room as u64 + 1)
+            .read_until(b'\n', &mut buf)?;
         if n == 0 {
             break;
         }
@@ -1855,7 +1975,9 @@ fn read_records_after(
         held += n;
         let start = pos;
         pos += n as u64;
-        let text = String::from_utf8_lossy(&buf[..n - 1]).trim_end_matches('\r').to_string();
+        let text = String::from_utf8_lossy(&buf[..n - 1])
+            .trim_end_matches('\r')
+            .to_string();
         if text.trim().is_empty() {
             // Blank: skipped, but the read moves past it.
             if let Some(last) = ends.last_mut() {
@@ -1916,13 +2038,20 @@ pub(crate) fn read_history_page(
     q: &crate::remote::protocol::HistoryCursor,
 ) -> std::io::Result<HistoryPageData> {
     use std::io::{Read, Seek, SeekFrom};
-    let limit = q.limit.map_or(PAGE_DEFAULT_LINES, |l| l as usize).clamp(1, REPLAY_MAX_LINES);
+    let limit = q
+        .limit
+        .map_or(PAGE_DEFAULT_LINES, |l| l as usize)
+        .clamp(1, REPLAY_MAX_LINES);
     let wants_cursor = q.after.is_some() || q.before.is_some() || q.from.is_some();
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
         // No log (yet): an empty tail, which also clears a stale cache.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(HistoryPageData { mode: "tail", reset: wants_cursor, ..Default::default() });
+            return Ok(HistoryPageData {
+                mode: "tail",
+                reset: wants_cursor,
+                ..Default::default()
+            });
         }
         Err(e) => return Err(e),
     };
@@ -1947,8 +2076,10 @@ pub(crate) fn read_history_page(
             let mut buf = vec![0u8; (eof - after) as usize];
             f.seek(SeekFrom::Start(after))?;
             f.read_exact(&mut buf)?;
-            let lines: Vec<String> =
-                split_records(&buf, after).iter().map(|r| slim_replay_line(&r.text)).collect();
+            let lines: Vec<String> = split_records(&buf, after)
+                .iter()
+                .map(|r| slim_replay_line(&r.text))
+                .collect();
             let bytes: usize = lines.iter().map(String::len).sum();
             if lines.len() <= REPLAY_MAX_LINES && bytes <= REPLAY_MAX_BYTES {
                 return Ok(HistoryPageData {
@@ -1996,9 +2127,25 @@ pub async fn replay_history_page(
     let page = tokio::task::spawn_blocking(move || read_history_page(&path, &query))
         .await
         .ok()
-        .and_then(|r| r.map_err(|e| tracing::debug!(event = "remote_history_page_failed", error = %e)).ok())
-        .unwrap_or(HistoryPageData { mode: "tail", ..Default::default() });
-    let HistoryPageData { mode, lines, start, end, has_older, has_newer, log_id, reset, preamble } = page;
+        .and_then(|r| {
+            r.map_err(|e| tracing::debug!(event = "remote_history_page_failed", error = %e))
+                .ok()
+        })
+        .unwrap_or(HistoryPageData {
+            mode: "tail",
+            ..Default::default()
+        });
+    let HistoryPageData {
+        mode,
+        lines,
+        start,
+        end,
+        has_older,
+        has_newer,
+        log_id,
+        reset,
+        preamble,
+    } = page;
     let total = lines.len();
     let mut batches = batch_replay_lines(lines);
     if batches.is_empty() {
@@ -2033,13 +2180,27 @@ pub async fn replay_history_page(
 mod tests {
     #[test]
     fn porcelain_z_maps_paths_relative_to_the_project() {
-        let out = " M app/src/a.ts\0A  app/b.ts\0R  app/new.ts\0app/old.ts\0?? app/tmp/\0 D other/c.ts\0";
+        let out =
+            " M app/src/a.ts\0A  app/b.ts\0R  app/new.ts\0app/old.ts\0?? app/tmp/\0 D other/c.ts\0";
         let map = super::parse_porcelain_z(out, "app/");
         let mut got: Vec<_> = map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         got.sort();
-        assert_eq!(got, vec![("b.ts", "A"), ("new.ts", "R"), ("src/a.ts", "M"), ("tmp/", "?")]);
+        assert_eq!(
+            got,
+            vec![
+                ("b.ts", "A"),
+                ("new.ts", "R"),
+                ("src/a.ts", "M"),
+                ("tmp/", "?")
+            ]
+        );
         // At the repository top nothing is stripped.
-        assert_eq!(super::parse_porcelain_z(" D other/c.ts\0", "").get("other/c.ts").map(String::as_str), Some("D"));
+        assert_eq!(
+            super::parse_porcelain_z(" D other/c.ts\0", "")
+                .get("other/c.ts")
+                .map(String::as_str),
+            Some("D")
+        );
     }
 
     /// The exact `project_file_list` frame the web parses; the same JSON is
@@ -2051,7 +2212,11 @@ mod tests {
             run_id: "r1".into(),
             files: vec!["src/a.ts".into(), "README.md".into()],
             dirs: vec!["src".into(), "empty".into()],
-            file_git_status: Some([("src/a.ts".to_string(), "M".to_string())].into_iter().collect()),
+            file_git_status: Some(
+                [("src/a.ts".to_string(), "M".to_string())]
+                    .into_iter()
+                    .collect(),
+            ),
         };
         assert_eq!(
             serde_json::to_value(&payload).unwrap(),
@@ -2064,8 +2229,16 @@ mod tests {
             })
         );
         // A clean tree (or an older Host) leaves the map out entirely.
-        let clean = StreamPayload::ProjectFileList { run_id: "r1".into(), files: vec![], dirs: vec![], file_git_status: None };
-        assert!(serde_json::to_value(&clean).unwrap().get("file_git_status").is_none());
+        let clean = StreamPayload::ProjectFileList {
+            run_id: "r1".into(),
+            files: vec![],
+            dirs: vec![],
+            file_git_status: None,
+        };
+        assert!(serde_json::to_value(&clean)
+            .unwrap()
+            .get("file_git_status")
+            .is_none());
     }
 
     #[test]
@@ -2080,8 +2253,18 @@ mod tests {
         files.sort();
         dirs.sort();
         let _ = std::fs::remove_dir_all(&base);
-        assert_eq!(files, vec!["README.md".to_string(), "src/deep/a.rs".to_string()]);
-        assert_eq!(dirs, vec!["empty".to_string(), "src".to_string(), "src/deep".to_string()]);
+        assert_eq!(
+            files,
+            vec!["README.md".to_string(), "src/deep/a.rs".to_string()]
+        );
+        assert_eq!(
+            dirs,
+            vec![
+                "empty".to_string(),
+                "src".to_string(),
+                "src/deep".to_string()
+            ]
+        );
     }
 
     #[tokio::test]
@@ -2089,9 +2272,23 @@ mod tests {
         let dir = std::env::temp_dir();
         let started = std::time::Instant::now();
         // `git --version` answers at once; a zero deadline still gives up.
-        assert_eq!(super::git_probe(dir.to_str().unwrap(), &["--version"], std::time::Duration::ZERO).await, None);
+        assert_eq!(
+            super::git_probe(
+                dir.to_str().unwrap(),
+                &["--version"],
+                std::time::Duration::ZERO
+            )
+            .await,
+            None
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
-        assert!(super::git_probe(dir.to_str().unwrap(), &["--version"], std::time::Duration::from_secs(5)).await.is_some());
+        assert!(super::git_probe(
+            dir.to_str().unwrap(),
+            &["--version"],
+            std::time::Duration::from_secs(5)
+        )
+        .await
+        .is_some());
     }
 
     #[test]
@@ -2121,7 +2318,10 @@ mod tests {
     use std::io::Write;
 
     fn stored(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -2132,7 +2332,10 @@ mod tests {
             ("tahoe_tone", "paper"),
             ("tahoe_softness", "-2"),
             ("increase_contrast", "on"),
-            ("appearance_schedule", r#"[{"start":"08:00","mode":"light","tone":"cool","softness":1}]"#),
+            (
+                "appearance_schedule",
+                r#"[{"start":"08:00","mode":"light","tone":"cool","softness":1}]"#,
+            ),
             ("reduce_transparency", "off"),
             ("github_token_ref", "not-mirrored"),
         ]));
@@ -2174,17 +2377,27 @@ mod tests {
         let empty = serde_json::to_value(appearance_payload(&HashMap::new())).unwrap();
         assert_eq!(empty["theme"], "system");
         assert!(empty.get("schedule").is_none());
-        let object = appearance_payload(&stored(&[("appearance_schedule", r#"{"start":"08:00"}"#)]));
-        assert!(serde_json::to_value(object).unwrap().get("schedule").is_none());
+        let object =
+            appearance_payload(&stored(&[("appearance_schedule", r#"{"start":"08:00"}"#)]));
+        assert!(serde_json::to_value(object)
+            .unwrap()
+            .get("schedule")
+            .is_none());
     }
 
     #[test]
     fn appearance_frame_stays_readable_by_old_and_new_ends() {
         // What an older Host sends still parses (the new fields are optional)…
         let old: StreamPayload =
-            serde_json::from_str(r#"{"kind":"appearance","theme":"dark","color_theme":"tahoe"}"#).unwrap();
+            serde_json::from_str(r#"{"kind":"appearance","theme":"dark","color_theme":"tahoe"}"#)
+                .unwrap();
         match old {
-            StreamPayload::Appearance { theme, tone, schedule, .. } => {
+            StreamPayload::Appearance {
+                theme,
+                tone,
+                schedule,
+                ..
+            } => {
                 assert_eq!(theme, "dark");
                 assert!(tone.is_none() && schedule.is_none());
             }
@@ -2197,7 +2410,14 @@ mod tests {
 
     #[test]
     fn appearance_keys_are_the_ones_the_frame_reads() {
-        for key in ["theme", "tahoe_tone", "tahoe_softness", "increase_contrast", "appearance_schedule", "reduce_transparency"] {
+        for key in [
+            "theme",
+            "tahoe_tone",
+            "tahoe_softness",
+            "increase_contrast",
+            "appearance_schedule",
+            "reduce_transparency",
+        ] {
             assert!(APPEARANCE_SETTING_KEYS.contains(&key), "{key}");
         }
         // The desktop rewrites its window colors on every apply: not a look change.
@@ -2207,8 +2427,12 @@ mod tests {
     #[tokio::test]
     async fn appearance_reads_the_stored_settings() {
         let db = list_db().await;
-        crate::commands::settings::set_setting(&db, "tahoe_tone", "cool").await.unwrap();
-        crate::commands::settings::set_setting(&db, "theme", "dark").await.unwrap();
+        crate::commands::settings::set_setting(&db, "tahoe_tone", "cool")
+            .await
+            .unwrap();
+        crate::commands::settings::set_setting(&db, "theme", "dark")
+            .await
+            .unwrap();
         let v = serde_json::to_value(appearance_payload(&stored_appearance(&db).await)).unwrap();
         assert_eq!(v["tone"], "cool");
         assert_eq!(v["theme"], "dark");
@@ -2256,7 +2480,14 @@ mod tests {
             .unwrap();
     }
 
-    async fn add_run(db: &Db, id: &str, project: &str, activity: &str, pinned: bool, conductor: Option<&str>) {
+    async fn add_run(
+        db: &Db,
+        id: &str,
+        project: &str,
+        activity: &str,
+        pinned: bool,
+        conductor: Option<&str>,
+    ) {
         sqlx::query(
             "INSERT INTO runs (id, project_id, type, created_at, last_activity_at, pinned, conductor_run_id)
              VALUES (?, ?, 'session', '2026-01-01', ?, ?, ?)",
@@ -2285,7 +2516,10 @@ mod tests {
             assert_eq!(set_run_pinned_db(&db, id, true).await.unwrap(), 1);
         }
         let ids = |runs: Vec<RunInfo>| runs.into_iter().map(|r| r.id).collect::<Vec<_>>();
-        assert_eq!(ids(build_run_list(&db, None, &HashSet::new()).await), ["a", "c", "b", "d"]);
+        assert_eq!(
+            ids(build_run_list(&db, None, &HashSet::new()).await),
+            ["a", "c", "b", "d"]
+        );
 
         // Activity on a pinned run does not move it.
         sqlx::query("UPDATE runs SET last_activity_at = '2026-09-09' WHERE id = 'b'")
@@ -2294,13 +2528,21 @@ mod tests {
             .unwrap();
         // Re-pinning keeps the place.
         set_run_pinned_db(&db, "a", true).await.unwrap();
-        assert_eq!(ids(build_run_list(&db, None, &HashSet::new()).await), ["a", "c", "b", "d"]);
+        assert_eq!(
+            ids(build_run_list(&db, None, &HashSet::new()).await),
+            ["a", "c", "b", "d"]
+        );
 
         // Drag: b to the top, unpinned d dropped in the middle gets pinned;
         // c (left out) keeps its pin after the listed ones.
-        reorder_pinned_runs_db(&db, "p", &["b".into(), "d".into(), "a".into()]).await.unwrap();
+        reorder_pinned_runs_db(&db, "p", &["b".into(), "d".into(), "a".into()])
+            .await
+            .unwrap();
         let runs = build_run_list(&db, None, &HashSet::new()).await;
-        assert_eq!(runs.iter().map(|r| r.pin_order).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert_eq!(
+            runs.iter().map(|r| r.pin_order).collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
         assert_eq!(ids(runs), ["b", "d", "a", "c"]);
 
         // Unpin drops back into the activity order.
@@ -2344,10 +2586,12 @@ mod tests {
         .unwrap();
         add_run(&db, "pr", "p", "2026-02-01", false, None).await;
         add_run(&db, "plain", "p", "2026-01-02", false, None).await;
-        sqlx::query("UPDATE runs SET type = 'review_pr', ref_number = 12, repo_id = 'repo' WHERE id = 'pr'")
-            .execute(&db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE runs SET type = 'review_pr', ref_number = 12, repo_id = 'repo' WHERE id = 'pr'",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
         let runs = build_run_list(&db, None, &HashSet::new()).await;
         let url = |id: &str| runs.iter().find(|r| r.id == id).unwrap().web_url.clone();
         assert_eq!(url("pr").as_deref(), Some("https://github.com/o/r/pull/12"));
@@ -2355,7 +2599,12 @@ mod tests {
     }
 
     async fn set_status(db: &Db, id: &str, status: &str) {
-        sqlx::query("UPDATE runs SET status = ? WHERE id = ?").bind(status).bind(id).execute(db).await.unwrap();
+        sqlx::query("UPDATE runs SET status = ? WHERE id = ?")
+            .bind(status)
+            .bind(id)
+            .execute(db)
+            .await
+            .unwrap();
     }
 
     #[test]
@@ -2376,7 +2625,13 @@ mod tests {
     async fn run_list_marks_only_registry_runs_live() {
         let db = list_db().await;
         add_project(&db, "p", "proj", 0).await;
-        for (id, status) in [("on", "running"), ("stale", "running"), ("prep", "fetched"), ("cond", "done"), ("fin", "done")] {
+        for (id, status) in [
+            ("on", "running"),
+            ("stale", "running"),
+            ("prep", "fetched"),
+            ("cond", "done"),
+            ("fin", "done"),
+        ] {
             add_run(&db, id, "p", "2026-01-01", false, None).await;
             set_status(&db, id, status).await;
         }
@@ -2407,10 +2662,17 @@ mod tests {
         add_project(&db, "p", "proj", 0).await;
         add_run(&db, "cond", "p", "2026-01-01", false, None).await;
         set_status(&db, "cond", "done").await;
-        sqlx::query("UPDATE runs SET role = 'conductor' WHERE id = 'cond'").execute(&db).await.unwrap();
+        sqlx::query("UPDATE runs SET role = 'conductor' WHERE id = 'cond'")
+            .execute(&db)
+            .await
+            .unwrap();
         for id in ["w_live", "w_stale", "w_done"] {
             add_run(&db, id, "p", "2026-01-01", false, Some("cond")).await;
-            sqlx::query("UPDATE runs SET role = 'worker' WHERE id = ?").bind(id).execute(&db).await.unwrap();
+            sqlx::query("UPDATE runs SET role = 'worker' WHERE id = ?")
+                .bind(id)
+                .execute(&db)
+                .await
+                .unwrap();
         }
         set_status(&db, "w_live", "running").await;
         set_status(&db, "w_stale", "running").await;
@@ -2420,7 +2682,10 @@ mod tests {
         let workers = build_live_workers(&db, &live).await;
         // Only a running worker with a live sidecar; a left-over `running` row
         // and a finished one are not on the Dashboard.
-        assert_eq!(workers.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["w_live"]);
+        assert_eq!(
+            workers.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(),
+            ["w_live"]
+        );
         assert_eq!(workers[0].conductor_run_id.as_deref(), Some("cond"));
         assert_eq!(workers[0].role.as_deref(), Some("worker"));
         assert!(workers[0].live);
@@ -2428,14 +2693,24 @@ mod tests {
 
         // The conductor row says what it is; workers stay out of `runs`.
         let runs = build_run_list(&db, None, &live).await;
-        assert_eq!(runs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["cond"]);
+        assert_eq!(
+            runs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["cond"]
+        );
         assert_eq!(runs[0].role.as_deref(), Some("conductor"));
         assert_eq!(runs[0].conductor_run_id, None);
 
         let v = serde_json::to_value(StreamPayload::RunList { runs, workers }).unwrap();
         assert_eq!(v["workers"][0]["conductor_run_id"], "cond");
-        let v = serde_json::to_value(StreamPayload::RunList { runs: vec![], workers: vec![] }).unwrap();
-        assert!(v.get("workers").is_none(), "no workers: the frame an older Host sends");
+        let v = serde_json::to_value(StreamPayload::RunList {
+            runs: vec![],
+            workers: vec![],
+        })
+        .unwrap();
+        assert!(
+            v.get("workers").is_none(),
+            "no workers: the frame an older Host sends"
+        );
     }
 
     #[test]
@@ -2479,8 +2754,15 @@ mod tests {
         add_project(&db, "quiet", "quiet", 1).await;
         add_run(&db, "quiet_run", "quiet", "2025-01-01", false, None).await;
         for i in 0..RUN_LIST_PER_PROJECT_MAX + 5 {
-            add_run(&db, &format!("b{i:03}"), "busy", &format!("2026-01-01T00:{:02}:{:02}", i / 60, i % 60), false, None)
-                .await;
+            add_run(
+                &db,
+                &format!("b{i:03}"),
+                "busy",
+                &format!("2026-01-01T00:{:02}:{:02}", i / 60, i % 60),
+                false,
+                None,
+            )
+            .await;
         }
         // A pinned run is never the one cut, however old.
         add_run(&db, "busy_pinned", "busy", "2020-01-01", true, None).await;
@@ -2546,7 +2828,10 @@ mod tests {
         let plain = build_project_list(&db, false).await;
         assert!(plain.iter().all(|p| p.links.is_none()));
         let v = serde_json::to_value(&plain).unwrap();
-        assert!(v[0].get("links").is_none(), "no links without the data screens");
+        assert!(
+            v[0].get("links").is_none(),
+            "no links without the data screens"
+        );
 
         let projects = build_project_list(&db, true).await;
         let v = serde_json::to_value(&projects).unwrap();
@@ -2567,7 +2852,10 @@ mod tests {
         // A project with nothing linked carries an empty block.
         assert_eq!(v[1]["links"], serde_json::json!({}));
         let text = v.to_string();
-        assert!(!text.contains("SECRET"), "account / server config leaked: {text}");
+        assert!(
+            !text.contains("SECRET"),
+            "account / server config leaked: {text}"
+        );
         // Account ids are internal to the Host: never on this auto-pushed list.
         for id in ["\"g1\"", "\"g2\"", "\"l1\"", "\"a1\"", "\"z1\"", "\"cf1\""] {
             assert!(!text.contains(id), "account id {id} leaked: {text}");
@@ -2581,7 +2869,13 @@ mod tests {
             run_id: "r_1".to_string(),
             request_id: "p_1".to_string(),
         });
-        let StreamPayload::PermissionResolved { run_id, request_id, accepted, reason, .. } = payload
+        let StreamPayload::PermissionResolved {
+            run_id,
+            request_id,
+            accepted,
+            reason,
+            ..
+        } = payload
         else {
             panic!("expected permission_resolved");
         };
@@ -2659,9 +2953,7 @@ mod tests {
         let (tx, mut rx) = crate::remote::outbound::channel();
         let seq = SeqCounter::default();
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let sent = rt.block_on(replay_history(
-            &host, "rm_1", "r_1", &path, &tx, &seq,
-        ));
+        let sent = rt.block_on(replay_history(&host, "rm_1", "r_1", &path, &tx, &seq));
         drop(tx);
         let _ = std::fs::remove_file(&path);
 
@@ -2790,7 +3082,11 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&got[0]).unwrap();
         let s = v["message"]["content"][0]["content"].as_str().unwrap();
         assert!(s.starts_with(&"x".repeat(REPLAY_MAX_STRING)));
-        assert!(s.ends_with("…[truncated 1234 bytes]"), "{}", &s[s.len() - 40..]);
+        assert!(
+            s.ends_with("…[truncated 1234 bytes]"),
+            "{}",
+            &s[s.len() - 40..]
+        );
 
         let dropped = raw_line.len() - REPLAY_MAX_STRING;
         assert!(got[1].starts_with("not json "));
@@ -2819,7 +3115,10 @@ mod tests {
         assert_eq!(got.len(), sent);
         let bytes: usize = got.iter().map(String::len).sum();
         assert!(bytes <= REPLAY_MAX_BYTES, "within budget: {bytes}");
-        assert!(bytes + lines[0].len() > REPLAY_MAX_BYTES, "budget used fully");
+        assert!(
+            bytes + lines[0].len() > REPLAY_MAX_BYTES,
+            "budget used fully"
+        );
         // The tail is kept, in order.
         assert_eq!(got.last(), lines.last());
         assert_eq!(got[..], lines[lines.len() - sent..]);
@@ -2868,7 +3167,9 @@ mod tests {
     }
 
     fn numbered(n: usize) -> String {
-        (0..n).map(|i| format!("{{\"type\":\"x\",\"i\":{i}}}\n")).collect()
+        (0..n)
+            .map(|i| format!("{{\"type\":\"x\",\"i\":{i}}}\n"))
+            .collect()
     }
 
     fn page(path: &std::path::Path, q: HistoryCursor) -> HistoryPageData {
@@ -2876,7 +3177,10 @@ mod tests {
     }
 
     fn lim(n: u32) -> HistoryCursor {
-        HistoryCursor { limit: Some(n), ..Default::default() }
+        HistoryCursor {
+            limit: Some(n),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -2890,14 +3194,22 @@ mod tests {
         assert_eq!(tail.end, body.len() as u64);
         assert!(tail.has_older);
         // A tail that starts past `system.init` still ships the head record.
-        assert!(tail.preamble.as_deref().is_some_and(|p| p.contains("\"i\":0")));
+        assert!(tail
+            .preamble
+            .as_deref()
+            .is_some_and(|p| p.contains("\"i\":0")));
 
         let mut all = tail.lines.clone();
         let mut before = tail.start;
         while before > 0 {
             let p = page(
                 &path,
-                HistoryCursor { before: Some(before), limit: Some(10), log_id: Some(tail.log_id.clone()), ..Default::default() },
+                HistoryCursor {
+                    before: Some(before),
+                    limit: Some(10),
+                    log_id: Some(tail.log_id.clone()),
+                    ..Default::default()
+                },
             );
             assert_eq!(p.mode, "before");
             assert!(!p.reset);
@@ -2920,12 +3232,23 @@ mod tests {
         assert!(!first.has_older);
         assert_eq!(first.lines.len(), 5);
         // Two new records plus one still being written.
-        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-        write!(f, "{{\"type\":\"x\",\"i\":5}}\n{{\"type\":\"x\",\"i\":6}}\n{{\"type\":\"x\",\"i").unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        write!(
+            f,
+            "{{\"type\":\"x\",\"i\":5}}\n{{\"type\":\"x\",\"i\":6}}\n{{\"type\":\"x\",\"i"
+        )
+        .unwrap();
         drop(f);
         let next = page(
             &path,
-            HistoryCursor { after: Some(first.end), log_id: Some(first.log_id.clone()), ..Default::default() },
+            HistoryCursor {
+                after: Some(first.end),
+                log_id: Some(first.log_id.clone()),
+                ..Default::default()
+            },
         );
         assert_eq!(next.mode, "after");
         assert!(!next.reset);
@@ -2935,7 +3258,11 @@ mod tests {
         // Nothing new since: an empty page at the same cursor.
         let none = page(
             &path,
-            HistoryCursor { after: Some(next.end), log_id: Some(first.log_id.clone()), ..Default::default() },
+            HistoryCursor {
+                after: Some(next.end),
+                log_id: Some(first.log_id.clone()),
+                ..Default::default()
+            },
         );
         assert!(none.lines.is_empty());
         assert_eq!(none.end, next.end);
@@ -2950,22 +3277,44 @@ mod tests {
         std::fs::write(&path, "{\"type\":\"y\"}\n{\"type\":\"y\",\"n\":2}\n").unwrap();
         let p = page(
             &path,
-            HistoryCursor { after: Some(13), log_id: Some(first.log_id.clone()), ..Default::default() },
+            HistoryCursor {
+                after: Some(13),
+                log_id: Some(first.log_id.clone()),
+                ..Default::default()
+            },
         );
         assert!(p.reset);
         assert_eq!(p.mode, "tail");
         assert_eq!(p.lines.len(), 2);
         // Past the end, or not on a record boundary.
         for q in [
-            HistoryCursor { after: Some(10_000), log_id: Some(p.log_id.clone()), ..Default::default() },
-            HistoryCursor { after: Some(3), log_id: Some(p.log_id.clone()), ..Default::default() },
-            HistoryCursor { before: Some(3), log_id: Some(p.log_id.clone()), ..Default::default() },
+            HistoryCursor {
+                after: Some(10_000),
+                log_id: Some(p.log_id.clone()),
+                ..Default::default()
+            },
+            HistoryCursor {
+                after: Some(3),
+                log_id: Some(p.log_id.clone()),
+                ..Default::default()
+            },
+            HistoryCursor {
+                before: Some(3),
+                log_id: Some(p.log_id.clone()),
+                ..Default::default()
+            },
         ] {
             assert!(page(&path, q).reset);
         }
         // A missing log resets a cached view too.
         let _ = std::fs::remove_file(&path);
-        let gone = page(&path, HistoryCursor { after: Some(4), ..Default::default() });
+        let gone = page(
+            &path,
+            HistoryCursor {
+                after: Some(4),
+                ..Default::default()
+            },
+        );
         assert!(gone.reset && gone.lines.is_empty());
     }
 
@@ -2987,7 +3336,11 @@ mod tests {
         let path = write_log("page-slim", &body);
         let tail = page(&path, lim(100));
         let _ = std::fs::remove_file(&path);
-        assert!(tail.lines.last().unwrap().contains(REPLAY_IMAGE_PLACEHOLDER));
+        assert!(tail
+            .lines
+            .last()
+            .unwrap()
+            .contains(REPLAY_IMAGE_PLACEHOLDER));
         let bytes: usize = tail.lines.iter().map(String::len).sum();
         assert!(bytes <= PAGE_MAX_BYTES);
         assert!(tail.lines.len() < 31 && tail.has_older);
@@ -2997,10 +3350,18 @@ mod tests {
     }
 
     /// `read_records_before` on `path` from its end: (start, text) oldest first.
-    fn records_before(path: &std::path::Path, before: Option<u64>, limit: usize) -> Vec<(u64, String)> {
+    fn records_before(
+        path: &std::path::Path,
+        before: Option<u64>,
+        limit: usize,
+    ) -> Vec<(u64, String)> {
         let mut f = std::fs::File::open(path).unwrap();
         let end = before.unwrap_or_else(|| f.metadata().unwrap().len());
-        read_records_before(&mut f, end, limit).unwrap().into_iter().map(|r| (r.start, r.text)).collect()
+        read_records_before(&mut f, end, limit)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.start, r.text))
+            .collect()
     }
 
     #[test]
@@ -3046,7 +3407,10 @@ mod tests {
     #[test]
     fn an_oversize_record_comes_back_as_a_placeholder_with_its_true_start() {
         let head = numbered(3);
-        let huge = format!("{{\"type\":\"x\",\"s\":\"{}\"}}", "h".repeat(PAGE_SCAN_RAW_BYTES + 4096));
+        let huge = format!(
+            "{{\"type\":\"x\",\"s\":\"{}\"}}",
+            "h".repeat(PAGE_SCAN_RAW_BYTES + 4096)
+        );
         let body = format!("{head}{huge}\n{{\"type\":\"after\"}}\n");
         let path = write_log("recs-huge", &body);
         let huge_end = (head.len() + huge.len() + 1) as u64;
@@ -3057,7 +3421,12 @@ mod tests {
         // Paging past it: one placeholder, anchored where the record starts.
         let p = page(
             &path,
-            HistoryCursor { before: Some(tail.start), limit: Some(100), log_id: Some(tail.log_id.clone()), ..Default::default() },
+            HistoryCursor {
+                before: Some(tail.start),
+                limit: Some(100),
+                log_id: Some(tail.log_id.clone()),
+                ..Default::default()
+            },
         );
         assert!(!p.reset);
         assert_eq!(p.lines.len(), 1);
@@ -3065,12 +3434,21 @@ mod tests {
         let line = &p.lines[0];
         assert!(line.starts_with("{\"type\":\"x\",\"s\":\"hhh"));
         let kept = line.rfind('…').unwrap();
-        assert!(line.ends_with(&format!("…[truncated {} bytes]", huge.len() - kept)), "{}", &line[line.len() - 40..]);
+        assert!(
+            line.ends_with(&format!("…[truncated {} bytes]", huge.len() - kept)),
+            "{}",
+            &line[line.len() - 40..]
+        );
         assert!(line.len() < REPLAY_MAX_STRING);
         // …and the next page continues with what lies above it.
         let older = page(
             &path,
-            HistoryCursor { before: Some(p.start), limit: Some(100), log_id: Some(tail.log_id.clone()), ..Default::default() },
+            HistoryCursor {
+                before: Some(p.start),
+                limit: Some(100),
+                log_id: Some(tail.log_id.clone()),
+                ..Default::default()
+            },
         );
         assert_eq!(older.lines.len(), 3);
         assert_eq!((older.start, older.has_older), (0, false));
@@ -3099,7 +3477,13 @@ mod tests {
     }
 
     fn from(at: u64, until: Option<u64>, limit: u32, log_id: &str) -> HistoryCursor {
-        HistoryCursor { from: Some(at), until, limit: Some(limit), log_id: Some(log_id.into()), ..Default::default() }
+        HistoryCursor {
+            from: Some(at),
+            until,
+            limit: Some(limit),
+            log_id: Some(log_id.into()),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -3122,7 +3506,15 @@ mod tests {
         assert_eq!(mid.preamble, None);
 
         // Older from its start, newer from its end — contiguous both ways.
-        let older = page(&path, HistoryCursor { before: Some(mid.start), limit: Some(4), log_id: Some(id.clone()), ..Default::default() });
+        let older = page(
+            &path,
+            HistoryCursor {
+                before: Some(mid.start),
+                limit: Some(4),
+                log_id: Some(id.clone()),
+                ..Default::default()
+            },
+        );
         assert_eq!((older.start, older.end), (off(6), off(10)));
         let newer = page(&path, from(mid.end, None, 100, &id));
         assert_eq!(newer.lines.len(), 14);
@@ -3135,8 +3527,14 @@ mod tests {
         assert_eq!(up_to.lines.len(), 25 - 16);
         assert!(up_to.has_newer);
         // An `until` past the end (or before `from`) means the end.
-        assert_eq!(page(&path, from(mid.end, Some(1 << 40), 100, &id)).end, body.len() as u64);
-        assert_eq!(page(&path, from(mid.end, Some(1), 100, &id)).end, body.len() as u64);
+        assert_eq!(
+            page(&path, from(mid.end, Some(1 << 40), 100, &id)).end,
+            body.len() as u64
+        );
+        assert_eq!(
+            page(&path, from(mid.end, Some(1), 100, &id)).end,
+            body.len() as u64
+        );
 
         // A cursor off a record boundary, or from another log, resets to a tail.
         let bad = page(&path, from(off(10) + 1, None, 5, &id));
@@ -3151,7 +3549,10 @@ mod tests {
 
     #[test]
     fn a_from_page_skips_blank_lines_and_ships_an_oversize_first_record_alone() {
-        let huge = format!("{{\"type\":\"x\",\"s\":\"{}\"}}", "h".repeat(PAGE_SCAN_RAW_BYTES + 4096));
+        let huge = format!(
+            "{{\"type\":\"x\",\"s\":\"{}\"}}",
+            "h".repeat(PAGE_SCAN_RAW_BYTES + 4096)
+        );
         let body = format!("{{\"type\":\"a\"}}\n\n{huge}\n{{\"type\":\"b\"}}\n");
         let path = write_log("page-from-huge", &body);
         let id = page(&path, lim(1)).log_id;
@@ -3201,7 +3602,15 @@ mod tests {
         let (tx, mut rx) = crate::remote::outbound::channel();
         let seq = SeqCounter::default();
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let sent = rt.block_on(replay_history_page(&host, "rm_1", "r_1", &path, lim(400), &tx, &seq));
+        let sent = rt.block_on(replay_history_page(
+            &host,
+            "rm_1",
+            "r_1",
+            &path,
+            lim(400),
+            &tx,
+            &seq,
+        ));
         drop(tx);
         let _ = std::fs::remove_file(&path);
         assert_eq!(sent, 400);

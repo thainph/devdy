@@ -29,7 +29,10 @@ pub(super) struct HandoffSourceRun {
 
 /// Load a run and resolve its original input markdown so it can be re-run or
 /// handed off to another engine without re-fetching from GitHub.
-pub(super) async fn load_clonable_run(db: &sqlx::SqlitePool, run_id: &str) -> Result<ClonableRun, String> {
+pub(super) async fn load_clonable_run(
+    db: &sqlx::SqlitePool,
+    run_id: &str,
+) -> Result<ClonableRun, String> {
     use sqlx::Row;
 
     let row = sqlx::query(
@@ -286,11 +289,10 @@ pub async fn create_handoff_run_inner(
     // only hold a paged window of the conversation; reading from disk always
     // gives the complete history regardless of how much is loaded in memory.
     let log_path = crate::remote::forwarder::run_log_path(&src.project_path, &run_id);
-    let transcript = tokio::task::spawn_blocking(move || {
-        crate::remote::handoff::transcript_from_log(&log_path)
-    })
-    .await
-    .unwrap_or_default();
+    let transcript =
+        tokio::task::spawn_blocking(move || crate::remote::handoff::transcript_from_log(&log_path))
+            .await
+            .unwrap_or_default();
 
     let new_id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -385,7 +387,10 @@ pub async fn create_handoff_run_inner(
 /// drives it via `start_run` with the user's first message as the prompt
 /// (which also sets the run title).
 #[tauri::command]
-pub async fn create_session_run(db: State<'_, Db>, project_id: String) -> Result<RunRecord, String> {
+pub async fn create_session_run(
+    db: State<'_, Db>,
+    project_id: String,
+) -> Result<RunRecord, String> {
     create_session_run_inner(db.inner(), project_id).await
 }
 
@@ -527,7 +532,11 @@ pub async fn set_run_model_pin_inner(
 ///   conductor_run_id (worker), or is currently being launched.
 /// - `"invalid_engine"`: engine is not `"claude"` or `"codex"`.
 /// - `None`/`""` → the Settings `default_engine`.
-pub async fn set_run_engine_inner(db: &Db, run_id: &str, engine: Option<String>) -> Result<Option<String>, String> {
+pub async fn set_run_engine_inner(
+    db: &Db,
+    run_id: &str,
+    engine: Option<String>,
+) -> Result<Option<String>, String> {
     use sqlx::Row;
 
     // Fast-path guard: a launch has claimed the run but hasn't yet flipped
@@ -556,7 +565,9 @@ pub async fn set_run_engine_inner(db: &Db, run_id: &str, engine: Option<String>)
 
     let target_engine = match engine {
         None => crate::commands::settings::resolve_default_engine(db).await,
-        Some(ref e) if e.trim().is_empty() => crate::commands::settings::resolve_default_engine(db).await,
+        Some(ref e) if e.trim().is_empty() => {
+            crate::commands::settings::resolve_default_engine(db).await
+        }
         Some(ref e) => {
             let e = e.trim().to_string();
             if e != "claude" && e != "codex" {
@@ -621,7 +632,11 @@ pub async fn effective_run_model(
         .ok()??;
     let engine: String = row.get("engine");
     let pin: Option<String> = row.get("model_pin");
-    let key = if engine == "codex" { "codex_model" } else { "claude_model" };
+    let key = if engine == "codex" {
+        "codex_model"
+    } else {
+        "claude_model"
+    };
     let default_model: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
         .bind(key)
         .fetch_optional(db)
@@ -647,7 +662,11 @@ pub async fn set_run_pinned_db(db: &Db, run_id: &str, pinned: bool) -> Result<u6
     } else {
         "UPDATE runs SET pinned = 0, pin_order = 0 WHERE id = ?"
     };
-    Ok(sqlx::query(sql).bind(run_id).execute(db).await?.rows_affected())
+    Ok(sqlx::query(sql)
+        .bind(run_id)
+        .execute(db)
+        .await?
+        .rows_affected())
 }
 
 /// Pin or unpin a run so it sorts to the top of the History list.
@@ -670,7 +689,11 @@ pub async fn set_run_pinned(
 /// at positions 1..n (an unpinned id dropped into the group is pinned there).
 /// Pinned runs of the project left out of `run_ids` keep their pin and move
 /// after the listed ones, in their old order.
-pub async fn reorder_pinned_runs_db(db: &Db, project_id: &str, run_ids: &[String]) -> Result<(), sqlx::Error> {
+pub async fn reorder_pinned_runs_db(
+    db: &Db,
+    project_id: &str,
+    run_ids: &[String],
+) -> Result<(), sqlx::Error> {
     let mut tx = db.begin().await?;
     let others: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM runs WHERE project_id = ? AND pinned != 0 ORDER BY pin_order ASC, id ASC",
@@ -750,10 +773,12 @@ mod run_model_pin_tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE runs (id TEXT PRIMARY KEY, engine TEXT, status TEXT, model_pin TEXT)")
-            .execute(&db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, engine TEXT, status TEXT, model_pin TEXT)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
         sqlx::query("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
             .execute(&db)
             .await
@@ -778,22 +803,34 @@ mod run_model_pin_tests {
     #[tokio::test]
     async fn pin_must_match_the_run_engine() {
         let db = db().await;
-        let got = set_run_model_pin_inner(&db, "c", Some(" claude-opus-4-8 ".into())).await.unwrap();
+        let got = set_run_model_pin_inner(&db, "c", Some(" claude-opus-4-8 ".into()))
+            .await
+            .unwrap();
         assert_eq!(got.as_deref(), Some("claude-opus-4-8"));
         assert_eq!(pin(&db, "c").await.as_deref(), Some("claude-opus-4-8"));
 
         // Another engine's model is refused and the pin is left as it was.
-        assert!(set_run_model_pin_inner(&db, "c", Some("gpt-5.5".into())).await.is_err());
-        assert!(set_run_model_pin_inner(&db, "x", Some("claude-opus-4-8".into())).await.is_err());
+        assert!(set_run_model_pin_inner(&db, "c", Some("gpt-5.5".into()))
+            .await
+            .is_err());
+        assert!(
+            set_run_model_pin_inner(&db, "x", Some("claude-opus-4-8".into()))
+                .await
+                .is_err()
+        );
         assert_eq!(pin(&db, "c").await.as_deref(), Some("claude-opus-4-8"));
 
         // Allowed on a running run (applies from its next spawn).
-        set_run_model_pin_inner(&db, "x", Some("gpt-5.5".into())).await.unwrap();
+        set_run_model_pin_inner(&db, "x", Some("gpt-5.5".into()))
+            .await
+            .unwrap();
         assert_eq!(pin(&db, "x").await.as_deref(), Some("gpt-5.5"));
 
         // Blank / "default" / None unpin.
         for v in [None, Some("".to_string()), Some(" default ".to_string())] {
-            set_run_model_pin_inner(&db, "x", Some("gpt-5.5".into())).await.unwrap();
+            set_run_model_pin_inner(&db, "x", Some("gpt-5.5".into()))
+                .await
+                .unwrap();
             assert_eq!(set_run_model_pin_inner(&db, "x", v).await.unwrap(), None);
             assert_eq!(pin(&db, "x").await, None);
         }
@@ -804,16 +841,30 @@ mod run_model_pin_tests {
     async fn effective_model_is_the_pin_else_settings() {
         let db = db().await;
         let (engine, model, p) = effective_run_model(&db, "c").await.unwrap();
-        assert_eq!((engine.as_str(), model.as_deref(), p), ("claude", Some("claude-sonnet-4-6"), None));
+        assert_eq!(
+            (engine.as_str(), model.as_deref(), p),
+            ("claude", Some("claude-sonnet-4-6"), None)
+        );
         // Empty Settings model → the engine's own default.
         assert_eq!(effective_run_model(&db, "x").await.unwrap().1, None);
 
-        set_run_model_pin_inner(&db, "c", Some("claude-opus-4-8".into())).await.unwrap();
-        assert_eq!(effective_run_model(&db, "c").await.unwrap().1.as_deref(), Some("claude-opus-4-8"));
+        set_run_model_pin_inner(&db, "c", Some("claude-opus-4-8".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            effective_run_model(&db, "c").await.unwrap().1.as_deref(),
+            Some("claude-opus-4-8")
+        );
 
         // A pin of another engine (left from before a handoff) is ignored.
-        sqlx::query("UPDATE runs SET model_pin = 'gpt-5.5' WHERE id = 'c'").execute(&db).await.unwrap();
-        assert_eq!(effective_run_model(&db, "c").await.unwrap().1.as_deref(), Some("claude-sonnet-4-6"));
+        sqlx::query("UPDATE runs SET model_pin = 'gpt-5.5' WHERE id = 'c'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            effective_run_model(&db, "c").await.unwrap().1.as_deref(),
+            Some("claude-sonnet-4-6")
+        );
     }
 }
 
@@ -864,8 +915,7 @@ mod handoff_inner_tests {
     /// persisted log, not from an argument supplied by the caller.
     #[tokio::test]
     async fn transcript_is_read_from_full_log() {
-        let dir = std::env::temp_dir()
-            .join(format!("devdy-handoff-{}", Uuid::new_v4().simple()));
+        let dir = std::env::temp_dir().join(format!("devdy-handoff-{}", Uuid::new_v4().simple()));
         let runs_dir = dir.join(".devdy").join("runs");
         fs::create_dir_all(&runs_dir).unwrap();
 
@@ -970,7 +1020,9 @@ mod run_engine_tests {
             .execute(&db)
             .await
             .unwrap();
-        let pin = set_run_engine_inner(&db, "f", Some("codex".into())).await.unwrap();
+        let pin = set_run_engine_inner(&db, "f", Some("codex".into()))
+            .await
+            .unwrap();
         assert_eq!(pin, None, "returned pin must be None after engine change");
         assert_eq!(engine_col(&db, "f").await, "codex");
         assert_eq!(pin_col(&db, "f").await, None);
@@ -983,17 +1035,28 @@ mod run_engine_tests {
             .execute(&db)
             .await
             .unwrap();
-        let pin = set_run_engine_inner(&db, "f", Some("claude".into())).await.unwrap();
-        assert_eq!(pin.as_deref(), Some("claude-sonnet-4-6"), "returned pin must be the preserved pin");
+        let pin = set_run_engine_inner(&db, "f", Some("claude".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            pin.as_deref(),
+            Some("claude-sonnet-4-6"),
+            "returned pin must be the preserved pin"
+        );
         assert_eq!(engine_col(&db, "f").await, "claude");
-        assert_eq!(pin_col(&db, "f").await.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(
+            pin_col(&db, "f").await.as_deref(),
+            Some("claude-sonnet-4-6")
+        );
     }
 
     #[tokio::test]
     async fn running_run_is_locked() {
         let db = db().await;
         assert_eq!(
-            set_run_engine_inner(&db, "r", Some("codex".into())).await.unwrap_err(),
+            set_run_engine_inner(&db, "r", Some("codex".into()))
+                .await
+                .unwrap_err(),
             "engine_locked"
         );
     }
@@ -1002,7 +1065,9 @@ mod run_engine_tests {
     async fn run_with_session_is_locked() {
         let db = db().await;
         assert_eq!(
-            set_run_engine_inner(&db, "s", Some("codex".into())).await.unwrap_err(),
+            set_run_engine_inner(&db, "s", Some("codex".into()))
+                .await
+                .unwrap_err(),
             "engine_locked"
         );
     }
@@ -1011,7 +1076,9 @@ mod run_engine_tests {
     async fn conductor_worker_is_locked() {
         let db = db().await;
         assert_eq!(
-            set_run_engine_inner(&db, "w", Some("codex".into())).await.unwrap_err(),
+            set_run_engine_inner(&db, "w", Some("codex".into()))
+                .await
+                .unwrap_err(),
             "engine_locked",
             "a worker run (conductor_run_id IS NOT NULL) must be locked"
         );
@@ -1028,7 +1095,9 @@ mod run_engine_tests {
             .unwrap();
         // The conditional WHERE must catch this.
         assert_eq!(
-            set_run_engine_inner(&db, "f", Some("codex".into())).await.unwrap_err(),
+            set_run_engine_inner(&db, "f", Some("codex".into()))
+                .await
+                .unwrap_err(),
             "engine_locked"
         );
     }
@@ -1045,7 +1114,9 @@ mod run_engine_tests {
             .execute(&db)
             .await
             .unwrap();
-        set_run_engine_inner(&db, "f", Some("".into())).await.unwrap();
+        set_run_engine_inner(&db, "f", Some("".into()))
+            .await
+            .unwrap();
         assert_eq!(engine_col(&db, "f").await, "codex");
     }
 
@@ -1053,7 +1124,9 @@ mod run_engine_tests {
     async fn unknown_engine_is_invalid() {
         let db = db().await;
         assert_eq!(
-            set_run_engine_inner(&db, "f", Some("openai".into())).await.unwrap_err(),
+            set_run_engine_inner(&db, "f", Some("openai".into()))
+                .await
+                .unwrap_err(),
             "invalid_engine"
         );
         // Run must be unchanged.
@@ -1068,12 +1141,22 @@ mod run_engine_tests {
 
         // Run has engine='codex' → that engine wins.
         let existing: Option<String> = Some("codex".into());
-        let resolved = existing.filter(|s| !s.trim().is_empty()).unwrap_or(default_engine.clone());
-        assert_eq!(resolved, "codex", "stored engine must win over Settings default");
+        let resolved = existing
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(default_engine.clone());
+        assert_eq!(
+            resolved, "codex",
+            "stored engine must win over Settings default"
+        );
 
         // Empty stored engine falls back to Settings.
         let existing: Option<String> = Some(String::new());
-        let resolved = existing.filter(|s| !s.trim().is_empty()).unwrap_or(default_engine.clone());
-        assert_eq!(resolved, "claude", "empty stored engine falls back to Settings");
+        let resolved = existing
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(default_engine.clone());
+        assert_eq!(
+            resolved, "claude",
+            "empty stored engine falls back to Settings"
+        );
     }
 }

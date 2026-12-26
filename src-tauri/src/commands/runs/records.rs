@@ -11,8 +11,14 @@ pub struct RunToolRecords {
 
 /// `input` keys that can name a file. Mirrors `FILE_PATH_KEYS` plus the payload
 /// keys `toolFileTargets()` inspects in `src/lib/toolFiles.ts`.
-pub(super) const TOOL_INPUT_KEEP_KEYS: [&str; 6] =
-    ["file_path", "notebook_path", "path", "changes", "input", "patch"];
+pub(super) const TOOL_INPUT_KEEP_KEYS: [&str; 6] = [
+    "file_path",
+    "notebook_path",
+    "path",
+    "changes",
+    "input",
+    "patch",
+];
 
 /// Scan a whole log for the tool calls that touched files, WITHOUT sending the
 /// log to the frontend.
@@ -262,11 +268,19 @@ pub async fn get_run_bash_records(
     tokio::task::spawn_blocking(move || {
         let revision = build_revision(&row, &run_id);
         let Some(key) = ScanKey::of(&revision) else {
-            return Ok(RunUserRecords { records: Vec::new(), revision });
+            return Ok(RunUserRecords {
+                records: Vec::new(),
+                revision,
+            });
         };
         let records = cached_scan(&BASH_SCAN_CACHE, key, scan_bash_records)?;
-        Ok(RunUserRecords { records: (*records).clone(), revision })
-    }).await.map_err(|e| e.to_string())?
+        Ok(RunUserRecords {
+            records: (*records).clone(),
+            revision,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub(super) static BASH_SCAN_CACHE: std::sync::Mutex<ScanCache<Vec<UserRecord>>> =
@@ -282,32 +296,46 @@ pub(super) fn scan_bash_records(path: &Path) -> Result<Vec<UserRecord>, String> 
     let mut offset = 0u64;
     loop {
         raw.clear();
-        let n = reader.read_until(b'\n', &mut raw).map_err(|e| format!("read log: {}", e))?;
-        if n == 0 { break; }
+        let n = reader
+            .read_until(b'\n', &mut raw)
+            .map_err(|e| format!("read log: {}", e))?;
+        if n == 0 {
+            break;
+        }
         let start = offset;
         offset += n as u64;
         if let Some(json) = reduce_bash_record(&String::from_utf8_lossy(&raw), &mut bash_ids) {
-            records.push(UserRecord { offset: start, json });
+            records.push(UserRecord {
+                offset: start,
+                json,
+            });
         }
     }
     Ok(records)
 }
 
 #[tauri::command]
-pub async fn get_run_tool_result(db: State<'_, Db>, run_id: String, tool_use_id: String) -> Result<String, String> {
+pub async fn get_run_tool_result(
+    db: State<'_, Db>,
+    run_id: String,
+    tool_use_id: String,
+) -> Result<String, String> {
     let row = fetch_run_log_row(db.inner(), &run_id).await?;
     tokio::task::spawn_blocking(move || {
         let revision = build_revision(&row, &run_id);
         let path = revision.path.ok_or("run log not found")?;
         scan_tool_result(Path::new(&path), &tool_use_id)
-    }).await.map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Where a tool result was last found: `(log path, tool_use_id, line offset)`,
 /// most recent last. Re-opening the same result seeks straight to its line
 /// (verified on read, so a rewritten log just falls back to the scan).
-pub(super) static TOOL_RESULT_OFFSETS: std::sync::Mutex<std::collections::VecDeque<(String, String, u64)>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
+pub(super) static TOOL_RESULT_OFFSETS: std::sync::Mutex<
+    std::collections::VecDeque<(String, String, u64)>,
+> = std::sync::Mutex::new(std::collections::VecDeque::new());
 pub(super) const TOOL_RESULT_OFFSETS_CAP: usize = 64;
 
 pub(crate) fn scan_tool_result(path: &Path, tool_use_id: &str) -> Result<String, String> {
@@ -331,24 +359,36 @@ pub(crate) fn scan_tool_result(path: &Path, tool_use_id: &str) -> Result<String,
                 return Ok(text);
             }
         }
-        reader.seek(SeekFrom::Start(0)).map_err(|e| format!("read log: {}", e))?;
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| format!("read log: {}", e))?;
     }
 
     // The id appears verbatim in its record unless JSON had to escape it; only
     // ids made of plain characters can be matched on the raw text.
     let plain_id = !tool_use_id.is_empty()
-        && tool_use_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'));
+        && tool_use_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'));
     let mut offset = 0u64;
     loop {
         raw.clear();
-        let n = reader.read_until(b'\n', &mut raw).map_err(|e| format!("read log: {}", e))?;
-        if n == 0 { break; }
+        let n = reader
+            .read_until(b'\n', &mut raw)
+            .map_err(|e| format!("read log: {}", e))?;
+        if n == 0 {
+            break;
+        }
         let start = offset;
         offset += n as u64;
         let line = String::from_utf8_lossy(&raw);
-        if !line.contains("tool_result") || (plain_id && !line.contains(tool_use_id)) { continue; }
+        if !line.contains("tool_result") || (plain_id && !line.contains(tool_use_id)) {
+            continue;
+        }
         if let Some(text) = tool_result_in_line(&line, tool_use_id) {
-            let mut memo = TOOL_RESULT_OFFSETS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut memo = TOOL_RESULT_OFFSETS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             memo.retain(|(p, id, _)| !(*p == key && id == tool_use_id));
             memo.push_back((key, tool_use_id.to_string(), start));
             while memo.len() > TOOL_RESULT_OFFSETS_CAP {
@@ -363,7 +403,9 @@ pub(crate) fn scan_tool_result(path: &Path, tool_use_id: &str) -> Result<String,
 /// The text of `tool_use_id`'s result when `line` is the user record carrying it.
 pub(super) fn tool_result_in_line(line: &str, tool_use_id: &str) -> Option<String> {
     let v = serde_json::from_str::<serde_json::Value>(line.trim_end()).ok()?;
-    if v.get("type").and_then(|v| v.as_str()) != Some("user") { return None; }
+    if v.get("type").and_then(|v| v.as_str()) != Some("user") {
+        return None;
+    }
     v.pointer("/message/content")?
         .as_array()?
         .iter()

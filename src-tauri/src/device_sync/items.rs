@@ -86,29 +86,121 @@ pub(crate) struct KindInfo {
 /// Every kind, in write order (projects before notes / todos / threads; libraries before the
 /// groups and projects that link to them; accounts before projects).
 pub(crate) const KINDS: &[KindInfo] = &[
-    KindInfo { kind: "settings", category: Category::Settings, deletes: false },
-    KindInfo { kind: "skills", category: Category::SkillsRules, deletes: true },
-    KindInfo { kind: "rules", category: Category::SkillsRules, deletes: true },
-    KindInfo { kind: "skillGroups", category: Category::SkillsRules, deletes: true },
-    KindInfo { kind: "ruleGroups", category: Category::SkillsRules, deletes: true },
-    KindInfo { kind: "mcpServers", category: Category::McpServers, deletes: true },
-    KindInfo { kind: "vpsServers", category: Category::VpsServers, deletes: true },
-    KindInfo { kind: "githubAccounts", category: Category::Accounts, deletes: true },
-    KindInfo { kind: "gitlabAccounts", category: Category::Accounts, deletes: true },
-    KindInfo { kind: "awsAccounts", category: Category::Accounts, deletes: true },
-    KindInfo { kind: "azureAccounts", category: Category::Accounts, deletes: true },
-    KindInfo { kind: "cloudflareAccounts", category: Category::Accounts, deletes: true },
-    KindInfo { kind: "googleClient", category: Category::Accounts, deletes: false },
-    KindInfo { kind: "googleAccounts", category: Category::Accounts, deletes: true },
-    KindInfo { kind: "claudeAccounts", category: Category::Accounts, deletes: true },
-    KindInfo { kind: "codexAccounts", category: Category::Accounts, deletes: true },
-    KindInfo { kind: "secretNotes", category: Category::SecretNotes, deletes: true },
-    KindInfo { kind: "projects", category: Category::Projects, deletes: false },
-    KindInfo { kind: "notes", category: Category::Notes, deletes: true },
-    KindInfo { kind: "todos", category: Category::Todos, deletes: true },
-    KindInfo { kind: "slackAccounts", category: Category::SlackThreads, deletes: true },
-    KindInfo { kind: "slackThreads", category: Category::SlackThreads, deletes: false },
-    KindInfo { kind: "slackCustomers", category: Category::SlackThreads, deletes: true },
+    KindInfo {
+        kind: "settings",
+        category: Category::Settings,
+        deletes: false,
+    },
+    KindInfo {
+        kind: "skills",
+        category: Category::SkillsRules,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "rules",
+        category: Category::SkillsRules,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "skillGroups",
+        category: Category::SkillsRules,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "ruleGroups",
+        category: Category::SkillsRules,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "mcpServers",
+        category: Category::McpServers,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "vpsServers",
+        category: Category::VpsServers,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "githubAccounts",
+        category: Category::Accounts,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "gitlabAccounts",
+        category: Category::Accounts,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "awsAccounts",
+        category: Category::Accounts,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "azureAccounts",
+        category: Category::Accounts,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "cloudflareAccounts",
+        category: Category::Accounts,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "googleClient",
+        category: Category::Accounts,
+        deletes: false,
+    },
+    KindInfo {
+        kind: "googleAccounts",
+        category: Category::Accounts,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "claudeAccounts",
+        category: Category::Accounts,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "codexAccounts",
+        category: Category::Accounts,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "secretNotes",
+        category: Category::SecretNotes,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "projects",
+        category: Category::Projects,
+        deletes: false,
+    },
+    KindInfo {
+        kind: "notes",
+        category: Category::Notes,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "todos",
+        category: Category::Todos,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "slackAccounts",
+        category: Category::SlackThreads,
+        deletes: true,
+    },
+    KindInfo {
+        kind: "slackThreads",
+        category: Category::SlackThreads,
+        deletes: false,
+    },
+    KindInfo {
+        kind: "slackCustomers",
+        category: Category::SlackThreads,
+        deletes: true,
+    },
 ];
 
 pub(crate) fn kind_info(kind: &str) -> Option<&'static KindInfo> {
@@ -117,7 +209,10 @@ pub(crate) fn kind_info(kind: &str) -> Option<&'static KindInfo> {
 
 /// Position of `kind` in [`KINDS`] (write order); unknown kinds last.
 pub(crate) fn kind_order(kind: &str) -> usize {
-    KINDS.iter().position(|k| k.kind == kind).unwrap_or(KINDS.len())
+    KINDS
+        .iter()
+        .position(|k| k.kind == kind)
+        .unwrap_or(KINDS.len())
 }
 
 /// Deletion order: dependents (todos, notes, groups) before what they point at.
@@ -205,7 +300,16 @@ impl Item {
 /// A portable setting the source explicitly does not have (at its default there): taking it
 /// removes the local row, so the setting falls back to its default here too.
 pub(crate) fn unset_setting(key: &str, hmac: &[u8; 32]) -> Item {
-    Item::new("settings", key.to_string(), key.to_string(), None, Value::Null, Value::Null, None, hmac)
+    Item::new(
+        "settings",
+        key.to_string(),
+        key.to_string(),
+        None,
+        Value::Null,
+        Value::Null,
+        None,
+        hmac,
+    )
 }
 
 /// An "unset" setting ([`unset_setting`]).
@@ -232,7 +336,11 @@ pub(crate) const RENAME_KINDS: [&str; 10] = [
 /// The source's row id of an item (its bundle entry's `id`), remembered in the base to tell a
 /// rename from a delete + create.
 pub(crate) fn source_id(item: &Item) -> Option<String> {
-    item.entry.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+    item.entry
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// [`Item::full`] of an entry with its secret part as hashed (a VPS server: `{passphrase, key_data}`).
@@ -247,8 +355,10 @@ fn full_fingerprint(entry: &Value, secret: Option<&Value>, hmac: &[u8; 32]) -> S
 /// its own: what a compare-and-swap wrote, whatever was read back afterwards.
 pub(crate) fn full_with_secret(item: &Item, secret: Option<&Value>, hmac: &[u8; 32]) -> String {
     let hashed = match (item.kind, secret) {
-        ("vpsServers", Some(s)) => Some(json!({ "passphrase": s.get("passphrase"), "key_data": s.get("key_data") }))
-            .filter(|c| !c["passphrase"].is_null() || !c["key_data"].is_null()),
+        ("vpsServers", Some(s)) => {
+            Some(json!({ "passphrase": s.get("passphrase"), "key_data": s.get("key_data") }))
+                .filter(|c| !c["passphrase"].is_null() || !c["key_data"].is_null())
+        }
         (_, s) => s.cloned(),
     };
     full_fingerprint(&item.entry, hashed.as_ref(), hmac)
@@ -306,7 +416,10 @@ fn str_field(v: &Value, k: &str) -> Option<String> {
 
 /// Key of a Slack thread: channel + thread ts, else its id.
 pub(crate) fn slack_key(entry: &Value) -> String {
-    match (str_field(entry, "channel_id"), str_field(entry, "thread_ts")) {
+    match (
+        str_field(entry, "channel_id"),
+        str_field(entry, "thread_ts"),
+    ) {
         (Some(c), Some(ts)) => format!("{c}/{ts}"),
         _ => format!("id:{}", str_field(entry, "id").unwrap_or_default()),
     }
@@ -328,28 +441,65 @@ pub(crate) fn extract_items(
                     entry: Value,
                     proj: Value,
                     secret: Option<Value>| {
-        out.push(Item::new(kind, key, label, updated_at, entry, proj, secret, hmac));
+        out.push(Item::new(
+            kind, key, label, updated_at, entry, proj, secret, hmac,
+        ));
     };
 
     if cats.settings {
         for (k, v) in bundle.settings.iter().filter(|(k, _)| is_sync_setting(k)) {
-            push("settings", k.clone(), k.clone(), None, json!(v), json!(v), None);
+            push(
+                "settings",
+                k.clone(),
+                k.clone(),
+                None,
+                json!(v),
+                json!(v),
+                None,
+            );
         }
     }
 
     if cats.skills_rules {
         for e in &bundle.skills {
             let entry = to_value(e);
-            push("skills", e.name.clone(), e.name.clone(), None, entry.clone(), strip(&entry, &["id"]), None);
+            push(
+                "skills",
+                e.name.clone(),
+                e.name.clone(),
+                None,
+                entry.clone(),
+                strip(&entry, &["id"]),
+                None,
+            );
         }
         for e in &bundle.rules {
             let entry = to_value(e);
-            push("rules", e.name.clone(), e.name.clone(), None, entry.clone(), strip(&entry, &["id"]), None);
+            push(
+                "rules",
+                e.name.clone(),
+                e.name.clone(),
+                None,
+                entry.clone(),
+                strip(&entry, &["id"]),
+                None,
+            );
         }
-        for (kind, groups) in [("skillGroups", &bundle.skill_groups), ("ruleGroups", &bundle.rule_groups)] {
+        for (kind, groups) in [
+            ("skillGroups", &bundle.skill_groups),
+            ("ruleGroups", &bundle.rule_groups),
+        ] {
             for e in groups {
                 let entry = to_value(e);
-                push(kind, e.name.clone(), e.name.clone(), None, entry.clone(), entry, None);
+                push(
+                    kind,
+                    e.name.clone(),
+                    e.name.clone(),
+                    None,
+                    entry.clone(),
+                    entry,
+                    None,
+                );
             }
         }
     }
@@ -366,7 +516,15 @@ pub(crate) fn extract_items(
                 drop.push("lazy");
             }
             let proj = strip(&entry, &drop);
-            push("mcpServers", e.name.clone(), e.name.clone(), None, entry, proj, secret);
+            push(
+                "mcpServers",
+                e.name.clone(),
+                e.name.clone(),
+                None,
+                entry,
+                proj,
+                secret,
+            );
         }
     }
 
@@ -381,7 +539,16 @@ pub(crate) fn extract_items(
                 .filter(|s| !s["passphrase"].is_null() || !s["key_data"].is_null());
             let full_secret = secrets.servers.get(&e.id).map(to_value);
             let proj = strip(&entry, &["id"]);
-            let mut item = Item::new("vpsServers", e.label.clone(), e.label.clone(), None, entry, proj, secret, hmac);
+            let mut item = Item::new(
+                "vpsServers",
+                e.label.clone(),
+                e.label.clone(),
+                None,
+                entry,
+                proj,
+                secret,
+                hmac,
+            );
             // The writer needs the file name too.
             item.secret = full_secret.filter(|_| item.secret.is_some());
             out.push(item);
@@ -393,17 +560,44 @@ pub(crate) fn extract_items(
             let entry = to_value(e);
             let proj = pick(&entry, &["username", "scopes", "boards"]);
             let secret = secrets.github.get(&e.id).map(|t| json!(t));
-            out.push(Item::new("githubAccounts", e.label.clone(), e.label.clone(), None, entry, proj, secret, hmac));
+            out.push(Item::new(
+                "githubAccounts",
+                e.label.clone(),
+                e.label.clone(),
+                None,
+                entry,
+                proj,
+                secret,
+                hmac,
+            ));
         }
         for e in &bundle.gitlab_accounts {
             let entry = to_value(e);
             let proj = pick(&entry, &["username", "host", "email", "scopes"]);
             let secret = secrets.gitlab.get(&e.id).map(|t| json!(t));
-            out.push(Item::new("gitlabAccounts", e.label.clone(), e.label.clone(), None, entry, proj, secret, hmac));
+            out.push(Item::new(
+                "gitlabAccounts",
+                e.label.clone(),
+                e.label.clone(),
+                None,
+                entry,
+                proj,
+                secret,
+                hmac,
+            ));
         }
         for e in &bundle.aws_accounts {
             let entry = to_value(e);
-            let proj = pick(&entry, &["auth_method", "region", "profile_name", "tags", "profile_config"]);
+            let proj = pick(
+                &entry,
+                &[
+                    "auth_method",
+                    "region",
+                    "profile_name",
+                    "tags",
+                    "profile_config",
+                ],
+            );
             // The profile's own keys as older versions sent them, plus its chain's under `sources`.
             let own = secrets.aws_keys.get(&e.id).map(to_value);
             let secret = match secrets.aws_source_keys.get(&e.id).filter(|m| !m.is_empty()) {
@@ -414,45 +608,109 @@ pub(crate) fn extract_items(
                     Some(v)
                 }
             };
-            out.push(Item::new("awsAccounts", e.label.clone(), e.label.clone(), None, entry, proj, secret, hmac));
+            out.push(Item::new(
+                "awsAccounts",
+                e.label.clone(),
+                e.label.clone(),
+                None,
+                entry,
+                proj,
+                secret,
+                hmac,
+            ));
         }
         for e in &bundle.azure_accounts {
             let entry = to_value(e);
             // The writer only updates these on an existing account.
             let proj = pick(&entry, &["tenant", "tags"]);
-            out.push(Item::new("azureAccounts", e.label.clone(), e.label.clone(), None, entry, proj, None, hmac));
+            out.push(Item::new(
+                "azureAccounts",
+                e.label.clone(),
+                e.label.clone(),
+                None,
+                entry,
+                proj,
+                None,
+                hmac,
+            ));
         }
         for e in &bundle.cloudflare_accounts {
             let entry = to_value(e);
             // Metadata only: the wrangler session (refresh token) stays in this machine's
             // account dir. The writer only updates these on an existing account.
             let proj = pick(&entry, &["tags"]);
-            out.push(Item::new("cloudflareAccounts", e.label.clone(), e.label.clone(), None, entry, proj, None, hmac));
+            out.push(Item::new(
+                "cloudflareAccounts",
+                e.label.clone(),
+                e.label.clone(),
+                None,
+                entry,
+                proj,
+                None,
+                hmac,
+            ));
         }
         if let Some(client) = &secrets.google_client {
             let label = "Google OAuth client".to_string();
-            let secret = json!({ "client_id": client.client_id, "client_secret": client.client_secret });
-            out.push(Item::new("googleClient", "client".into(), label, None, json!({}), json!({}), Some(secret), hmac));
+            let secret =
+                json!({ "client_id": client.client_id, "client_secret": client.client_secret });
+            out.push(Item::new(
+                "googleClient",
+                "client".into(),
+                label,
+                None,
+                json!({}),
+                json!({}),
+                Some(secret),
+                hmac,
+            ));
         }
         for e in &bundle.google_accounts {
             let entry = to_value(e);
             let mut proj = pick(&entry, &["email", "scope"]);
             with_default(&mut proj, e.is_default);
             let secret = secrets.google_accounts.get(&e.id).map(|t| json!(t));
-            out.push(Item::new("googleAccounts", e.label.clone(), e.label.clone(), None, entry, proj, secret, hmac));
+            out.push(Item::new(
+                "googleAccounts",
+                e.label.clone(),
+                e.label.clone(),
+                None,
+                entry,
+                proj,
+                secret,
+                hmac,
+            ));
         }
         for e in &bundle.claude_accounts {
             // Metadata only, the label is the whole identity, plus which one is the default. The
             // provider / auth method are this machine's own detection (fill-only), not compared.
             let mut proj = json!({});
             with_default(&mut proj, e.is_default);
-            out.push(Item::new("claudeAccounts", e.label.clone(), e.label.clone(), None, to_value(e), proj, None, hmac));
+            out.push(Item::new(
+                "claudeAccounts",
+                e.label.clone(),
+                e.label.clone(),
+                None,
+                to_value(e),
+                proj,
+                None,
+                hmac,
+            ));
         }
         for e in &bundle.codex_accounts {
             // Label (+ default) only — no codex_home, no auth.json.
             let mut proj = json!({});
             with_default(&mut proj, e.is_default);
-            out.push(Item::new("codexAccounts", e.label.clone(), e.label.clone(), None, to_value(e), proj, None, hmac));
+            out.push(Item::new(
+                "codexAccounts",
+                e.label.clone(),
+                e.label.clone(),
+                None,
+                to_value(e),
+                proj,
+                None,
+                hmac,
+            ));
         }
     }
 
@@ -481,7 +739,10 @@ pub(crate) fn extract_items(
             let mut entry = to_value(e);
             // Keyed by the source's name (the matcher may have put the local one in `name`).
             let source_name = e.orig_name.as_ref().unwrap_or(&e.name);
-            let mut disabled = builtin_disabled.get(source_name).cloned().unwrap_or_default();
+            let mut disabled = builtin_disabled
+                .get(source_name)
+                .cloned()
+                .unwrap_or_default();
             disabled.sort();
             entry["builtin_mcp_disabled"] = json!(disabled);
             // The name the local project takes (a rename there is synced).
@@ -494,8 +755,16 @@ pub(crate) fn extract_items(
             let mut proj = strip(
                 &entry,
                 &[
-                    "id", "path", "created_at", "position", "repos", "github_reviewer_account", "repo_keys",
-                    "local_id", "complete", "create",
+                    "id",
+                    "path",
+                    "created_at",
+                    "position",
+                    "repos",
+                    "github_reviewer_account",
+                    "repo_keys",
+                    "local_id",
+                    "complete",
+                    "create",
                 ],
             );
             let mut repos: Vec<Value> = e
@@ -509,8 +778,21 @@ pub(crate) fn extract_items(
             }
             // A source project matched to no local one (and not created here) never pairs with a
             // same-named local project (`?` can't start the key of a local one: it is its name).
-            let key = if e.unmatched && !e.create { format!("?{}", e.name) } else { e.name.clone() };
-            out.push(Item::new("projects", key, e.name.clone(), None, entry, proj, None, hmac));
+            let key = if e.unmatched && !e.create {
+                format!("?{}", e.name)
+            } else {
+                e.name.clone()
+            };
+            out.push(Item::new(
+                "projects",
+                key,
+                e.name.clone(),
+                None,
+                entry,
+                proj,
+                None,
+                hmac,
+            ));
         }
     }
 
@@ -520,7 +802,16 @@ pub(crate) fn extract_items(
             let mut proj = strip(&entry, &["id", "created_at", "updated_at"]);
             project_by_name(&mut proj);
             let updated = Some(e.updated_at.clone()).filter(|u| !u.is_empty());
-            out.push(Item::new("notes", e.id.clone(), e.title.clone(), updated, entry, proj, None, hmac));
+            out.push(Item::new(
+                "notes",
+                e.id.clone(),
+                e.title.clone(),
+                updated,
+                entry,
+                proj,
+                None,
+                hmac,
+            ));
         }
     }
 
@@ -534,19 +825,44 @@ pub(crate) fn extract_items(
                 f.remove("updated_at");
             }
             proj["focus"] = focus;
-            let updated = e.focus.get("updated_at").and_then(Value::as_str).map(str::to_string);
-            out.push(Item::new("todos", e.id.clone(), e.text.clone(), updated, entry, proj, None, hmac));
+            let updated = e
+                .focus
+                .get("updated_at")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            out.push(Item::new(
+                "todos",
+                e.id.clone(),
+                e.text.clone(),
+                updated,
+                entry,
+                proj,
+                None,
+                hmac,
+            ));
         }
     }
 
     if cats.slack_threads {
         for e in &bundle.slack_accounts {
             let entry = to_value(e);
-            let key = e.team_id.as_deref().map(str::to_string)
+            let key = e
+                .team_id
+                .as_deref()
+                .map(str::to_string)
                 .unwrap_or_else(|| format!("id:{}", e.id));
             let proj = pick(&entry, &["team_name", "host", "user_name", "is_bot"]);
             let secret = secrets.slack.get(&e.id).map(|t| json!(t));
-            out.push(Item::new("slackAccounts", key, e.team_name.clone(), None, entry, proj, secret, hmac));
+            out.push(Item::new(
+                "slackAccounts",
+                key,
+                e.team_name.clone(),
+                None,
+                entry,
+                proj,
+                secret,
+                hmac,
+            ));
         }
         for e in &bundle.slack_threads {
             let entry = to_value(e);
@@ -559,7 +875,16 @@ pub(crate) fn extract_items(
             });
             project_by_name(&mut proj);
             let updated = Some(e.updated_at.clone()).filter(|u| !u.is_empty());
-            out.push(Item::new("slackThreads", slack_key(&entry), e.title.clone(), updated, entry, proj, None, hmac));
+            out.push(Item::new(
+                "slackThreads",
+                slack_key(&entry),
+                e.title.clone(),
+                updated,
+                entry,
+                proj,
+                None,
+                hmac,
+            ));
         }
         for e in &bundle.slack_customers {
             let entry = to_value(e);
@@ -570,7 +895,16 @@ pub(crate) fn extract_items(
             if let Some(p) = &e.project {
                 proj["project_name"] = json!(p.name);
             }
-            out.push(Item::new("slackCustomers", key.clone(), key, None, entry, proj, None, hmac));
+            out.push(Item::new(
+                "slackCustomers",
+                key.clone(),
+                key,
+                None,
+                entry,
+                proj,
+                None,
+                hmac,
+            ));
         }
     }
     out
@@ -587,13 +921,23 @@ pub(crate) fn view_fields(item: &Item) -> BTreeMap<String, String> {
             return out;
         }
         "skills" => {
-            let files = item.proj.get("files").and_then(Value::as_array).cloned().unwrap_or_default();
+            let files = item
+                .proj
+                .get("files")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             let mut list = Vec::new();
             for f in &files {
                 let path = str_field(f, "path").unwrap_or_default();
-                let data = B64.decode(str_field(f, "data").unwrap_or_default()).unwrap_or_default();
+                let data = B64
+                    .decode(str_field(f, "data").unwrap_or_default())
+                    .unwrap_or_default();
                 if path == "SKILL.md" {
-                    out.insert("SKILL.md".into(), String::from_utf8_lossy(&data).into_owned());
+                    out.insert(
+                        "SKILL.md".into(),
+                        String::from_utf8_lossy(&data).into_owned(),
+                    );
                 }
                 list.push(format!("{path} ({} B)", data.len()));
             }
@@ -641,12 +985,18 @@ fn text_of(v: &Value) -> String {
 }
 
 /// Field names whose text differs between the two views (a side missing counts as empty).
-pub(crate) fn changed_fields(a: &BTreeMap<String, String>, b: &BTreeMap<String, String>) -> Vec<String> {
+pub(crate) fn changed_fields(
+    a: &BTreeMap<String, String>,
+    b: &BTreeMap<String, String>,
+) -> Vec<String> {
     let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
     keys.sort();
     keys.dedup();
     keys.into_iter()
-        .filter(|k| a.get(*k).map(String::as_str).unwrap_or("") != b.get(*k).map(String::as_str).unwrap_or(""))
+        .filter(|k| {
+            a.get(*k).map(String::as_str).unwrap_or("")
+                != b.get(*k).map(String::as_str).unwrap_or("")
+        })
         .cloned()
         .collect()
 }
@@ -704,12 +1054,17 @@ mod tests {
 
         // Local ids don't matter where matching is by name.
         let rule = |id: &str| json!({ "rules": [{ "id": id, "name": "git", "description": "d", "target": "both", "content": "c" }] });
-        assert_eq!(items(&bundle(rule("r1")), &s)[0].hash, items(&bundle(rule("r9")), &s)[0].hash);
+        assert_eq!(
+            items(&bundle(rule("r1")), &s)[0].hash,
+            items(&bundle(rule("r9")), &s)[0].hash
+        );
         // Project: paths (its own and its repos') / id never compared; repos by identity.
-        let project = |path: &str, repo: &str| json!({ "projects": [{
-            "id": path, "name": "shop", "path": path, "default_engine": "claude", "created_at": path,
-            "repos": [{ "name": repo, "path": format!("{path}/{repo}"), "github_owner": "acme", "github_repo": "api", "created_at": "c" }],
-        }]});
+        let project = |path: &str, repo: &str| {
+            json!({ "projects": [{
+                "id": path, "name": "shop", "path": path, "default_engine": "claude", "created_at": path,
+                "repos": [{ "name": repo, "path": format!("{path}/{repo}"), "github_owner": "acme", "github_repo": "api", "created_at": "c" }],
+            }]})
+        };
         assert_eq!(
             items(&bundle(project("/a", "x")), &s)[0].hash,
             items(&bundle(project("/b", "x")), &s)[0].hash
@@ -721,21 +1076,34 @@ mod tests {
         // A project without repos / new fields hashes as older builds recorded it.
         let bare = json!({ "projects": [{ "id": "1", "name": "shop", "path": "/a", "default_engine": "claude", "created_at": "c", "complete": true }] });
         let proj = &items(&bundle(bare), &s)[0].proj;
-        for k in ["repos", "complete", "codex_account", "worktree_base_branch", "claude_connectors"] {
+        for k in [
+            "repos",
+            "complete",
+            "codex_account",
+            "worktree_base_branch",
+            "claude_connectors",
+        ] {
             assert!(proj.get(k).is_none(), "{k}");
         }
     }
 
     #[test]
     fn machine_local_settings_are_not_items() {
-        let b = bundle(json!({ "settings": { "theme": "dark", "terminal_app": "iTerm", "ui_scale": "1.2", "bogus": "x" } }));
-        let keys: Vec<String> = items(&b, &SecretPayload::default()).into_iter().map(|i| i.key).collect();
+        let b = bundle(
+            json!({ "settings": { "theme": "dark", "terminal_app": "iTerm", "ui_scale": "1.2", "bogus": "x" } }),
+        );
+        let keys: Vec<String> = items(&b, &SecretPayload::default())
+            .into_iter()
+            .map(|i| i.key)
+            .collect();
         assert_eq!(keys, vec!["theme".to_string()]);
     }
 
     #[test]
     fn secrets_are_hmac_hashed_and_never_in_views() {
-        let b = bundle(json!({ "github_accounts": [{ "id": "g1", "label": "work", "username": "me" }] }));
+        let b = bundle(
+            json!({ "github_accounts": [{ "id": "g1", "label": "work", "username": "me" }] }),
+        );
         let mut s = SecretPayload::default();
         s.github.insert("g1".into(), "ghp_SECRET".into());
         let with = items(&b, &s);
@@ -763,10 +1131,22 @@ mod tests {
                 { "id": "s2", "title": "L", "position": 1, "created_at": "c", "updated_at": "u" },
             ],
         }));
-        let only_notes = SyncCategories { notes: true, ..Default::default() };
-        let got = extract_items(&b, &SecretPayload::default(), &BTreeMap::new(), &only_notes, &[0u8; 32]);
+        let only_notes = SyncCategories {
+            notes: true,
+            ..Default::default()
+        };
+        let got = extract_items(
+            &b,
+            &SecretPayload::default(),
+            &BTreeMap::new(),
+            &only_notes,
+            &[0u8; 32],
+        );
         assert_eq!(got.len(), 1);
-        assert_eq!((got[0].kind, got[0].key.as_str(), got[0].label.as_str()), ("notes", "n1", "T"));
+        assert_eq!(
+            (got[0].kind, got[0].key.as_str(), got[0].label.as_str()),
+            ("notes", "n1", "T")
+        );
         let keys: Vec<String> = items(&b, &SecretPayload::default())
             .into_iter()
             .filter(|i| i.kind == "slackThreads")

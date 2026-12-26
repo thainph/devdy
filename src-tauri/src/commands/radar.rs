@@ -141,7 +141,11 @@ pub async fn load_snapshots(db: &Db, project_ids: &[String]) -> Result<Vec<Radar
         .into_iter()
         .filter_map(|(project_id, board, saved_at)| {
             let board = serde_json::from_str(&board).ok()?;
-            Some(RadarSnapshot { project_id, board, saved_at })
+            Some(RadarSnapshot {
+                project_id,
+                board,
+                saved_at,
+            })
         })
         .collect())
 }
@@ -164,14 +168,19 @@ mod tests {
     #[tokio::test]
     async fn load_snapshots_returns_saved_boards_only() {
         let db = memory_db().await;
-        for (id, board, at) in [("p1", r#"{"milestones":[],"boardLinked":true}"#, 5), ("p2", "not json", 6)] {
-            sqlx::query("INSERT INTO radar_snapshots (project_id, board, saved_at) VALUES (?, ?, ?)")
-                .bind(id)
-                .bind(board)
-                .bind(at)
-                .execute(&db)
-                .await
-                .unwrap();
+        for (id, board, at) in [
+            ("p1", r#"{"milestones":[],"boardLinked":true}"#, 5),
+            ("p2", "not json", 6),
+        ] {
+            sqlx::query(
+                "INSERT INTO radar_snapshots (project_id, board, saved_at) VALUES (?, ?, ?)",
+            )
+            .bind(id)
+            .bind(board)
+            .bind(at)
+            .execute(&db)
+            .await
+            .unwrap();
         }
         let ids: Vec<String> = ["p1", "p2", "nope"].iter().map(|s| s.to_string()).collect();
         let snaps = load_snapshots(&db, &ids).await.unwrap();

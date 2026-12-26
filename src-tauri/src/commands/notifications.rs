@@ -42,14 +42,15 @@ pub(crate) fn notifications_paused() -> bool {
 
 /// Read the persisted pause deadline into memory (app setup).
 pub async fn load_pause(db: &Db) {
-    let value: Option<String> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-            .bind(PAUSED_UNTIL_KEY)
-            .fetch_optional(db)
-            .await
-            .ok()
-            .flatten();
-    let until = value.and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0);
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(PAUSED_UNTIL_KEY)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    let until = value
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(0);
     PAUSED_UNTIL_MS.store(until, Ordering::Relaxed);
 }
 
@@ -60,7 +61,11 @@ pub async fn set_notifications_paused_until(
     until_ms: i64,
 ) -> Result<(), String> {
     let until = until_ms.max(0);
-    let value = if until > 0 { until.to_string() } else { String::new() };
+    let value = if until > 0 {
+        until.to_string()
+    } else {
+        String::new()
+    };
     super::settings::set_setting(db.inner(), PAUSED_UNTIL_KEY, &value).await?;
     PAUSED_UNTIL_MS.store(until, Ordering::Relaxed);
     Ok(())
@@ -206,7 +211,10 @@ fn remove_delivered(mut entries: Vec<Waiting>) {
             .informativeText()
             .map(|s| s.to_string())
             .unwrap_or_default();
-        if let Some(i) = entries.iter().position(|w| w.title == title && w.body == body) {
+        if let Some(i) = entries
+            .iter()
+            .position(|w| w.title == title && w.body == body)
+        {
             entries.swap_remove(i);
             center.removeDeliveredNotification(&delivered);
             if entries.is_empty() {
@@ -327,12 +335,19 @@ pub async fn show_permission_notification(
     project_id: String,
     run_id: String,
 ) -> Result<(), String> {
-    show_now(app, title, body, "permission notification", true, move |app| {
-        let _ = app.emit(
-            NOTIFICATION_CLICKED_EVENT,
-            NotificationClick { project_id, run_id },
-        );
-    });
+    show_now(
+        app,
+        title,
+        body,
+        "permission notification",
+        true,
+        move |app| {
+            let _ = app.emit(
+                NOTIFICATION_CLICKED_EVENT,
+                NotificationClick { project_id, run_id },
+            );
+        },
+    );
     Ok(())
 }
 

@@ -32,7 +32,8 @@ use crate::db::Db;
 use crate::remote::command::{MessageClaim, RejectReason};
 use crate::remote::data::valid_id;
 use crate::remote::handler::{
-    accept, command_ack, command_ack_item, message_claim_as, reject, send_payload, ClaimResult, HandlerCtx,
+    accept, command_ack, command_ack_item, message_claim_as, reject, send_payload, ClaimResult,
+    HandlerCtx,
 };
 use crate::remote::protocol::{CmdPayload, StreamPayload};
 
@@ -221,7 +222,10 @@ fn kind_name(kind: GroupKind) -> &'static str {
 }
 
 fn patch_str<'a>(cmd: &'a CmdPayload, key: &str) -> Option<&'a str> {
-    cmd.patch.as_ref().and_then(|p| p.get(key)).and_then(Value::as_str)
+    cmd.patch
+        .as_ref()
+        .and_then(|p| p.get(key))
+        .and_then(Value::as_str)
 }
 
 /// A slug name, as `validate_skill_name` / `validate_rule_name` want it.
@@ -229,7 +233,9 @@ pub fn valid_slug(raw: Option<&str>) -> Result<String, Refusal> {
     let name = raw.map(str::trim).unwrap_or("");
     if name.is_empty()
         || name.len() > MAX_NAME_LEN
-        || !name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
     {
         return Err(INVALID);
     }
@@ -279,7 +285,9 @@ pub fn group_fields(cmd: &CmdPayload) -> Result<(String, String, Option<String>)
     }
     let color = match cmd.patch.as_ref().and_then(|p| p.get("color")) {
         None | Some(Value::Null) => None,
-        Some(Value::String(c)) if ["primary", "info", "success", "warning", "neutral"].contains(&c.as_str()) => {
+        Some(Value::String(c))
+            if ["primary", "info", "success", "warning", "neutral"].contains(&c.as_str()) =>
+        {
             Some(c.clone())
         }
         Some(_) => return Err(INVALID),
@@ -301,7 +309,9 @@ pub fn skill_rel_path(raw: &str) -> Result<PathBuf, Refusal> {
     }
     let segments: Vec<&str> = raw.split('/').collect();
     if segments.len() > MAX_PATH_DEPTH
-        || segments.iter().any(|s| s.is_empty() || *s == "." || *s == ".." || s.starts_with('.') || s.contains(':'))
+        || segments.iter().any(|s| {
+            s.is_empty() || *s == "." || *s == ".." || s.starts_with('.') || s.contains(':')
+        })
     {
         return Err(PATH_REFUSED);
     }
@@ -338,7 +348,9 @@ pub fn confined_file(root: &Path, rel: &Path) -> Result<PathBuf, Refusal> {
 /// them: by name, hidden entries and symlinks left out, at most [`MAX_FILES`].
 pub fn list_skill_files(root: &Path) -> Vec<SkillFileInfo> {
     fn walk(root: &Path, rel: &Path, depth: usize, out: &mut Vec<SkillFileInfo>) {
-        let Ok(entries) = std::fs::read_dir(root.join(rel)) else { return };
+        let Ok(entries) = std::fs::read_dir(root.join(rel)) else {
+            return;
+        };
         let mut entries: Vec<_> = entries.flatten().collect();
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
@@ -356,7 +368,10 @@ pub fn list_skill_files(root: &Path) -> Vec<SkillFileInfo> {
             } else if ft.is_file() {
                 let p = path.to_string_lossy().replace('\\', "/");
                 if p != SKILL_MD {
-                    out.push(SkillFileInfo { path: p, size: e.metadata().map(|m| m.len()).unwrap_or(0) });
+                    out.push(SkillFileInfo {
+                        path: p,
+                        size: e.metadata().map(|m| m.len()).unwrap_or(0),
+                    });
                 }
             }
         }
@@ -369,11 +384,15 @@ pub fn list_skill_files(root: &Path) -> Vec<SkillFileInfo> {
 /// A skill file's text for the viewer (or why it has none).
 pub fn read_skill_file(root: &Path, rel: &Path) -> Result<Result<String, &'static str>, Refusal> {
     let full = confined_file(root, rel)?;
-    let Ok(meta) = std::fs::metadata(&full) else { return Ok(Err("unreadable")) };
+    let Ok(meta) = std::fs::metadata(&full) else {
+        return Ok(Err("unreadable"));
+    };
     if meta.len() > MAX_FILE_BYTES as u64 {
         return Ok(Err("too_large"));
     }
-    let Ok(bytes) = std::fs::read(&full) else { return Ok(Err("unreadable")) };
+    let Ok(bytes) = std::fs::read(&full) else {
+        return Ok(Err("unreadable"));
+    };
     match String::from_utf8(bytes) {
         Ok(text) if !text.contains('\u{0}') => Ok(Ok(text)),
         _ => Ok(Err("binary")),
@@ -463,7 +482,10 @@ pub fn unpack_skill_archive(bytes: &[u8]) -> Result<SkillArchive, Refusal> {
             return Err(TOO_LARGE);
         }
         let mut data = Vec::new();
-        (&mut entry).take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut data).map_err(|_| INVALID)?;
+        (&mut entry)
+            .take(MAX_FILE_BYTES as u64 + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| INVALID)?;
         total += data.len();
         if data.len() > MAX_FILE_BYTES || total > MAX_UNPACKED_BYTES {
             return Err(TOO_LARGE);
@@ -487,15 +509,21 @@ pub fn zip_skill(root: &Path, name: &str) -> Result<Vec<u8>, Refusal> {
     let mut total = 0usize;
     for p in paths {
         let full = confined_file(root, Path::new(&p))?;
-        let Ok(data) = std::fs::read(&full) else { continue };
+        let Ok(data) = std::fs::read(&full) else {
+            continue;
+        };
         total += data.len();
         if total > MAX_EXPORT_BYTES {
             return Err(TOO_LARGE);
         }
-        zip.start_file(format!("{name}/{p}"), options).map_err(|e| failed(e.to_string()))?;
+        zip.start_file(format!("{name}/{p}"), options)
+            .map_err(|e| failed(e.to_string()))?;
         zip.write_all(&data).map_err(|e| failed(e.to_string()))?;
     }
-    Ok(zip.finish().map_err(|e| failed(e.to_string()))?.into_inner())
+    Ok(zip
+        .finish()
+        .map_err(|e| failed(e.to_string()))?
+        .into_inner())
 }
 
 /// Bytes sent base64 in `data_base64`, refusing an oversize payload unread.
@@ -504,24 +532,46 @@ fn decode_base64(raw: Option<&str>, max: usize) -> Result<Vec<u8>, Refusal> {
     if raw.len() > max / 3 * 4 + 8 {
         return Err(TOO_LARGE);
     }
-    base64::engine::general_purpose::STANDARD.decode(raw).map_err(|_| MALFORMED)
+    base64::engine::general_purpose::STANDARD
+        .decode(raw)
+        .map_err(|_| MALFORMED)
 }
 
 // ---- Reads --------------------------------------------------------------------
 
 fn item_info_skill(s: skills::Skill) -> LibraryItemInfo {
-    LibraryItemInfo { id: s.id, name: s.name, description: s.description, target: s.target, updated_at: s.updated_at }
+    LibraryItemInfo {
+        id: s.id,
+        name: s.name,
+        description: s.description,
+        target: s.target,
+        updated_at: s.updated_at,
+    }
 }
 
 fn item_info_rule(r: rules::Rule) -> LibraryItemInfo {
-    LibraryItemInfo { id: r.id, name: r.name, description: r.description, target: r.target, updated_at: r.updated_at }
+    LibraryItemInfo {
+        id: r.id,
+        name: r.name,
+        description: r.description,
+        target: r.target,
+        updated_at: r.updated_at,
+    }
 }
 
 /// The library frame for `kind`.
 pub async fn library(db: &Db, kind: GroupKind) -> Result<LibraryInfo, String> {
     let items = match kind {
-        GroupKind::Skill => skills::list_skills_inner(db).await?.into_iter().map(item_info_skill).collect(),
-        GroupKind::Rule => rules::list_rules_inner(db).await?.into_iter().map(item_info_rule).collect(),
+        GroupKind::Skill => skills::list_skills_inner(db)
+            .await?
+            .into_iter()
+            .map(item_info_skill)
+            .collect(),
+        GroupKind::Rule => rules::list_rules_inner(db)
+            .await?
+            .into_iter()
+            .map(item_info_rule)
+            .collect(),
     };
     let groups = groups::list_groups_inner(db, kind)
         .await?
@@ -546,10 +596,22 @@ pub async fn library(db: &Db, kind: GroupKind) -> Result<LibraryInfo, String> {
 
 /// An item's markdown, its row and (a skill's) extra files, plus its source
 /// on the Host (kept here: the frame never carries it).
-async fn item_content(db: &Db, kind: GroupKind, id: &str) -> Result<(LibraryItemContent, PathBuf), Refusal> {
+async fn item_content(
+    db: &Db,
+    kind: GroupKind,
+    id: &str,
+) -> Result<(LibraryItemContent, PathBuf), Refusal> {
     let exists = match kind {
-        GroupKind::Skill => skills::list_skills_inner(db).await.map_err(failed)?.iter().any(|s| s.id == id),
-        GroupKind::Rule => rules::list_rules_inner(db).await.map_err(failed)?.iter().any(|r| r.id == id),
+        GroupKind::Skill => skills::list_skills_inner(db)
+            .await
+            .map_err(failed)?
+            .iter()
+            .any(|s| s.id == id),
+        GroupKind::Rule => rules::list_rules_inner(db)
+            .await
+            .map_err(failed)?
+            .iter()
+            .any(|r| r.id == id),
     };
     if !exists {
         return Err(NOT_FOUND);
@@ -573,31 +635,55 @@ async fn item_content(db: &Db, kind: GroupKind, id: &str) -> Result<(LibraryItem
             let rc = rules::get_rule_inner(db, id).await.map_err(failed)?;
             let source = PathBuf::from(&rc.rule.source_path);
             (
-                LibraryItemContent { item_kind: "rule".into(), item: item_info_rule(rc.rule), content: rc.content, files: vec![] },
+                LibraryItemContent {
+                    item_kind: "rule".into(),
+                    item: item_info_rule(rc.rule),
+                    content: rc.content,
+                    files: vec![],
+                },
                 source,
             )
         }
     })
 }
 
-async fn name_taken(db: &Db, kind: GroupKind, name: &str, except: Option<&str>) -> Result<bool, Refusal> {
-    let table = if kind == GroupKind::Skill { "skills" } else { "rules" };
-    let row = sqlx::query(&format!("SELECT 1 FROM {table} WHERE name = ? AND id != ? LIMIT 1"))
-        .bind(name)
-        .bind(except.unwrap_or(""))
-        .fetch_optional(db)
-        .await
-        .map_err(|e| failed(e.to_string()))?;
+async fn name_taken(
+    db: &Db,
+    kind: GroupKind,
+    name: &str,
+    except: Option<&str>,
+) -> Result<bool, Refusal> {
+    let table = if kind == GroupKind::Skill {
+        "skills"
+    } else {
+        "rules"
+    };
+    let row = sqlx::query(&format!(
+        "SELECT 1 FROM {table} WHERE name = ? AND id != ? LIMIT 1"
+    ))
+    .bind(name)
+    .bind(except.unwrap_or(""))
+    .fetch_optional(db)
+    .await
+    .map_err(|e| failed(e.to_string()))?;
     Ok(row.is_some())
 }
 
 async fn item_exists(db: &Db, kind: GroupKind, id: &str) -> bool {
-    let table = if kind == GroupKind::Skill { "skills" } else { "rules" };
+    let table = if kind == GroupKind::Skill {
+        "skills"
+    } else {
+        "rules"
+    };
     crate::remote::data::exists(db, table, id).await
 }
 
 async fn group_exists(db: &Db, kind: GroupKind, id: &str) -> bool {
-    let table = if kind == GroupKind::Skill { "skill_groups" } else { "rule_groups" };
+    let table = if kind == GroupKind::Skill {
+        "skill_groups"
+    } else {
+        "rule_groups"
+    };
     crate::remote::data::exists(db, table, id).await
 }
 
@@ -615,10 +701,18 @@ pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
     }
     // A re-sent create (lost ack) carries the same client_msg_id: created
     // once, the duplicate acked with the first one's id.
-    let claim = matches!(action, "library_create" | "library_import" | "library_group_create")
-        .then(|| cmd.client_msg_id.as_deref().map(str::trim).filter(|id| !id.is_empty()))
-        .flatten()
-        .map(|id| format!("{action}:{id}"));
+    let claim = matches!(
+        action,
+        "library_create" | "library_import" | "library_group_create"
+    )
+    .then(|| {
+        cmd.client_msg_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    })
+    .flatten()
+    .map(|id| format!("{action}:{id}"));
     if let Some(key) = &claim {
         if message_claim_as(ctx, cmd, key, ClaimResult::Item).await != MessageClaim::Fresh {
             return;
@@ -634,7 +728,8 @@ pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
         }
     }
     // A file edit names its file in the audit row.
-    let detail = matches!(action, "skill_file_write" | "skill_file_delete").then(|| file_detail(cmd));
+    let detail =
+        matches!(action, "skill_file_write" | "skill_file_delete").then(|| file_detail(cmd));
     match result {
         Ok(created) => {
             accept(ctx, action, None, detail.as_deref()).await;
@@ -664,8 +759,17 @@ pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
 
 /// `<item id>:<path>` for the audit row, the path bounded and printable.
 pub(crate) fn file_detail(cmd: &CmdPayload) -> String {
-    let clean = |s: &str, n: usize| s.chars().filter(|c| !c.is_control()).take(n).collect::<String>();
-    format!("{}:{}", clean(cmd.item_id.as_deref().unwrap_or(""), 64), clean(cmd.path.as_deref().unwrap_or(""), 200))
+    let clean = |s: &str, n: usize| {
+        s.chars()
+            .filter(|c| !c.is_control())
+            .take(n)
+            .collect::<String>()
+    };
+    format!(
+        "{}:{}",
+        clean(cmd.item_id.as_deref().unwrap_or(""), 64),
+        clean(cmd.path.as_deref().unwrap_or(""), 200)
+    )
 }
 
 async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
@@ -696,7 +800,10 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
                         target: f.target,
                         content: f.content,
                     };
-                    skills::create_skill_inner(&dir, db, payload).await.map_err(failed)?.id
+                    skills::create_skill_inner(&dir, db, payload)
+                        .await
+                        .map_err(failed)?
+                        .id
                 }
                 GroupKind::Rule => {
                     let dir = rules::rules_dir(&ctx.app);
@@ -706,7 +813,10 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
                         target: f.target,
                         content: f.content,
                     };
-                    rules::create_rule_inner(&dir, db, payload).await.map_err(failed)?.id
+                    rules::create_rule_inner(&dir, db, payload)
+                        .await
+                        .map_err(failed)?
+                        .id
                 }
             };
             push_library(ctx, kind).await?;
@@ -727,7 +837,9 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
                         target: f.target,
                         content: f.content,
                     };
-                    skills::update_skill_inner(&skills::skills_dir(&ctx.app), db, payload).await.map(|_| ())
+                    skills::update_skill_inner(&skills::skills_dir(&ctx.app), db, payload)
+                        .await
+                        .map(|_| ())
                 }
                 GroupKind::Rule => {
                     let payload = rules::UpdateRulePayload {
@@ -737,7 +849,9 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
                         target: f.target,
                         content: f.content,
                     };
-                    rules::update_rule_inner(&rules::rules_dir(&ctx.app), db, payload).await.map(|_| ())
+                    rules::update_rule_inner(&rules::rules_dir(&ctx.app), db, payload)
+                        .await
+                        .map(|_| ())
                 }
             };
             // Saved even when syncing to a project failed: the list moves either way.
@@ -755,14 +869,17 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
             outcome.map(|_| None).map_err(failed)
         }
         "library_apply_all" | "library_reapply" => {
-            let id = if cmd.action == "library_reapply" && cmd.item_id.as_deref().unwrap_or("").is_empty() {
+            let id = if cmd.action == "library_reapply"
+                && cmd.item_id.as_deref().unwrap_or("").is_empty()
+            {
                 None
             } else {
                 Some(require_item(db, kind, cmd).await?)
             };
             let outcome = match (kind, cmd.action.as_str()) {
                 (GroupKind::Skill, "library_apply_all") => {
-                    projects::apply_skill_to_all_projects_inner(db, id.as_deref().unwrap_or("")).await
+                    projects::apply_skill_to_all_projects_inner(db, id.as_deref().unwrap_or(""))
+                        .await
                 }
                 (GroupKind::Rule, "library_apply_all") => {
                     rules::apply_rule_to_all_projects_inner(db, id.as_deref().unwrap_or("")).await
@@ -776,8 +893,16 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
                 ctx,
                 cmd,
                 outcome.applied as u64,
-                outcome.failures.into_iter().map(|f| f.project_name).collect(),
-                outcome.saved_without_folder.into_iter().map(|s| s.project_name).collect(),
+                outcome
+                    .failures
+                    .into_iter()
+                    .map(|f| f.project_name)
+                    .collect(),
+                outcome
+                    .saved_without_folder
+                    .into_iter()
+                    .map(|s| s.project_name)
+                    .collect(),
             )
             .await;
             Ok(None)
@@ -798,25 +923,39 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
                         let full = confined_file(&dest, rel)?;
                         std::fs::write(&full, data).map_err(|e| failed(e.to_string()))?;
                     }
-                    skills::register_imported_skill_inner(db, archive.name, &dest).await.map_err(failed)?.id
+                    skills::register_imported_skill_inner(db, archive.name, &dest)
+                        .await
+                        .map_err(failed)?
+                        .id
                 }
                 GroupKind::Rule => {
                     let content = cmd.content.as_deref().ok_or(MALFORMED)?;
                     if content.len() > MAX_FILE_BYTES {
                         return Err(TOO_LARGE);
                     }
-                    let stem = cmd
-                        .file_name
-                        .as_deref()
-                        .map(|n| Path::new(n).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
+                    let stem = cmd.file_name.as_deref().map(|n| {
+                        Path::new(n)
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default()
+                    });
                     // The name (frontmatter, else the file's) must be a slug.
                     let (fm_name, _, _) = rules::parse_rule_frontmatter(content);
-                    let name = if fm_name.is_empty() { stem.clone().unwrap_or_default() } else { fm_name };
+                    let name = if fm_name.is_empty() {
+                        stem.clone().unwrap_or_default()
+                    } else {
+                        fm_name
+                    };
                     valid_slug(Some(&name))?;
-                    rules::import_rule_inner(&rules::rules_dir(&ctx.app), db, content, stem.as_deref())
-                        .await
-                        .map_err(failed)?
-                        .id
+                    rules::import_rule_inner(
+                        &rules::rules_dir(&ctx.app),
+                        db,
+                        content,
+                        stem.as_deref(),
+                    )
+                    .await
+                    .map_err(failed)?
+                    .id
                 }
             };
             push_library(ctx, kind).await?;
@@ -826,12 +965,18 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
             let id = require_item(db, kind, cmd).await?;
             let (content, source) = item_content(db, kind, &id).await?;
             let (file_name, bytes) = match kind {
-                GroupKind::Skill => (format!("{}.zip", content.item.name), zip_skill(&source, &content.item.name)?),
+                GroupKind::Skill => (
+                    format!("{}.zip", content.item.name),
+                    zip_skill(&source, &content.item.name)?,
+                ),
                 GroupKind::Rule => {
                     if content.content.len() > MAX_EXPORT_BYTES {
                         return Err(TOO_LARGE);
                     }
-                    (format!("{}.md", content.item.name), content.content.into_bytes())
+                    (
+                        format!("{}.md", content.item.name),
+                        content.content.into_bytes(),
+                    )
                 }
             };
             send_payload(
@@ -860,7 +1005,12 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
                     };
                     send_payload(
                         ctx,
-                        StreamPayload::SkillFile(SkillFileContent { item_id: id, path: raw.to_string(), text, issue }),
+                        StreamPayload::SkillFile(SkillFileContent {
+                            item_id: id,
+                            path: raw.to_string(),
+                            text,
+                            issue,
+                        }),
                     )
                     .await;
                 }
@@ -880,32 +1030,55 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
         }
         "library_group_create" => {
             let (name, description, color) = group_fields(cmd)?;
-            let g = groups::create_group_inner(db, kind, CreateGroupPayload { name, description, color })
-                .await
-                .map_err(failed)?;
+            let g = groups::create_group_inner(
+                db,
+                kind,
+                CreateGroupPayload {
+                    name,
+                    description,
+                    color,
+                },
+            )
+            .await
+            .map_err(failed)?;
             push_library(ctx, kind).await?;
             Ok(Some(g.id))
         }
         "library_group_update" => {
             let id = require_group(db, kind, cmd).await?;
             let (name, description, color) = group_fields(cmd)?;
-            groups::update_group_inner(db, kind, UpdateGroupPayload { id, name, description, color })
-                .await
-                .map_err(failed)?;
+            groups::update_group_inner(
+                db,
+                kind,
+                UpdateGroupPayload {
+                    id,
+                    name,
+                    description,
+                    color,
+                },
+            )
+            .await
+            .map_err(failed)?;
             push_library(ctx, kind).await?;
             Ok(None)
         }
         "library_group_delete" => {
             let id = require_group(db, kind, cmd).await?;
-            groups::delete_group_inner(db, kind, &id).await.map_err(failed)?;
+            groups::delete_group_inner(db, kind, &id)
+                .await
+                .map_err(failed)?;
             projects::emit_projects_changed(&ctx.app);
             push_library(ctx, kind).await?;
             Ok(None)
         }
         "library_group_reorder" => {
             let ids = id_list(cmd)?;
-            let current: Vec<String> =
-                groups::list_groups_inner(db, kind).await.map_err(failed)?.into_iter().map(|g| g.id).collect();
+            let current: Vec<String> = groups::list_groups_inner(db, kind)
+                .await
+                .map_err(failed)?
+                .into_iter()
+                .map(|g| g.id)
+                .collect();
             // A permutation of the current groups, nothing else.
             let mut a = ids.clone();
             let mut b = current;
@@ -914,7 +1087,9 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
             if a != b {
                 return Err(MALFORMED);
             }
-            groups::reorder_groups_inner(db, kind, &ids).await.map_err(failed)?;
+            groups::reorder_groups_inner(db, kind, &ids)
+                .await
+                .map_err(failed)?;
             push_library(ctx, kind).await?;
             Ok(None)
         }
@@ -940,7 +1115,9 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
                     return Err(NOT_FOUND);
                 }
             }
-            let outcome = groups::set_group_members_inner(db, kind, &id, ids).await.map_err(failed)?;
+            let outcome = groups::set_group_members_inner(db, kind, &id, ids)
+                .await
+                .map_err(failed)?;
             projects::emit_projects_changed(&ctx.app);
             push_library(ctx, kind).await?;
             send_outcome(
@@ -955,14 +1132,24 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
         }
         "library_group_apply_all" => {
             let id = require_group(db, kind, cmd).await?;
-            let outcome = groups::apply_group_to_all_projects_inner(db, kind, &id).await.map_err(failed)?;
+            let outcome = groups::apply_group_to_all_projects_inner(db, kind, &id)
+                .await
+                .map_err(failed)?;
             projects::emit_projects_changed(&ctx.app);
             send_outcome(
                 ctx,
                 cmd,
                 outcome.applied as u64,
-                outcome.failures.into_iter().map(|f| f.project_name).collect(),
-                outcome.saved_without_folder.into_iter().map(|s| s.project_name).collect(),
+                outcome
+                    .failures
+                    .into_iter()
+                    .map(|f| f.project_name)
+                    .collect(),
+                outcome
+                    .saved_without_folder
+                    .into_iter()
+                    .map(|s| s.project_name)
+                    .collect(),
             )
             .await;
             Ok(None)
@@ -1019,7 +1206,13 @@ async fn push_library(ctx: &HandlerCtx, kind: GroupKind) -> LibResult {
     Ok(None)
 }
 
-async fn send_outcome(ctx: &HandlerCtx, cmd: &CmdPayload, applied: u64, failed: Vec<String>, saved_without_folder: Vec<String>) {
+async fn send_outcome(
+    ctx: &HandlerCtx,
+    cmd: &CmdPayload,
+    applied: u64,
+    failed: Vec<String>,
+    saved_without_folder: Vec<String>,
+) {
     let mut saved = saved_without_folder;
     saved.dedup();
     send_payload(
@@ -1055,19 +1248,39 @@ mod tests {
             assert!(!permitted(a, true, false), "{a}");
             assert!(permitted(a, true, true), "{a}");
         }
-        assert!(permitted("todo_list", false, false), "other actions are not this module's");
+        assert!(
+            permitted("todo_list", false, false),
+            "other actions are not this module's"
+        );
         for a in ACTIONS {
-            assert!(crate::remote::command::is_allowed_action(a), "{a} allow-listed");
-            let read = matches!(a, "library_list" | "library_get" | "skill_file_read" | "library_group_members_get");
-            assert_eq!(crate::remote::command::is_read_only_action(a), read, "{a} budget");
+            assert!(
+                crate::remote::command::is_allowed_action(a),
+                "{a} allow-listed"
+            );
+            let read = matches!(
+                a,
+                "library_list" | "library_get" | "skill_file_read" | "library_group_members_get"
+            );
+            assert_eq!(
+                crate::remote::command::is_read_only_action(a),
+                read,
+                "{a} budget"
+            );
         }
-        assert!(crate::remote::protocol::HOST_FEATURES.contains(&crate::remote::protocol::FEATURE_SKILLS_RULES));
+        assert!(crate::remote::protocol::HOST_FEATURES
+            .contains(&crate::remote::protocol::FEATURE_SKILLS_RULES));
     }
 
     #[test]
     fn skill_file_paths_stay_relative_and_visible() {
-        assert_eq!(skill_rel_path("references/api.md"), Ok(PathBuf::from("references/api.md")));
-        assert_eq!(skill_rel_path("scripts/run.sh"), Ok(PathBuf::from("scripts/run.sh")));
+        assert_eq!(
+            skill_rel_path("references/api.md"),
+            Ok(PathBuf::from("references/api.md"))
+        );
+        assert_eq!(
+            skill_rel_path("scripts/run.sh"),
+            Ok(PathBuf::from("scripts/run.sh"))
+        );
         for bad in [
             "",
             "/etc/passwd",
@@ -1086,7 +1299,10 @@ mod tests {
         ] {
             assert_eq!(skill_rel_path(bad), Err(PATH_REFUSED), "{bad:?}");
         }
-        assert_eq!(skill_rel_path(&"a".repeat(MAX_PATH_LEN + 1)), Err(PATH_REFUSED));
+        assert_eq!(
+            skill_rel_path(&"a".repeat(MAX_PATH_LEN + 1)),
+            Err(PATH_REFUSED)
+        );
     }
 
     #[test]
@@ -1098,22 +1314,50 @@ mod tests {
         assert_eq!(read_skill_file(&root, &rel), Ok(Ok("# API".to_string())));
         std::fs::write(root.join(".secret"), "x").unwrap();
         let files = list_skill_files(&root);
-        assert_eq!(files, vec![SkillFileInfo { path: "references/api.md".into(), size: 5 }], "hidden and SKILL.md left out");
+        assert_eq!(
+            files,
+            vec![SkillFileInfo {
+                path: "references/api.md".into(),
+                size: 5
+            }],
+            "hidden and SKILL.md left out"
+        );
 
         // Size limit, SKILL.md and binaries.
-        assert_eq!(write_skill_file(&root, &rel, &vec![b'a'; MAX_FILE_BYTES + 1]), Err(TOO_LARGE));
-        assert_eq!(write_skill_file(&root, Path::new("SKILL.md"), b"x"), Err(PATH_REFUSED));
-        assert_eq!(delete_skill_file(&root, Path::new("SKILL.md")), Err(PATH_REFUSED));
+        assert_eq!(
+            write_skill_file(&root, &rel, &vec![b'a'; MAX_FILE_BYTES + 1]),
+            Err(TOO_LARGE)
+        );
+        assert_eq!(
+            write_skill_file(&root, Path::new("SKILL.md"), b"x"),
+            Err(PATH_REFUSED)
+        );
+        assert_eq!(
+            delete_skill_file(&root, Path::new("SKILL.md")),
+            Err(PATH_REFUSED)
+        );
         std::fs::write(root.join("bin.dat"), [0u8, 1, 2]).unwrap();
-        assert_eq!(read_skill_file(&root, Path::new("bin.dat")), Ok(Err("binary")));
+        assert_eq!(
+            read_skill_file(&root, Path::new("bin.dat")),
+            Ok(Err("binary"))
+        );
         std::fs::write(root.join("big.txt"), vec![b'a'; MAX_FILE_BYTES + 1]).unwrap();
-        assert_eq!(read_skill_file(&root, Path::new("big.txt")), Ok(Err("too_large")));
+        assert_eq!(
+            read_skill_file(&root, Path::new("big.txt")),
+            Ok(Err("too_large"))
+        );
 
         // A folder is not a file.
-        assert_eq!(write_skill_file(&root, Path::new("references"), b"x"), Err(PATH_REFUSED));
+        assert_eq!(
+            write_skill_file(&root, Path::new("references"), b"x"),
+            Err(PATH_REFUSED)
+        );
 
         delete_skill_file(&root, &rel).unwrap();
-        assert!(!root.join("references").exists(), "the emptied folder goes too");
+        assert!(
+            !root.join("references").exists(),
+            "the emptied folder goes too"
+        );
         assert_eq!(delete_skill_file(&root, &rel), Err(NOT_FOUND));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1126,17 +1370,35 @@ mod tests {
         std::fs::write(outside.join("target.txt"), "secret").unwrap();
         std::os::unix::fs::symlink(&outside, root.join("refs")).unwrap();
         std::os::unix::fs::symlink(outside.join("target.txt"), root.join("link.txt")).unwrap();
-        assert_eq!(write_skill_file(&root, Path::new("refs/new.md"), b"x"), Err(PATH_REFUSED));
+        assert_eq!(
+            write_skill_file(&root, Path::new("refs/new.md"), b"x"),
+            Err(PATH_REFUSED)
+        );
         assert!(!outside.join("new.md").exists());
-        assert_eq!(write_skill_file(&root, Path::new("link.txt"), b"x"), Err(PATH_REFUSED));
-        assert_eq!(std::fs::read_to_string(outside.join("target.txt")).unwrap(), "secret");
-        assert_eq!(read_skill_file(&root, Path::new("link.txt")), Err(PATH_REFUSED));
-        assert_eq!(delete_skill_file(&root, Path::new("link.txt")), Err(PATH_REFUSED));
+        assert_eq!(
+            write_skill_file(&root, Path::new("link.txt"), b"x"),
+            Err(PATH_REFUSED)
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.join("target.txt")).unwrap(),
+            "secret"
+        );
+        assert_eq!(
+            read_skill_file(&root, Path::new("link.txt")),
+            Err(PATH_REFUSED)
+        );
+        assert_eq!(
+            delete_skill_file(&root, Path::new("link.txt")),
+            Err(PATH_REFUSED)
+        );
         assert!(list_skill_files(&root).is_empty(), "links are not listed");
         // A skill folder that is itself a link is refused.
         let linked_root = temp_dir("lroot").join("skill");
         std::os::unix::fs::symlink(&outside, &linked_root).unwrap();
-        assert_eq!(write_skill_file(&linked_root, Path::new("a.md"), b"x"), Err(PATH_REFUSED));
+        assert_eq!(
+            write_skill_file(&linked_root, Path::new("a.md"), b"x"),
+            Err(PATH_REFUSED)
+        );
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(outside).unwrap();
     }
@@ -1144,7 +1406,8 @@ mod tests {
     fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, data) in entries {
-            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
             zip.write_all(data).unwrap();
         }
         zip.finish().unwrap().into_inner()
@@ -1152,7 +1415,11 @@ mod tests {
 
     #[test]
     fn skill_archives_are_checked_before_anything_is_written() {
-        let ok = unpack_skill_archive(&zip_of(&[("my-skill/SKILL.md", b"---\n"), ("my-skill/references/a.md", b"a")])).unwrap();
+        let ok = unpack_skill_archive(&zip_of(&[
+            ("my-skill/SKILL.md", b"---\n"),
+            ("my-skill/references/a.md", b"a"),
+        ]))
+        .unwrap();
         assert_eq!(ok.name, "my-skill");
         assert_eq!(ok.files.len(), 2);
         for bad in [
@@ -1165,9 +1432,15 @@ mod tests {
             assert!(unpack_skill_archive(&bad).is_err());
         }
         let big = vec![b'a'; MAX_FILE_BYTES + 1];
-        assert_eq!(unpack_skill_archive(&zip_of(&[("s/SKILL.md", b"x"), ("s/big.md", &big)])), Err(TOO_LARGE));
+        assert_eq!(
+            unpack_skill_archive(&zip_of(&[("s/SKILL.md", b"x"), ("s/big.md", &big)])),
+            Err(TOO_LARGE)
+        );
         assert_eq!(unpack_skill_archive(b"not a zip"), Err(INVALID));
-        assert_eq!(unpack_skill_archive(&vec![0; MAX_IMPORT_BYTES + 1]), Err(TOO_LARGE));
+        assert_eq!(
+            unpack_skill_archive(&vec![0; MAX_IMPORT_BYTES + 1]),
+            Err(TOO_LARGE)
+        );
     }
 
     #[test]
@@ -1179,7 +1452,11 @@ mod tests {
         std::fs::write(root.join(".env"), "SECRET").unwrap();
         let bytes = zip_skill(&root, "s").unwrap();
         let back = unpack_skill_archive(&bytes).unwrap();
-        let mut names: Vec<_> = back.files.iter().map(|(p, _)| p.to_string_lossy().to_string()).collect();
+        let mut names: Vec<_> = back
+            .files
+            .iter()
+            .map(|(p, _)| p.to_string_lossy().to_string())
+            .collect();
         names.sort();
         assert_eq!(names, vec!["SKILL.md", "refs/a.md"]);
         std::fs::remove_dir_all(root).unwrap();
@@ -1192,14 +1469,19 @@ mod tests {
             "patch": { "kind": "skill", "name": "git-flow", "description": "d", "target": "codex", "content": "x" }
         })))
         .unwrap();
-        assert_eq!((ok.name.as_str(), ok.target.as_str()), ("git-flow", "codex"));
+        assert_eq!(
+            (ok.name.as_str(), ok.target.as_str()),
+            ("git-flow", "codex")
+        );
         for patch in [
             serde_json::json!({ "name": "bad name", "description": "d", "content": "x" }),
             serde_json::json!({ "name": "../x", "description": "d", "content": "x" }),
             serde_json::json!({ "name": "ok", "description": "", "content": "x" }),
             serde_json::json!({ "name": "ok", "description": "d", "target": "gpt", "content": "x" }),
         ] {
-            let c = cmd(serde_json::json!({ "kind": "cmd", "action": "library_create", "patch": patch }));
+            let c = cmd(
+                serde_json::json!({ "kind": "cmd", "action": "library_create", "patch": patch }),
+            );
             assert_eq!(item_fields(&c), Err(INVALID), "{patch}");
         }
         let big = cmd(serde_json::json!({
@@ -1207,20 +1489,33 @@ mod tests {
             "patch": { "name": "ok", "description": "d", "content": "a".repeat(MAX_FILE_BYTES + 1) }
         }));
         assert_eq!(item_fields(&big), Err(TOO_LARGE));
-        let g = cmd(serde_json::json!({ "kind": "cmd", "action": "library_group_create", "patch": { "name": " Core ", "color": "info" } }));
-        assert_eq!(group_fields(&g), Ok(("Core".into(), "".into(), Some("info".into()))));
-        let g = cmd(serde_json::json!({ "kind": "cmd", "action": "library_group_create", "patch": { "name": "x", "color": "red" } }));
+        let g = cmd(
+            serde_json::json!({ "kind": "cmd", "action": "library_group_create", "patch": { "name": " Core ", "color": "info" } }),
+        );
+        assert_eq!(
+            group_fields(&g),
+            Ok(("Core".into(), "".into(), Some("info".into())))
+        );
+        let g = cmd(
+            serde_json::json!({ "kind": "cmd", "action": "library_group_create", "patch": { "name": "x", "color": "red" } }),
+        );
         assert_eq!(group_fields(&g), Err(INVALID));
     }
 
     #[test]
     fn the_audit_detail_names_the_file_printably() {
-        let c = cmd(serde_json::json!({ "kind": "cmd", "action": "skill_file_write", "item_id": "s1", "path": "refs/a\n.md" }));
+        let c = cmd(
+            serde_json::json!({ "kind": "cmd", "action": "skill_file_write", "item_id": "s1", "path": "refs/a\n.md" }),
+        );
         assert_eq!(file_detail(&c), "s1:refs/a.md");
     }
 
     async fn db() -> Db {
-        let db = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::migrate!("./migrations").run(&db).await.unwrap();
         db
     }
@@ -1235,11 +1530,23 @@ mod tests {
             target: "both".into(),
             content: "---\nname: git-flow\n---\n".into(),
         };
-        let skill = skills::create_skill_inner(&dir, &db, payload).await.unwrap();
-        let g = groups::create_group_inner(&db, GroupKind::Skill, CreateGroupPayload { name: "Core".into(), description: "".into(), color: None })
+        let skill = skills::create_skill_inner(&dir, &db, payload)
             .await
             .unwrap();
-        groups::set_group_members_inner(&db, GroupKind::Skill, &g.id, vec![skill.id.clone()]).await.unwrap();
+        let g = groups::create_group_inner(
+            &db,
+            GroupKind::Skill,
+            CreateGroupPayload {
+                name: "Core".into(),
+                description: "".into(),
+                color: None,
+            },
+        )
+        .await
+        .unwrap();
+        groups::set_group_members_inner(&db, GroupKind::Skill, &g.id, vec![skill.id.clone()])
+            .await
+            .unwrap();
         let info = library(&db, GroupKind::Skill).await.unwrap();
         assert_eq!(info.items.len(), 1);
         assert_eq!(info.item_groups, vec![(skill.id.clone(), g.id.clone())]);
@@ -1248,13 +1555,25 @@ mod tests {
         assert!(json.contains("\"kind\":\"library\""));
         assert!(!json.contains(&dir.to_string_lossy().to_string()), "{json}");
 
-        let (content, source) = item_content(&db, GroupKind::Skill, &skill.id).await.unwrap();
+        let (content, source) = item_content(&db, GroupKind::Skill, &skill.id)
+            .await
+            .unwrap();
         assert_eq!(source, dir.join("git-flow"));
         let json = serde_json::to_string(&StreamPayload::LibraryItem(Box::new(content))).unwrap();
         assert!(!json.contains(&dir.to_string_lossy().to_string()), "{json}");
-        assert_eq!(item_content(&db, GroupKind::Rule, &skill.id).await.err(), Some(NOT_FOUND), "kinds don't mix");
-        assert!(name_taken(&db, GroupKind::Skill, "git-flow", None).await.unwrap());
-        assert!(!name_taken(&db, GroupKind::Skill, "git-flow", Some(&skill.id)).await.unwrap());
+        assert_eq!(
+            item_content(&db, GroupKind::Rule, &skill.id).await.err(),
+            Some(NOT_FOUND),
+            "kinds don't mix"
+        );
+        assert!(name_taken(&db, GroupKind::Skill, "git-flow", None)
+            .await
+            .unwrap());
+        assert!(
+            !name_taken(&db, GroupKind::Skill, "git-flow", Some(&skill.id))
+                .await
+                .unwrap()
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

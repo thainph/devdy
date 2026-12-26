@@ -35,7 +35,15 @@ pub(crate) async fn handle(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
         "radar_list" => handle_radar_list(ctx, cmd).await,
         "radar_refresh" => handle_radar_refresh(ctx, cmd).await,
         "radar_settings_set" => handle_radar_settings_set(ctx, cmd).await,
-        _ => reject(ctx, &cmd.action, cmd.run_id.as_deref(), RejectReason::NotAllowed).await,
+        _ => {
+            reject(
+                ctx,
+                &cmd.action,
+                cmd.run_id.as_deref(),
+                RejectReason::NotAllowed,
+            )
+            .await
+        }
     }
 }
 
@@ -109,8 +117,16 @@ pub(crate) fn split_settings(
         }
     }
 
-    let done_rules = if dr.is_empty() { None } else { Some(serde_json::Value::Object(dr)) };
-    let thresholds = if th.is_empty() { None } else { Some(serde_json::Value::Object(th)) };
+    let done_rules = if dr.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Object(dr))
+    };
+    let thresholds = if th.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Object(th))
+    };
     (done_rules, thresholds)
 }
 
@@ -118,7 +134,11 @@ pub(crate) fn split_settings(
 fn deadline_mapped(field_mappings: Option<&str>) -> bool {
     field_mappings
         .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
-        .and_then(|v| v.get("deadlineFieldId").and_then(|d| d.as_str()).map(|d| !d.trim().is_empty()))
+        .and_then(|v| {
+            v.get("deadlineFieldId")
+                .and_then(|d| d.as_str())
+                .map(|d| !d.trim().is_empty())
+        })
         .unwrap_or(false)
 }
 
@@ -135,7 +155,10 @@ async fn board_projects(db: &crate::db::Db) -> Result<Vec<RadarBoardWire>, Strin
     .map_err(|e| e.to_string())?;
     Ok(rows
         .into_iter()
-        .map(|(project_id, m)| RadarBoardWire { deadline_mapped: deadline_mapped(m.as_deref()), project_id })
+        .map(|(project_id, m)| RadarBoardWire {
+            deadline_mapped: deadline_mapped(m.as_deref()),
+            project_id,
+        })
         .collect())
 }
 
@@ -164,7 +187,13 @@ async fn radar_payload(
             saved_at: s.saved_at,
         })
         .collect();
-    Ok(StreamPayload::Radar { snapshots: items, done_rules, thresholds, boards, errors })
+    Ok(StreamPayload::Radar {
+        snapshots: items,
+        done_rules,
+        thresholds,
+        boards,
+        errors,
+    })
 }
 
 /// `radar_list` — send saved radar snapshots to the Controller.
@@ -213,9 +242,17 @@ pub(crate) fn error_code(e: &str) -> &'static str {
         || e.contains("token")
     {
         "auth"
-    } else if e.contains("404") || e.contains("not found") || e.contains("no board") || e.contains("no repo") {
+    } else if e.contains("404")
+        || e.contains("not found")
+        || e.contains("no board")
+        || e.contains("no repo")
+    {
         "not_found"
-    } else if e.contains("timed out") || e.contains("timeout") || e.contains("connect") || e.contains("network") {
+    } else if e.contains("timed out")
+        || e.contains("timeout")
+        || e.contains("connect")
+        || e.contains("network")
+    {
         "network"
     } else {
         "failed"
@@ -233,7 +270,11 @@ pub(crate) struct RefreshGate {
 impl RefreshGate {
     /// Take the gate at `now`; `false` = a refresh is running or just ran.
     pub(crate) fn try_start(&mut self, now: Instant) -> bool {
-        if self.running || self.last_start.is_some_and(|t| now.duration_since(t) < REFRESH_MIN_INTERVAL) {
+        if self.running
+            || self
+                .last_start
+                .is_some_and(|t| now.duration_since(t) < REFRESH_MIN_INTERVAL)
+        {
             return false;
         }
         self.running = true;
@@ -278,7 +319,10 @@ async fn handle_radar_refresh(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
         }
     };
     let project_ids = scope_projects(covered, cmd.project_ids.as_deref());
-    let started = refresh_gate().lock().map(|mut g| g.try_start(Instant::now())).unwrap_or(false);
+    let started = refresh_gate()
+        .lock()
+        .map(|mut g| g.try_start(Instant::now()))
+        .unwrap_or(false);
     accept(ctx, &cmd.action, None, (!started).then_some("coalesced")).await;
     command_ack(ctx, cmd, true, None).await;
     if !started {
@@ -292,14 +336,17 @@ async fn handle_radar_refresh(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
     let ctx = ctx.clone();
     tokio::spawn(async move {
         let release = GateRelease;
-        let errors: BTreeMap<String, String> = crate::commands::radar::refresh_projects(&ctx.db, project_ids.clone())
-            .await
-            .into_iter()
-            .map(|(id, e)| {
-                tracing::debug!(event = "remote_radar_fetch_failed", project_id = %id, error = %e);
-                (id, error_code(&e).to_string())
-            })
-            .collect();
+        let errors: BTreeMap<String, String> = crate::commands::radar::refresh_projects(
+            &ctx.db,
+            project_ids.clone(),
+        )
+        .await
+        .into_iter()
+        .map(|(id, e)| {
+            tracing::debug!(event = "remote_radar_fetch_failed", project_id = %id, error = %e);
+            (id, error_code(&e).to_string())
+        })
+        .collect();
         drop(release);
         match radar_payload(&ctx.db, &project_ids, Some(errors)).await {
             Ok(p) => send_payload(&ctx, p).await,
@@ -333,7 +380,11 @@ pub(crate) fn normalize_settings(raw: &serde_json::Value) -> Option<serde_json::
     let obj = raw.as_object()?;
     let mut thresholds = serde_json::Map::new();
     if let Some(t) = obj.get("thresholds").and_then(|t| t.as_object()) {
-        for (key, max) in [("dueSoonDays", 365.0), ("staleDays", 365.0), ("milestoneLagPct", 100.0)] {
+        for (key, max) in [
+            ("dueSoonDays", 365.0),
+            ("staleDays", 365.0),
+            ("milestoneLagPct", 100.0),
+        ] {
             if let Some(v) = clean_days(t.get(key), max) {
                 thresholds.insert(key.into(), v);
             }
@@ -342,7 +393,10 @@ pub(crate) fn normalize_settings(raw: &serde_json::Value) -> Option<serde_json::
     let mut stages = serde_json::Map::new();
     if let Some(m) = obj.get("stages").and_then(|m| m.as_object()) {
         for (name, stage) in m.iter().take(MAX_SETTING_ENTRIES) {
-            let (Some(name), Some(stage)) = (clean_name(&serde_json::json!(name)), stage.as_str()) else { continue };
+            let (Some(name), Some(stage)) = (clean_name(&serde_json::json!(name)), stage.as_str())
+            else {
+                continue;
+            };
             if STAGES.contains(&stage) {
                 stages.insert(name, serde_json::json!(stage));
             }
@@ -352,7 +406,12 @@ pub(crate) fn normalize_settings(raw: &serde_json::Value) -> Option<serde_json::
         let mut out: Vec<String> = obj
             .get(key)
             .and_then(|v| v.as_array())
-            .map(|a| a.iter().take(MAX_SETTING_ENTRIES).filter_map(clean_name).collect())
+            .map(|a| {
+                a.iter()
+                    .take(MAX_SETTING_ENTRIES)
+                    .filter_map(clean_name)
+                    .collect()
+            })
             .unwrap_or_default();
         out.sort();
         out.dedup();
@@ -431,17 +490,33 @@ mod tests {
     #[test]
     fn split_settings_returns_none_for_empty_or_missing() {
         assert_eq!(split_settings(None), (None, None));
-        assert_eq!(split_settings(Some(serde_json::Value::Object(Default::default()))), (None, None));
-        assert_eq!(split_settings(Some(json(r#"{"unrelated":"value"}"#))), (None, None));
+        assert_eq!(
+            split_settings(Some(serde_json::Value::Object(Default::default()))),
+            (None, None)
+        );
+        assert_eq!(
+            split_settings(Some(json(r#"{"unrelated":"value"}"#))),
+            (None, None)
+        );
     }
 
     #[test]
     fn requested_projects_stay_within_the_radar_covered_ones() {
         let covered = ids(&["a", "b", "c"]);
         assert_eq!(scope_projects(covered.clone(), None), covered);
-        assert_eq!(scope_projects(covered.clone(), Some(&[])), covered, "empty = all covered");
-        assert_eq!(scope_projects(covered.clone(), Some(&ids(&["c", "x", "a", "c"]))), ids(&["c", "a"]));
-        assert!(scope_projects(covered, Some(&ids(&["x"]))).is_empty(), "never an uncovered project");
+        assert_eq!(
+            scope_projects(covered.clone(), Some(&[])),
+            covered,
+            "empty = all covered"
+        );
+        assert_eq!(
+            scope_projects(covered.clone(), Some(&ids(&["c", "x", "a", "c"]))),
+            ids(&["c", "a"])
+        );
+        assert!(
+            scope_projects(covered, Some(&ids(&["x"]))).is_empty(),
+            "never an uncovered project"
+        );
     }
 
     #[test]
@@ -474,9 +549,15 @@ mod tests {
     fn a_fetch_error_crosses_as_a_code_only() {
         for (e, code) in [
             ("API rate limit exceeded for user acme", "rate_limited"),
-            ("GitHub returned 401: Bad credentials (token ghp_SECRET)", "auth"),
+            (
+                "GitHub returned 401: Bad credentials (token ghp_SECRET)",
+                "auth",
+            ),
             ("no GitHub account linked to this project", "auth"),
-            ("HTTP 404 https://api.github.com/orgs/acme/projects/1", "not_found"),
+            (
+                "HTTP 404 https://api.github.com/orgs/acme/projects/1",
+                "not_found",
+            ),
             ("error sending request: operation timed out", "network"),
             ("unexpected response body: {\"secret\":1}", "failed"),
         ] {
@@ -491,7 +572,10 @@ mod tests {
         assert!(g.try_start(t0));
         assert!(!g.try_start(t0), "one at a time");
         g.finish();
-        assert!(!g.try_start(t0 + Duration::from_secs(5)), "too soon after the last one");
+        assert!(
+            !g.try_start(t0 + Duration::from_secs(5)),
+            "too soon after the last one"
+        );
         assert!(g.try_start(t0 + REFRESH_MIN_INTERVAL + Duration::from_secs(1)));
         assert!(!g.try_start(t0 + REFRESH_MIN_INTERVAL * 5), "still running");
     }
@@ -500,8 +584,14 @@ mod tests {
     async fn board_projects_lists_linked_boards_only() {
         let db = crate::slack_threads::tests::memory_db().await;
         // The boards' GitHub account is beside the point here.
-        sqlx::query("PRAGMA foreign_keys = OFF").execute(&db).await.unwrap();
-        for (id, url, m) in [("b1", "https://board/1", r#"{"deadlineFieldId":"D"}"#), ("b2", "https://board/2", "{}")] {
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&db)
+            .await
+            .unwrap();
+        for (id, url, m) in [
+            ("b1", "https://board/1", r#"{"deadlineFieldId":"D"}"#),
+            ("b2", "https://board/2", "{}"),
+        ] {
             sqlx::query("INSERT INTO github_boards (id, account_id, url, title, field_mappings, created_at) VALUES (?, 'a', ?, 't', ?, 'c')")
                 .bind(id)
                 .bind(url)
@@ -528,8 +618,14 @@ mod tests {
         assert_eq!(
             boards,
             vec![
-                RadarBoardWire { project_id: "p1".into(), deadline_mapped: true },
-                RadarBoardWire { project_id: "p2".into(), deadline_mapped: false },
+                RadarBoardWire {
+                    project_id: "p1".into(),
+                    deadline_mapped: true
+                },
+                RadarBoardWire {
+                    project_id: "p2".into(),
+                    deadline_mapped: false
+                },
             ]
         );
     }
@@ -538,6 +634,9 @@ mod tests {
     fn a_huge_request_is_capped() {
         let covered: Vec<String> = (0..200).map(|i| i.to_string()).collect();
         let requested = covered.clone();
-        assert_eq!(scope_projects(covered, Some(&requested)).len(), MAX_REQUESTED_PROJECTS);
+        assert_eq!(
+            scope_projects(covered, Some(&requested)).len(),
+            MAX_REQUESTED_PROJECTS
+        );
     }
 }

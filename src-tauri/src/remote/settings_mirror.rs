@@ -136,46 +136,49 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
     let db = &ctx.db;
 
     // GitHub accounts — no global default, no PAT exposed.
-    let github_accounts = sqlx::query(
-        "SELECT id, label, username FROM github_accounts ORDER BY label",
-    )
-    .fetch_all(db)
-    .await
-    .map_err(|e| e.to_string())?
-    .into_iter()
-    .map(|r| AccountInfo {
-        id: r.get("id"),
-        label: r.get("label"),
-        detail: r.get::<Option<String>, _>("username").filter(|v| !v.is_empty()),
-        is_default: false,
-    })
-    .collect();
+    let github_accounts =
+        sqlx::query("SELECT id, label, username FROM github_accounts ORDER BY label")
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|r| AccountInfo {
+                id: r.get("id"),
+                label: r.get("label"),
+                detail: r
+                    .get::<Option<String>, _>("username")
+                    .filter(|v| !v.is_empty()),
+                is_default: false,
+            })
+            .collect();
 
     // GitLab accounts — no global default, no PAT exposed.
-    let gitlab_accounts = sqlx::query(
-        "SELECT id, label, username, host FROM gitlab_accounts ORDER BY label",
-    )
-    .fetch_all(db)
-    .await
-    .map_err(|e| e.to_string())?
-    .into_iter()
-    .map(|r| {
-        let username: Option<String> = r.get("username");
-        let host: Option<String> = r.get("host");
-        let detail = match (username.filter(|v| !v.is_empty()), host.filter(|v| !v.is_empty())) {
-            (Some(u), Some(h)) => Some(format!("{u}@{h}")),
-            (Some(u), None) => Some(u),
-            (None, Some(h)) => Some(h),
-            (None, None) => None,
-        };
-        AccountInfo {
-            id: r.get("id"),
-            label: r.get("label"),
-            detail,
-            is_default: false,
-        }
-    })
-    .collect();
+    let gitlab_accounts =
+        sqlx::query("SELECT id, label, username, host FROM gitlab_accounts ORDER BY label")
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|r| {
+                let username: Option<String> = r.get("username");
+                let host: Option<String> = r.get("host");
+                let detail = match (
+                    username.filter(|v| !v.is_empty()),
+                    host.filter(|v| !v.is_empty()),
+                ) {
+                    (Some(u), Some(h)) => Some(format!("{u}@{h}")),
+                    (Some(u), None) => Some(u),
+                    (None, Some(h)) => Some(h),
+                    (None, None) => None,
+                };
+                AccountInfo {
+                    id: r.get("id"),
+                    label: r.get("label"),
+                    detail,
+                    is_default: false,
+                }
+            })
+            .collect();
 
     // AWS / Azure accounts — no credentials exposed. Neither has a global
     // default: the default is per project (`projects.aws_account_id` /
@@ -185,39 +188,45 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
 
     // Cloudflare accounts — label only: no session, signed-in email, scopes or
     // Cloudflare account id. No `is_default` column (the default is per project).
-    let cloudflare_accounts = sqlx::query("SELECT id, label FROM cloudflare_accounts ORDER BY label")
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|r| AccountInfo {
-            id: r.get("id"),
-            label: r.get("label"),
-            detail: None,
-            is_default: false,
-        })
-        .collect();
+    let cloudflare_accounts =
+        sqlx::query("SELECT id, label FROM cloudflare_accounts ORDER BY label")
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|r| AccountInfo {
+                id: r.get("id"),
+                label: r.get("label"),
+                detail: None,
+                is_default: false,
+            })
+            .collect();
 
     // Google accounts — no OAuth token exposed; the email only where the
     // labels alone cannot tell two accounts apart (see `google_details`).
-    let google_rows: Vec<(String, String, String, bool)> = sqlx::query(
-        "SELECT id, label, email, is_default FROM google_accounts ORDER BY label",
-    )
-    .fetch_all(db)
-    .await
-    .map_err(|e| e.to_string())?
-    .into_iter()
-    .map(|r| (r.get("id"), r.get("label"), r.get("email"), r.get::<i64, _>("is_default") != 0))
-    .collect();
+    let google_rows: Vec<(String, String, String, bool)> =
+        sqlx::query("SELECT id, label, email, is_default FROM google_accounts ORDER BY label")
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|r| {
+                (
+                    r.get("id"),
+                    r.get("label"),
+                    r.get("email"),
+                    r.get::<i64, _>("is_default") != 0,
+                )
+            })
+            .collect();
     let google_accounts = google_details(google_rows);
 
     // Claude accounts — no config dir, no auth token; usage_pct from stats.
-    let claude_rows = sqlx::query(
-        "SELECT id, label, is_default FROM claude_accounts ORDER BY label",
-    )
-    .fetch_all(db)
-    .await
-    .map_err(|e| e.to_string())?;
+    let claude_rows =
+        sqlx::query("SELECT id, label, is_default FROM claude_accounts ORDER BY label")
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?;
 
     let mut claude_accounts = Vec::with_capacity(claude_rows.len());
     for row in claude_rows {
@@ -245,7 +254,11 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
 
     let default_engine = {
         let v = setting("default_engine").await;
-        if v.trim().is_empty() { "claude".to_string() } else { v }
+        if v.trim().is_empty() {
+            "claude".to_string()
+        } else {
+            v
+        }
     };
     let claude_model = setting("claude_model").await;
     let codex_model = setting("codex_model").await;
@@ -264,7 +277,12 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         .await
         .map_err(|e| e.to_string())?
         .into_iter()
-        .map(|a| SlackAccountInfo { id: a.id, team_name: a.team_name, host: a.host, verified: a.verified })
+        .map(|a| SlackAccountInfo {
+            id: a.id,
+            team_name: a.team_name,
+            host: a.host,
+            verified: a.verified,
+        })
         .collect();
 
     Ok(SettingsSnapshot {
@@ -281,7 +299,9 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         default_engine,
         claude_model,
         codex_model,
-        inbox: InboxSummary { enabled: inbox_enabled },
+        inbox: InboxSummary {
+            enabled: inbox_enabled,
+        },
         slack_customers: CountSummary { count: slack_count },
         slack_accounts,
     })
@@ -290,15 +310,25 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
 /// Cloud (AWS / Azure) accounts for the snapshot: id and label only. These
 /// tables have no `is_default` column — a default exists only per project — so
 /// every entry reports `is_default: false`.
-async fn cloud_account_infos(db: &sqlx::SqlitePool, table: &'static str) -> Result<Vec<AccountInfo>, String> {
+async fn cloud_account_infos(
+    db: &sqlx::SqlitePool,
+    table: &'static str,
+) -> Result<Vec<AccountInfo>, String> {
     debug_assert!(matches!(table, "aws_accounts" | "azure_accounts"));
-    Ok(sqlx::query(&format!("SELECT id, label FROM {table} ORDER BY label"))
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|r| AccountInfo { id: r.get("id"), label: r.get("label"), detail: None, is_default: false })
-        .collect())
+    Ok(
+        sqlx::query(&format!("SELECT id, label FROM {table} ORDER BY label"))
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|r| AccountInfo {
+                id: r.get("id"),
+                label: r.get("label"),
+                detail: None,
+                is_default: false,
+            })
+            .collect(),
+    )
 }
 
 /// Codex accounts for the snapshot: label, default, usage, status, email and
@@ -354,7 +384,12 @@ fn google_details(rows: Vec<(String, String, String, bool)>) -> Vec<AccountInfo>
         .map(|(id, label, email, is_default)| {
             let ambiguous = seen.get(&label_key(&label)).copied().unwrap_or(0) > 1;
             let says_more = !email.trim().is_empty() && label_key(&email) != label_key(&label);
-            AccountInfo { id, detail: (ambiguous && says_more).then_some(email), label, is_default }
+            AccountInfo {
+                id,
+                detail: (ambiguous && says_more).then_some(email),
+                label,
+                is_default,
+            }
         })
         .collect()
 }
@@ -428,7 +463,11 @@ async fn handle_set_engine_model(ctx: &HandlerCtx, cmd: &CmdPayload) {
         command_ack(ctx, cmd, false, Some("model_rejected")).await;
         return;
     }
-    let key = if engine == "codex" { "codex_model" } else { "claude_model" };
+    let key = if engine == "codex" {
+        "codex_model"
+    } else {
+        "claude_model"
+    };
     match crate::commands::settings::set_setting(&ctx.db, key, model).await {
         Ok(()) => {
             crate::remote::live_lists::emit_setting_changed(&ctx.app, key);
@@ -556,7 +595,12 @@ mod tests {
             .unwrap();
         sqlx::migrate!("./migrations").run(&db).await.unwrap();
         // The old query selected a non-existent `azure_accounts.is_default`.
-        assert!(sqlx::query("SELECT id, label, is_default FROM azure_accounts").fetch_all(&db).await.is_err());
+        assert!(
+            sqlx::query("SELECT id, label, is_default FROM azure_accounts")
+                .fetch_all(&db)
+                .await
+                .is_err()
+        );
         sqlx::query(
             "INSERT INTO azure_accounts (id, label, created_at) VALUES ('z2', 'Prod', 'c'), ('z1', 'Dev', 'c')",
         )
@@ -568,10 +612,16 @@ mod tests {
             .await
             .unwrap();
         let azure = cloud_account_infos(&db, "azure_accounts").await.unwrap();
-        assert_eq!(azure.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["z1", "z2"]);
+        assert_eq!(
+            azure.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["z1", "z2"]
+        );
         assert!(azure.iter().all(|a| !a.is_default && a.detail.is_none()));
         let aws = cloud_account_infos(&db, "aws_accounts").await.unwrap();
-        assert_eq!((aws.len(), aws[0].label.as_str(), aws[0].is_default), (1, "Main", false));
+        assert_eq!(
+            (aws.len(), aws[0].label.as_str(), aws[0].is_default),
+            (1, "Main", false)
+        );
     }
 
     #[tokio::test]
@@ -592,15 +642,24 @@ mod tests {
         .unwrap();
         let infos = codex_account_infos(&db).await.unwrap();
         assert_eq!(infos[0].label, "New");
-        assert_eq!((infos[0].status.as_str(), infos[0].email.as_deref()), ("unknown", None));
         assert_eq!(
-            (infos[1].status.as_str(), infos[1].email.as_deref(), infos[1].plan.as_deref(), infos[1].is_default),
+            (infos[0].status.as_str(), infos[0].email.as_deref()),
+            ("unknown", None)
+        );
+        assert_eq!(
+            (
+                infos[1].status.as_str(),
+                infos[1].email.as_deref(),
+                infos[1].plan.as_deref(),
+                infos[1].is_default
+            ),
             ("ready", Some("me@x.y"), Some("pro"), true)
         );
         let json = serde_json::to_string(&infos).unwrap();
         assert!(!json.contains("/secret"), "{json}");
         // An older Host's entry (no status) still parses.
-        let old: CodexAccountInfo = serde_json::from_str(r#"{"id":"a","label":"A","is_default":false}"#).unwrap();
+        let old: CodexAccountInfo =
+            serde_json::from_str(r#"{"id":"a","label":"A","is_default":false}"#).unwrap();
         assert_eq!(old.status, "unknown");
     }
 
@@ -654,7 +713,12 @@ mod tests {
             codex_model: "".into(),
             inbox: InboxSummary { enabled: false },
             slack_customers: CountSummary { count: 1 },
-            slack_accounts: vec![SlackAccountInfo { id: "s1".into(), team_name: "Acme".into(), host: "acme.slack.com".into(), verified: true }],
+            slack_accounts: vec![SlackAccountInfo {
+                id: "s1".into(),
+                team_name: "Acme".into(),
+                host: "acme.slack.com".into(),
+                verified: true,
+            }],
         };
         let json = serde_json::to_string(&snap).unwrap();
         // None of the secret-adjacent field names should appear.
@@ -727,7 +791,12 @@ mod tests {
             codex_model: "gpt-5-codex".into(),
             inbox: InboxSummary { enabled: true },
             slack_customers: CountSummary { count: 7 },
-            slack_accounts: vec![SlackAccountInfo { id: "s1".into(), team_name: "Acme".into(), host: "acme.slack.com".into(), verified: true }],
+            slack_accounts: vec![SlackAccountInfo {
+                id: "s1".into(),
+                team_name: "Acme".into(),
+                host: "acme.slack.com".into(),
+                verified: true,
+            }],
         };
         let json = serde_json::to_string(&original).unwrap();
         let decoded: SettingsSnapshot = serde_json::from_str(&json).unwrap();
@@ -747,26 +816,44 @@ mod tests {
                 is_default: false,
             }],
             gitlab_accounts: vec![],
-            aws_accounts: vec![AccountInfo { id: "a1".into(), label: "prod".into(), detail: None, is_default: false }],
+            aws_accounts: vec![AccountInfo {
+                id: "a1".into(),
+                label: "prod".into(),
+                detail: None,
+                is_default: false,
+            }],
             azure_accounts: vec![],
-            cloudflare_accounts: vec![AccountInfo { id: "cf1".into(), label: "edge".into(), detail: None, is_default: false }],
+            cloudflare_accounts: vec![AccountInfo {
+                id: "cf1".into(),
+                label: "edge".into(),
+                detail: None,
+                is_default: false,
+            }],
             google_accounts: vec![],
             claude_accounts: vec![
-                ClaudeAccountInfo { id: "c1".into(), label: "Personal".into(), is_default: true, usage_pct: Some(42.5) },
-                ClaudeAccountInfo { id: "c2".into(), label: "Team".into(), is_default: false, usage_pct: None },
-            ],
-            claude_auto_balance: true,
-            codex_accounts: vec![
-                CodexAccountInfo {
-                    id: "cx1".into(),
-                    label: "ChatGPT".into(),
+                ClaudeAccountInfo {
+                    id: "c1".into(),
+                    label: "Personal".into(),
                     is_default: true,
-                    usage_pct: Some(30.0),
-                    status: "needs_login".into(),
-                    email: None,
-                    plan: Some("pro".into()),
+                    usage_pct: Some(42.5),
+                },
+                ClaudeAccountInfo {
+                    id: "c2".into(),
+                    label: "Team".into(),
+                    is_default: false,
+                    usage_pct: None,
                 },
             ],
+            claude_auto_balance: true,
+            codex_accounts: vec![CodexAccountInfo {
+                id: "cx1".into(),
+                label: "ChatGPT".into(),
+                is_default: true,
+                usage_pct: Some(30.0),
+                status: "needs_login".into(),
+                email: None,
+                plan: Some("pro".into()),
+            }],
             codex_auto_balance: false,
             default_engine: "codex".into(),
             claude_model: "".into(),
@@ -806,14 +893,19 @@ mod tests {
 
     #[test]
     fn google_email_only_when_labels_collide() {
-        let row = |id: &str, label: &str, email: &str| (id.to_string(), label.to_string(), email.to_string(), false);
+        let row = |id: &str, label: &str, email: &str| {
+            (id.to_string(), label.to_string(), email.to_string(), false)
+        };
         let got = google_details(vec![
             row("g1", "Work", "me@corp.example"),
             row("g2", "Personal", "me@gmail.example"),
             row("g3", "work", "other@corp.example"),
             row("g4", "x@y.example", "x@y.example"),
         ]);
-        let details: Vec<_> = got.iter().map(|a| (a.id.as_str(), a.detail.as_deref())).collect();
+        let details: Vec<_> = got
+            .iter()
+            .map(|a| (a.id.as_str(), a.detail.as_deref()))
+            .collect();
         assert_eq!(
             details,
             vec![

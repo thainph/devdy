@@ -408,7 +408,10 @@ mod generation_tests {
     async fn only_one_launch_of_a_run_holds_the_claim() {
         let registry = new_registry();
         let claim = claim_run(&registry, "claim-r").await.expect("first launch");
-        assert!(claim_run(&registry, "claim-r").await.is_none(), "racing launch");
+        assert!(
+            claim_run(&registry, "claim-r").await.is_none(),
+            "racing launch"
+        );
         assert!(claim_run(&registry, "claim-other").await.is_some());
         // Registered, then the claim released: still refused while live.
         try_register(&mut *registry.lock().await, "claim-r", handles(1));

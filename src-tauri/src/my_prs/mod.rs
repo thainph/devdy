@@ -69,7 +69,11 @@ pub fn cache_age() -> Option<Duration> {
 /// Single flight: a call made while another fetch runs waits for it and
 /// returns its result instead of fetching again.
 pub async fn refresh(app: &AppHandle, db: &Db, notify: bool) -> Result<CachedMyPrs, String> {
-    let since = |called| cached_at().filter(|at| *at >= called).and_then(|_| cached());
+    let since = |called| {
+        cached_at()
+            .filter(|at| *at >= called)
+            .and_then(|_| cached())
+    };
     single_flight(&state().refresh_lock, since, fetch_now(app, db, notify)).await
 }
 
@@ -98,7 +102,12 @@ async fn fetch_now(app: &AppHandle, db: &Db, notify: bool) -> Result<CachedMyPrs
     let st = state();
     // Same format as GitHub's times: the notifier compares them.
     let began = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let known = st.cache.lock().ok().and_then(|c| c.as_ref().map(|c| c.by_account.clone())).unwrap_or_default();
+    let known = st
+        .cache
+        .lock()
+        .ok()
+        .and_then(|c| c.as_ref().map(|c| c.by_account.clone()))
+        .unwrap_or_default();
     let fetched = fetch::fetch_all(db, &known).await?;
 
     let list = CachedMyPrs {
@@ -106,17 +115,29 @@ async fn fetch_now(app: &AppHandle, db: &Db, notify: bool) -> Result<CachedMyPrs
         errors: fetched
             .iter()
             .filter_map(|f| {
-                Some(MyPrsError { account_label: f.account_label.clone(), message: f.error.clone()? })
+                Some(MyPrsError {
+                    account_label: f.account_label.clone(),
+                    message: f.error.clone()?,
+                })
             })
             .collect(),
         fetched_at: chrono::Utc::now().to_rfc3339(),
     };
     let by_account = fetched
         .iter()
-        .map(|f| (f.account_id.clone(), f.prs.iter().flatten().chain(&f.kept).cloned().collect()))
+        .map(|f| {
+            (
+                f.account_id.clone(),
+                f.prs.iter().flatten().chain(&f.kept).cloned().collect(),
+            )
+        })
         .collect();
     if let Ok(mut cache) = st.cache.lock() {
-        *cache = Some(Cached { list: list.clone(), by_account, at: Instant::now() });
+        *cache = Some(Cached {
+            list: list.clone(),
+            by_account,
+            at: Instant::now(),
+        });
     }
     links::link_branches(db, &list.items).await;
     let list = with_sessions(app, db, list).await;
@@ -124,7 +145,11 @@ async fn fetch_now(app: &AppHandle, db: &Db, notify: bool) -> Result<CachedMyPrs
 
     let seen: Vec<notify::Fetched> = fetched
         .iter()
-        .map(|f| notify::Fetched { account: &f.account_id, prs: f.prs.as_deref(), partial: f.error.is_some() })
+        .map(|f| notify::Fetched {
+            account: &f.account_id,
+            prs: f.prs.as_deref(),
+            partial: f.error.is_some(),
+        })
         .collect();
     match notify::take_new(db, &seen, &began).await {
         Ok(events) if notify => notify::show(app, db, events).await,
@@ -159,7 +184,10 @@ async fn with_sessions(app: &AppHandle, db: &Db, mut list: CachedMyPrs) -> Cache
 }
 
 #[tauri::command]
-pub async fn get_cached_my_prs(app: AppHandle, db: State<'_, Db>) -> Result<Option<CachedMyPrs>, String> {
+pub async fn get_cached_my_prs(
+    app: AppHandle,
+    db: State<'_, Db>,
+) -> Result<Option<CachedMyPrs>, String> {
     Ok(match cached() {
         Some(list) => Some(with_sessions(&app, db.inner(), list).await),
         None => None,
@@ -239,7 +267,8 @@ struct AddressGuard(String);
 impl AddressGuard {
     fn take(key: &str) -> Option<AddressGuard> {
         let mut set = addressing().lock().ok()?;
-        set.insert(key.to_string()).then(|| AddressGuard(key.to_string()))
+        set.insert(key.to_string())
+            .then(|| AddressGuard(key.to_string()))
     }
 }
 
@@ -292,10 +321,18 @@ fn unresumable(error: &str) -> bool {
     error.starts_with("worktree_gone") || error.starts_with("This run has no captured session id")
 }
 
-async fn linked_run(db: &Db, registry: &RunRegistry, pr: &PrRef) -> Result<Option<LinkedRun>, String> {
+async fn linked_run(
+    db: &Db,
+    registry: &RunRegistry,
+    pr: &PrRef,
+) -> Result<Option<LinkedRun>, String> {
     use sqlx::Row;
     let list = links::sessions(db, pr).await?;
-    let Some(s) = links::with_live_status(registry, list).await.into_iter().next() else {
+    let Some(s) = links::with_live_status(registry, list)
+        .await
+        .into_iter()
+        .next()
+    else {
         return Ok(None);
     };
     let row = sqlx::query(
@@ -311,7 +348,9 @@ async fn linked_run(db: &Db, registry: &RunRegistry, pr: &PrRef) -> Result<Optio
         run_id: s.run_id,
         project_id: s.project_id,
         status: s.status,
-        has_session_id: row.get::<Option<String>, _>("session_id").is_some_and(|id| !id.is_empty()),
+        has_session_id: row
+            .get::<Option<String>, _>("session_id")
+            .is_some_and(|id| !id.is_empty()),
         cwd_exists: cwd == project_path || std::path::Path::new(&cwd).is_dir(),
     }))
 }
@@ -342,16 +381,30 @@ pub async fn my_pr_address_feedback(
     let linked = linked_run(db, registry, &pr).await?;
 
     let done = match (feedback_plan(linked.as_ref()), linked) {
-        (FeedbackPlan::Busy, _) => return Err("The linked session is running — open it instead".to_string()),
+        (FeedbackPlan::Busy, _) => {
+            return Err("The linked session is running — open it instead".to_string())
+        }
         (FeedbackPlan::StartLinked, Some(run)) => {
             start(&app, db, registry, &run.run_id, prompt).await?;
-            AddressedFeedback { run_id: run.run_id, project_id: run.project_id, resumed: true }
+            AddressedFeedback {
+                run_id: run.run_id,
+                project_id: run.project_id,
+                resumed: true,
+            }
         }
-        (FeedbackPlan::Resume, Some(run)) => match resume_with(&app, db, registry, &run.run_id, prompt.clone()).await {
-            Ok(()) => AddressedFeedback { run_id: run.run_id, project_id: run.project_id, resumed: true },
-            Err(e) if unresumable(&e) => new_fix_run(&app, db, registry, &item, &pr, prompt).await?,
-            Err(e) => return Err(e),
-        },
+        (FeedbackPlan::Resume, Some(run)) => {
+            match resume_with(&app, db, registry, &run.run_id, prompt.clone()).await {
+                Ok(()) => AddressedFeedback {
+                    run_id: run.run_id,
+                    project_id: run.project_id,
+                    resumed: true,
+                },
+                Err(e) if unresumable(&e) => {
+                    new_fix_run(&app, db, registry, &item, &pr, prompt).await?
+                }
+                Err(e) => return Err(e),
+            }
+        }
         _ => new_fix_run(&app, db, registry, &item, &pr, prompt).await?,
     };
     announce(&app, db).await;
@@ -359,7 +412,13 @@ pub async fn my_pr_address_feedback(
 }
 
 /// Resume `run_id` and send it `prompt` (the Conductor's follow-up path).
-async fn resume_with(app: &AppHandle, db: &Db, registry: &RunRegistry, run_id: &str, prompt: String) -> Result<(), String> {
+async fn resume_with(
+    app: &AppHandle,
+    db: &Db,
+    registry: &RunRegistry,
+    run_id: &str,
+    prompt: String,
+) -> Result<(), String> {
     crate::commands::runs::resume_run_with(
         app.clone(),
         app.state::<Db>(),
@@ -414,7 +473,11 @@ async fn new_fix_run(
     .await?;
     links::link_manual(db, &run.id, pr).await?;
     start(app, db, registry, &run.id, prompt).await?;
-    Ok(AddressedFeedback { run_id: run.id, project_id, resumed: false })
+    Ok(AddressedFeedback {
+        run_id: run.id,
+        project_id,
+        resumed: false,
+    })
 }
 
 /// Broadcast the cached list with its sessions again, after a link changed
@@ -428,7 +491,13 @@ pub async fn announce(app: &AppHandle, db: &Db) {
 }
 
 /// Start a run whose first turn is `prompt` (the shared start path).
-async fn start(app: &AppHandle, db: &Db, registry: &RunRegistry, run_id: &str, prompt: String) -> Result<(), String> {
+async fn start(
+    app: &AppHandle,
+    db: &Db,
+    registry: &RunRegistry,
+    run_id: &str,
+    prompt: String,
+) -> Result<(), String> {
     crate::commands::runs::start_run_inner(
         app.clone(),
         db.clone(),
@@ -487,7 +556,13 @@ mod tests {
     }
 
     fn linked(status: &str, has_session_id: bool, cwd_exists: bool) -> LinkedRun {
-        LinkedRun { run_id: "r".into(), project_id: "p".into(), status: status.into(), has_session_id, cwd_exists }
+        LinkedRun {
+            run_id: "r".into(),
+            project_id: "p".into(),
+            status: status.into(),
+            has_session_id,
+            cwd_exists,
+        }
     }
 
     #[test]
@@ -496,15 +571,28 @@ mod tests {
         assert_eq!(feedback_plan(None), NewRun);
         assert_eq!(feedback_plan(Some(&linked("done", true, true))), Resume);
         assert_eq!(feedback_plan(Some(&linked("running", true, true))), Busy);
-        assert_eq!(feedback_plan(Some(&linked("fetched", false, true))), StartLinked);
+        assert_eq!(
+            feedback_plan(Some(&linked("fetched", false, true))),
+            StartLinked
+        );
         // Stopped before the engine said hello, or its worktree is gone: a resume
         // would be refused every time.
-        assert_eq!(feedback_plan(Some(&linked("cancelled", false, true))), NewRun);
+        assert_eq!(
+            feedback_plan(Some(&linked("cancelled", false, true))),
+            NewRun
+        );
         assert_eq!(feedback_plan(Some(&linked("failed", false, true))), NewRun);
         assert_eq!(feedback_plan(Some(&linked("done", true, false))), NewRun);
-        assert_eq!(feedback_plan(Some(&linked("fetched", false, false))), NewRun);
-        assert!(unresumable("worktree_gone: this session's worktree no longer exists (/x)"));
-        assert!(unresumable("This run has no captured session id — cannot resume"));
+        assert_eq!(
+            feedback_plan(Some(&linked("fetched", false, false))),
+            NewRun
+        );
+        assert!(unresumable(
+            "worktree_gone: this session's worktree no longer exists (/x)"
+        ));
+        assert!(unresumable(
+            "This run has no captured session id — cannot resume"
+        ));
         assert!(!unresumable("Budget exceeded"));
     }
 
@@ -512,16 +600,35 @@ mod tests {
     fn one_address_feedback_per_pr_at_a_time() {
         let first = AddressGuard::take("acme/web#1").expect("free");
         assert!(AddressGuard::take("acme/web#1").is_none(), "busy");
-        assert!(AddressGuard::take("acme/web#2").is_some(), "another PR is independent");
+        assert!(
+            AddressGuard::take("acme/web#2").is_some(),
+            "another PR is independent"
+        );
         drop(first);
-        assert!(AddressGuard::take("acme/web#1").is_some(), "released on drop");
+        assert!(
+            AddressGuard::take("acme/web#1").is_some(),
+            "released on drop"
+        );
     }
 
     #[test]
     fn a_shared_pr_is_listed_once_as_just_fetched() {
-        let now = [fetched("a", None, &[(1, "1"), (3, "3")]), fetched("b", Some(&[(1, "5"), (2, "9")]), &[])];
-        let got: Vec<_> = merge(&now).into_iter().map(|i| (i.number, i.updated_at)).collect();
-        assert_eq!(got, [(2, "9".to_string()), (1, "5".to_string()), (3, "3".to_string())]);
+        let now = [
+            fetched("a", None, &[(1, "1"), (3, "3")]),
+            fetched("b", Some(&[(1, "5"), (2, "9")]), &[]),
+        ];
+        let got: Vec<_> = merge(&now)
+            .into_iter()
+            .map(|i| (i.number, i.updated_at))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (2, "9".to_string()),
+                (1, "5".to_string()),
+                (3, "3".to_string())
+            ]
+        );
     }
 
     #[tokio::test]
@@ -530,7 +637,13 @@ mod tests {
         for (first_ok, fetches) in [(true, 1), (false, 2)] {
             let lock = tokio::sync::Mutex::new(());
             let (count, cache) = (AtomicU32::new(0), Mutex::new(None::<(Instant, u32)>));
-            let since = |called| cache.lock().unwrap().filter(|(at, _)| *at >= called).map(|(_, n)| n);
+            let since = |called| {
+                cache
+                    .lock()
+                    .unwrap()
+                    .filter(|(at, _)| *at >= called)
+                    .map(|(_, n)| n)
+            };
             let fetch = || async {
                 let n = count.fetch_add(1, SeqCst) + 1;
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -540,10 +653,15 @@ mod tests {
                 *cache.lock().unwrap() = Some((Instant::now(), n));
                 Ok(n)
             };
-            let (a, b) =
-                tokio::join!(single_flight(&lock, since, fetch()), single_flight(&lock, since, fetch()));
+            let (a, b) = tokio::join!(
+                single_flight(&lock, since, fetch()),
+                single_flight(&lock, since, fetch())
+            );
             assert_eq!(count.load(SeqCst), fetches);
-            assert_eq!((a, b), (if first_ok { Ok(1) } else { Err("boom") }, Ok(fetches)));
+            assert_eq!(
+                (a, b),
+                (if first_ok { Ok(1) } else { Err("boom") }, Ok(fetches))
+            );
             // Asked for later: fetched again.
             assert_eq!(single_flight(&lock, since, fetch()).await, Ok(fetches + 1));
         }

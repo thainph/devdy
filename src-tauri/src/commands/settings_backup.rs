@@ -958,10 +958,10 @@ pub(crate) async fn id_by(
         format!("SELECT id FROM {table} WHERE {column} = ? LIMIT 1")
     };
     sqlx::query_scalar::<_, String>(&sql)
-    .bind(value)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| e.to_string())
+        .bind(value)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// How an imported item finds its local project.
@@ -1138,7 +1138,8 @@ pub(crate) async fn collect_sections_in(
     }
 
     if sections.library {
-        let (skills, rules, skill_groups, rule_groups) = collect_library(db, sections.lenient, None).await?;
+        let (skills, rules, skill_groups, rule_groups) =
+            collect_library(db, sections.lenient, None).await?;
         bundle.skills = skills;
         bundle.rules = rules;
         bundle.skill_groups = skill_groups;
@@ -1163,7 +1164,14 @@ pub(crate) async fn collect_sections_in(
     }
 
     if sections.vps_servers {
-        bundle.vps_servers = collect_vps(app_data, db, with_secrets && sections.carry_user_ssh_keys, with_secrets, &mut secret).await?;
+        bundle.vps_servers = collect_vps(
+            app_data,
+            db,
+            with_secrets && sections.carry_user_ssh_keys,
+            with_secrets,
+            &mut secret,
+        )
+        .await?;
     }
 
     if sections.accounts {
@@ -1323,25 +1331,29 @@ async fn collect_vps(
         // file is readable, carry its bytes as a managed key, so the importing machine keeps it
         // in its Keychain without needing the same path. If not readable, the path goes as-is
         // (the recipient may still have a key there).
-        let user_key_data: Option<(Vec<u8>, String)> = if carry_user_keys && with_secrets && !managed && auth_method == "key" {
-            key_path.as_deref().and_then(|p| {
-                std::fs::read(p).ok().map(|data| {
-                    let file = Path::new(p)
-                        .file_name()
-                        .and_then(|f| f.to_str())
-                        .unwrap_or("id_key")
-                        .to_string();
-                    (data, file)
+        let user_key_data: Option<(Vec<u8>, String)> =
+            if carry_user_keys && with_secrets && !managed && auth_method == "key" {
+                key_path.as_deref().and_then(|p| {
+                    std::fs::read(p).ok().map(|data| {
+                        let file = Path::new(p)
+                            .file_name()
+                            .and_then(|f| f.to_str())
+                            .unwrap_or("id_key")
+                            .to_string();
+                        (data, file)
+                    })
                 })
-            })
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         // Effective managed flag for the export entry.
         let effective_managed = managed || user_key_data.is_some();
         if with_secrets {
             let stored = secrets::get_server_secret(&id);
-            let mut entry = ServerSecretEntry { passphrase: stored.passphrase, ..Default::default() };
+            let mut entry = ServerSecretEntry {
+                passphrase: stored.passphrase,
+                ..Default::default()
+            };
             if in_keychain {
                 if let Some(key) = stored.key {
                     entry.key_file_name = Some(key.file_name);
@@ -1350,9 +1362,15 @@ async fn collect_vps(
             } else if let Some(path) = managed_file {
                 if let Ok(data) = std::fs::read(path) {
                     // Strip the "<uuid>-" prefix Devdy adds when it copies a key in.
-                    let file = Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned());
-                    entry.key_file_name =
-                        file.map(|f| f.get(37..).filter(|s| !s.is_empty()).unwrap_or(f.as_str()).to_string());
+                    let file = Path::new(path)
+                        .file_name()
+                        .map(|f| f.to_string_lossy().into_owned());
+                    entry.key_file_name = file.map(|f| {
+                        f.get(37..)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(f.as_str())
+                            .to_string()
+                    });
                     entry.key_data = Some(B64.encode(data));
                 }
             } else if let Some((data, file)) = &user_key_data {
@@ -1582,17 +1600,18 @@ pub(crate) async fn collect_accounts(
         auth_method: row.get("auth_method"),
     })
     .collect();
-    let codex_accounts = sqlx::query("SELECT id, label, is_default FROM codex_accounts ORDER BY label")
-        .fetch_all(db)
-        .await
-        .map_err(err)?
-        .iter()
-        .map(|row| CodexEntry {
-            id: row.get("id"),
-            label: row.get("label"),
-            is_default: row.get::<i64, _>("is_default") != 0,
-        })
-        .collect();
+    let codex_accounts =
+        sqlx::query("SELECT id, label, is_default FROM codex_accounts ORDER BY label")
+            .fetch_all(db)
+            .await
+            .map_err(err)?
+            .iter()
+            .map(|row| CodexEntry {
+                id: row.get("id"),
+                label: row.get("label"),
+                is_default: row.get::<i64, _>("is_default") != 0,
+            })
+            .collect();
     Ok(AccountsPart {
         github: github_accounts,
         gitlab: gitlab_accounts,
@@ -1976,7 +1995,11 @@ pub(crate) async fn collect_slack(
             search_text: row.get("search_text"),
             legacy: row.get::<i64, _>("legacy") != 0,
             legacy_content: row.get("legacy_content"),
-            project: name.zip(path).map(|(name, path)| ProjectRef { name, path, ..Default::default() }),
+            project: name.zip(path).map(|(name, path)| ProjectRef {
+                name,
+                path,
+                ..Default::default()
+            }),
             messages,
             files,
         });
@@ -2109,7 +2132,14 @@ pub(crate) async fn import_slack_account(
                 .map_err(err)?
                 .rows_affected()
                     > 0;
-                (id, if changed { Upsert::Updated } else { Upsert::Unchanged })
+                (
+                    id,
+                    if changed {
+                        Upsert::Updated
+                    } else {
+                        Upsert::Unchanged
+                    },
+                )
             }
             None => {
                 let id = free_id(db, "slack_accounts", &entry.id).await;
@@ -2152,7 +2182,14 @@ pub(crate) async fn import_slack_account(
                 .map_err(err)?
                 .rows_affected()
                     > 0;
-                (id, if changed { Upsert::Updated } else { Upsert::Unchanged })
+                (
+                    id,
+                    if changed {
+                        Upsert::Updated
+                    } else {
+                        Upsert::Unchanged
+                    },
+                )
             }
             None => {
                 let id = free_id(db, "slack_accounts", &entry.id).await;
@@ -2184,9 +2221,14 @@ pub(crate) async fn import_slack_account(
 
 /// The customer's project for a backup import: by path then name (an older bundle: by name).
 /// `None`: it names a project that is not here — the local link stays.
-pub(crate) async fn slack_customer_project(db: &Db, entry: &SlackCustomerEntry) -> Result<Option<Option<String>>, String> {
+pub(crate) async fn slack_customer_project(
+    db: &Db,
+    entry: &SlackCustomerEntry,
+) -> Result<Option<Option<String>>, String> {
     Ok(match (&entry.project, &entry.project_name) {
-        (Some(_), _) => resolve_project(db, &entry.project, ProjectMatch::PathThenName).await.map(Some),
+        (Some(_), _) => resolve_project(db, &entry.project, ProjectMatch::PathThenName)
+            .await
+            .map(Some),
         (None, Some(name)) => id_by(db, "projects", "name", name).await?.map(Some),
         (None, None) => Some(None),
     })
@@ -2230,7 +2272,11 @@ pub(crate) async fn import_slack_customer(
         .map_err(err)?
         .rows_affected()
             > 0;
-        Ok(if changed { Upsert::Updated } else { Upsert::Unchanged })
+        Ok(if changed {
+            Upsert::Updated
+        } else {
+            Upsert::Unchanged
+        })
     } else {
         sqlx::query(
             "INSERT INTO slack_customers (team_id, user_id, project_id, note, created_at) \
@@ -2301,14 +2347,16 @@ pub async fn export_settings_backup(
             "The password must be at least {MIN_PASSWORD_LEN} characters"
         ));
     }
-    let (mut bundle, payload) =
-        collect_sections(
-            &app,
-            db.inner(),
-            password.is_some(),
-            Sections { carry_user_ssh_keys: carry_ssh_keys.unwrap_or(true), ..Sections::ALL },
-        )
-        .await?;
+    let (mut bundle, payload) = collect_sections(
+        &app,
+        db.inner(),
+        password.is_some(),
+        Sections {
+            carry_user_ssh_keys: carry_ssh_keys.unwrap_or(true),
+            ..Sections::ALL
+        },
+    )
+    .await?;
     if let Some(password) = password {
         let sealed = tokio::task::spawn_blocking(move || seal(&payload, &password))
             .await
@@ -2459,19 +2507,23 @@ async fn apply_bundle(
             ));
         }
         match o.result {
-            Ok(ProfileMerge::Added | ProfileMerge::Replaced) if o.needs_login => report.warnings.push(format!(
-                "AWS profile '{profile}' added to ~/.aws/config: log in to use it"
-            )),
-            Ok(ProfileMerge::Added | ProfileMerge::Replaced) if o.has_keys => report.warnings.push(format!(
-                "AWS profile '{profile}' and its access keys added to ~/.aws"
-            )),
-            Ok(ProfileMerge::Added | ProfileMerge::Replaced) => report.warnings.push(format!(
-                "AWS profile '{profile}' added to ~/.aws/config"
-            )),
+            Ok(ProfileMerge::Added | ProfileMerge::Replaced) if o.needs_login => {
+                report.warnings.push(format!(
+                    "AWS profile '{profile}' added to ~/.aws/config: log in to use it"
+                ))
+            }
+            Ok(ProfileMerge::Added | ProfileMerge::Replaced) if o.has_keys => report.warnings.push(
+                format!("AWS profile '{profile}' and its access keys added to ~/.aws"),
+            ),
+            Ok(ProfileMerge::Added | ProfileMerge::Replaced) => report
+                .warnings
+                .push(format!("AWS profile '{profile}' added to ~/.aws/config")),
             Ok(ProfileMerge::Conflict(section)) => report.warnings.push(format!(
                 "AWS profile '{profile}': [{section}] in ~/.aws differs, left unchanged"
             )),
-            Err(e) => report.warnings.push(format!("AWS profile '{profile}': {e}")),
+            Err(e) => report
+                .warnings
+                .push(format!("AWS profile '{profile}': {e}")),
             Ok(ProfileMerge::Unchanged) => {}
         }
     }
@@ -2486,7 +2538,13 @@ async fn apply_bundle(
     }
     if let Some(vault) = secret.secret_vault.clone() {
         match secrets::with_vault(true, |local| Ok(crate::secret_vault::import(local, vault))) {
-            Ok(n) => report.counts.entry("secretNotes".to_string()).or_default().created += n,
+            Ok(n) => {
+                report
+                    .counts
+                    .entry("secretNotes".to_string())
+                    .or_default()
+                    .created += n
+            }
             Err(e) => report.warnings.push(format!("Secret notes: {e}")),
         }
     }
@@ -2544,7 +2602,11 @@ async fn apply_bundle(
             Ok(project_id) => import_slack_customer(db, entry, project_id).await,
             Err(e) => Err(e),
         };
-        report.record("slackCustomers", &format!("{}/{}", entry.team_id, entry.user_id), result);
+        report.record(
+            "slackCustomers",
+            &format!("{}/{}", entry.team_id, entry.user_id),
+            result,
+        );
     }
     for entry in &bundle.notes {
         let result = import_note(db, entry).await;
@@ -2618,13 +2680,22 @@ pub(crate) fn remap_bundle_paths(bundle: &mut Bundle, local_home: Option<&str>) 
                 .iter_mut()
                 .filter_map(|t| t.project.as_mut()),
         )
-        .chain(bundle.slack_customers.iter_mut().filter_map(|c| c.project.as_mut()));
+        .chain(
+            bundle
+                .slack_customers
+                .iter_mut()
+                .filter_map(|c| c.project.as_mut()),
+        );
     for project in refs {
         remap(&mut project.path);
     }
     // A stdio MCP server's command / args under the exporting home (`~/.local/bin/x`, a script
     // in a checkout) point at the same place under this machine's home.
-    for server in bundle.mcp_servers.iter_mut().filter(|s| s.transport == "stdio") {
+    for server in bundle
+        .mcp_servers
+        .iter_mut()
+        .filter(|s| s.transport == "stdio")
+    {
         if let Some(cmd) = server.command.as_mut() {
             remap(cmd);
         }
@@ -2850,7 +2921,11 @@ pub(crate) async fn import_vps(
             },
             false,
         ),
-        None => (free_id(db, "servers", &entry.id).await, KeyRef::default(), true),
+        None => (
+            free_id(db, "servers", &entry.id).await,
+            KeyRef::default(),
+            true,
+        ),
     };
     let local_in_keychain = local_key.key_storage.as_deref() == Some("keychain");
 
@@ -2858,7 +2933,11 @@ pub(crate) async fn import_vps(
     // has); a user key file is a plain path.
     let key_data = secret
         .and_then(|s| s.key_data.as_deref())
-        .map(|data| B64.decode(data).map(zeroize::Zeroizing::new).map_err(|_| "corrupted private key".to_string()))
+        .map(|data| {
+            B64.decode(data)
+                .map(zeroize::Zeroizing::new)
+                .map_err(|_| "corrupted private key".to_string())
+        })
         .transpose()?;
     let mut new_key: Option<(&str, &[u8])> = None;
     let (key_storage, key_path, public_key): (Option<&str>, Option<String>, Option<String>) =
@@ -2868,22 +2947,29 @@ pub(crate) async fn import_vps(
             match &key_data {
                 Some(data) => {
                     let same = local_in_keychain
-                        && secrets::get_server_key(&id).and_then(|k| k.bytes()).is_some_and(|cur| cur.as_slice() == data.as_slice());
+                        && secrets::get_server_key(&id)
+                            .and_then(|k| k.bytes())
+                            .is_some_and(|cur| cur.as_slice() == data.as_slice());
                     let public = crate::ssh_keys::inspect(data)
                         .ok()
                         .and_then(|i| i.public_key)
                         .or_else(|| local_key.public_key.clone().filter(|_| same));
                     if !same {
-                        let file = secret.and_then(|s| s.key_file_name.as_deref()).filter(|f| !f.is_empty()).unwrap_or("id_key");
+                        let file = secret
+                            .and_then(|s| s.key_file_name.as_deref())
+                            .filter(|f| !f.is_empty())
+                            .unwrap_or("id_key");
                         new_key = Some((file, data.as_slice()));
                     }
                     (Some("keychain"), None, public)
                 }
                 None if local_in_keychain => (Some("keychain"), None, local_key.public_key.clone()),
                 // A key file an older Devdy kept here (not moved yet): keep using it.
-                None if local_key.private_key_path.is_some() => {
-                    (Some("file"), local_key.private_key_path.clone(), local_key.public_key.clone())
-                }
+                None if local_key.private_key_path.is_some() => (
+                    Some("file"),
+                    local_key.private_key_path.clone(),
+                    local_key.public_key.clone(),
+                ),
                 None => (Some("keychain"), None, None),
             }
         } else if local_in_keychain && !created && secrets::has_server_key(&id) {
@@ -2901,9 +2987,13 @@ pub(crate) async fn import_vps(
     // Secrets before the row, so a row never points at a key that failed to store.
     let mut secrets_changed = false;
     if write_secrets {
-        if let Some(pass) = secret.and_then(|s| s.passphrase.as_deref()).filter(|p| !p.is_empty()) {
+        if let Some(pass) = secret
+            .and_then(|s| s.passphrase.as_deref())
+            .filter(|p| !p.is_empty())
+        {
             if secrets::get_server_secret(&id).passphrase.as_deref() != Some(pass) {
-                secrets::set_server_secret(&id, pass).map_err(|e| format!("Failed to store passphrase: {e}"))?;
+                secrets::set_server_secret(&id, pass)
+                    .map_err(|e| format!("Failed to store passphrase: {e}"))?;
                 secrets_changed = true;
             }
         }
@@ -3172,7 +3262,11 @@ impl<'a> AwsProfileInput<'a> {
         Self {
             entry,
             keys: secret.aws_keys.get(&entry.id).cloned(),
-            source_keys: secret.aws_source_keys.get(&entry.id).cloned().unwrap_or_default(),
+            source_keys: secret
+                .aws_source_keys
+                .get(&entry.id)
+                .cloned()
+                .unwrap_or_default(),
             replace: false,
             protected: BTreeSet::new(),
         }
@@ -3194,7 +3288,10 @@ pub(crate) fn ensure_aws_profiles(inputs: &[AwsProfileInput]) -> Vec<AwsProfileO
     }
 }
 
-pub(crate) fn ensure_aws_profiles_at(path: &Path, inputs: &[AwsProfileInput]) -> Vec<AwsProfileOutcome> {
+pub(crate) fn ensure_aws_profiles_at(
+    path: &Path,
+    inputs: &[AwsProfileInput],
+) -> Vec<AwsProfileOutcome> {
     use crate::commands::aws_sso;
     let mut outcomes = Vec::new();
     // Profiles that were not carried and are not here, reported after the written ones.
@@ -3202,7 +3299,12 @@ pub(crate) fn ensure_aws_profiles_at(path: &Path, inputs: &[AwsProfileInput]) ->
     let mut jobs: Vec<(&AwsEntry, aws_sso::ProfileJob)> = Vec::new();
     for input in inputs {
         let e = input.entry;
-        let Some(name) = e.profile_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else {
+        let Some(name) = e
+            .profile_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        else {
             continue;
         };
         if e.auth_method != "profile" {
@@ -3244,7 +3346,10 @@ pub(crate) fn ensure_aws_profiles_at(path: &Path, inputs: &[AwsProfileInput]) ->
     let results = aws_sso::ensure_profiles_at(path, &plain).unwrap_or_else(|e| {
         plain
             .iter()
-            .map(|j| aws_sso::JobOutcome { profile: j.name.clone(), result: Err(e.clone()) })
+            .map(|j| aws_sso::JobOutcome {
+                profile: j.name.clone(),
+                result: Err(e.clone()),
+            })
             .collect()
     });
     for ((entry, job), r) in jobs.into_iter().zip(results) {
@@ -3258,7 +3363,10 @@ pub(crate) fn ensure_aws_profiles_at(path: &Path, inputs: &[AwsProfileInput]) ->
         outcomes.push(AwsProfileOutcome {
             account: entry.label.clone(),
             renamed_from: (r.profile != job.name).then(|| job.name.clone()),
-            start_url: login.and_then(|(_, d)| aws_sso::start_url(d)).cloned().unwrap_or_default(),
+            start_url: login
+                .and_then(|(_, d)| aws_sso::start_url(d))
+                .cloned()
+                .unwrap_or_default(),
             needs_login: login.is_some(),
             has_keys: aws_sso::is_static(&job.def),
             not_carried: false,
@@ -3273,17 +3381,25 @@ pub(crate) fn ensure_aws_profiles_at(path: &Path, inputs: &[AwsProfileInput]) ->
 
 /// Point imported accounts at the profile name used here when a profile was
 /// written under another one (see [`AwsProfileOutcome::renamed_from`]).
-pub(crate) async fn apply_aws_profile_renames(db: &Db, outcomes: &[AwsProfileOutcome]) -> Result<(), String> {
+pub(crate) async fn apply_aws_profile_renames(
+    db: &Db,
+    outcomes: &[AwsProfileOutcome],
+) -> Result<(), String> {
     for o in outcomes {
-        let ok = matches!(o.result, Ok(ProfileMerge::Added | ProfileMerge::Replaced | ProfileMerge::Unchanged));
+        let ok = matches!(
+            o.result,
+            Ok(ProfileMerge::Added | ProfileMerge::Replaced | ProfileMerge::Unchanged)
+        );
         if let (Some(from), true) = (&o.renamed_from, ok) {
-            sqlx::query("UPDATE aws_accounts SET profile_name = ? WHERE label = ? AND profile_name = ?")
-                .bind(&o.profile)
-                .bind(&o.account)
-                .bind(from)
-                .execute(db)
-                .await
-                .map_err(|e| e.to_string())?;
+            sqlx::query(
+                "UPDATE aws_accounts SET profile_name = ? WHERE label = ? AND profile_name = ?",
+            )
+            .bind(&o.profile)
+            .bind(&o.account)
+            .bind(from)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -3407,14 +3523,16 @@ pub(crate) async fn import_cloudflare(
             let lock = crate::cloudflare_sandbox::account_lock(&id);
             let _guard = lock.lock().await;
             crate::cloudflare::token::invalidate(&id);
-            let changed = sqlx::query("UPDATE cloudflare_accounts SET tags = ? WHERE id = ? AND tags IS NOT ?")
-                .bind(&entry.tags)
-                .bind(&id)
-                .bind(&entry.tags)
-                .execute(db)
-                .await
-                .map_err(|e| e.to_string())?
-                .rows_affected()
+            let changed = sqlx::query(
+                "UPDATE cloudflare_accounts SET tags = ? WHERE id = ? AND tags IS NOT ?",
+            )
+            .bind(&entry.tags)
+            .bind(&id)
+            .bind(&entry.tags)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?
+            .rows_affected()
                 > 0;
             Ok(if changed {
                 Upsert::Updated
@@ -3445,7 +3563,10 @@ pub(crate) async fn import_cloudflare(
             .await
             .map_err(|e| e.to_string())?;
             if let Err(e) = crate::cloudflare_sandbox::create_account_dir(&dir) {
-                let _ = sqlx::query("DELETE FROM cloudflare_accounts WHERE id = ?").bind(&id).execute(db).await;
+                let _ = sqlx::query("DELETE FROM cloudflare_accounts WHERE id = ?")
+                    .bind(&id)
+                    .execute(db)
+                    .await;
                 crate::cloudflare_sandbox::remove_account_dir(&dir);
                 return Err(format!("Failed to create Cloudflare account dir: {e}"));
             }
@@ -3545,11 +3666,18 @@ pub(crate) async fn import_claude(
         if entry.is_default {
             changed |= make_default(db, AccountTable::Claude, &id).await?;
         }
-        return Ok(if changed { Upsert::Updated } else { Upsert::Unchanged });
+        return Ok(if changed {
+            Upsert::Updated
+        } else {
+            Upsert::Unchanged
+        });
     }
     // The id names the account's directory: anything but a UUID is refused.
     if !account_id_ok(&entry.id) {
-        tracing::warn!(kind = "claude", "skipped an imported account with an invalid id");
+        tracing::warn!(
+            kind = "claude",
+            "skipped an imported account with an invalid id"
+        );
         return Ok(Upsert::Unchanged);
     }
     // Claude Code keeps the OAuth login in its own store for the config dir, so the account
@@ -3585,11 +3713,18 @@ pub(crate) async fn import_codex(
 ) -> Result<Upsert, String> {
     if let Some(id) = id_by(db, "codex_accounts", "label", &entry.label).await? {
         let changed = entry.is_default && make_default(db, AccountTable::Codex, &id).await?;
-        return Ok(if changed { Upsert::Updated } else { Upsert::Unchanged });
+        return Ok(if changed {
+            Upsert::Updated
+        } else {
+            Upsert::Unchanged
+        });
     }
     // The id names the account's home: anything but a UUID is refused.
     if !account_id_ok(&entry.id) {
-        tracing::warn!(kind = "codex", "skipped an imported account with an invalid id");
+        tracing::warn!(
+            kind = "codex",
+            "skipped an imported account with an invalid id"
+        );
         return Ok(Upsert::Unchanged);
     }
     // The account arrives without auth.json (never synced/backed up), ready to be logged in.
@@ -3672,7 +3807,8 @@ pub(crate) async fn make_default(db: &Db, table: AccountTable, id: &str) -> Resu
 /// An imported Claude / Codex account id: empty (a new one is minted) or a
 /// UUID — never something that could step out of its accounts folder.
 fn account_id_ok(id: &str) -> bool {
-    id.is_empty() || Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id.to_ascii_lowercase())
+    id.is_empty()
+        || Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id.to_ascii_lowercase())
 }
 
 pub(crate) async fn import_note(db: &Db, entry: &NoteEntry) -> Result<Upsert, String> {
@@ -3737,15 +3873,22 @@ pub(crate) async fn import_note_matching(
 /// Write the backup's Focus columns over todo `id` (missing keys = column
 /// default / null). A backup from before Focus (no columns) leaves the row
 /// alone. Returns whether anything changed.
-async fn import_todo_focus(db: &Db, id: &str, focus: &serde_json::Map<String, serde_json::Value>) -> Result<bool, String> {
+async fn import_todo_focus(
+    db: &Db,
+    id: &str,
+    focus: &serde_json::Map<String, serde_json::Value>,
+) -> Result<bool, String> {
     if focus.is_empty() {
         return Ok(false);
     }
-    let before: String = sqlx::query_scalar(&format!("SELECT {} FROM todos t WHERE t.id = ?", todo_focus_sql()))
-        .bind(id)
-        .fetch_one(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let before: String = sqlx::query_scalar(&format!(
+        "SELECT {} FROM todos t WHERE t.id = ?",
+        todo_focus_sql()
+    ))
+    .bind(id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
     let mut want = focus.clone();
     want.retain(|k, v| TODO_FOCUS_COLS.contains(&k.as_str()) && !v.is_null());
     want.entry("priority").or_insert(2.into());
@@ -4179,7 +4322,11 @@ pub(crate) enum ProjectApply {
 /// Insert a bare project row for `entry` at `path` (its settings and links come after, from
 /// [`update_project_row`] / [`apply_project_links`]). Its id is the entry's when free here. A
 /// path another project already has here is refused (paths are unique).
-pub(crate) async fn insert_project_row(db: &Db, entry: &ProjectEntry, path: &str) -> Result<String, String> {
+pub(crate) async fn insert_project_row(
+    db: &Db,
+    entry: &ProjectEntry,
+    path: &str,
+) -> Result<String, String> {
     let err = |e: sqlx::Error| e.to_string();
     if let Some(other) = id_by(db, "projects", "path", path).await? {
         let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id = ?")
@@ -4227,7 +4374,8 @@ pub(crate) async fn update_project_row(
     let exact = mode == ProjectApply::Exact;
     let clears = exact && entry.complete;
     // (column, None = keep the local value | Some(value) = set it).
-    let mut sets: Vec<(&str, Option<Option<String>>)> = vec![("default_engine", Some(Some(entry.default_engine.clone())))];
+    let mut sets: Vec<(&str, Option<Option<String>>)> =
+        vec![("default_engine", Some(Some(entry.default_engine.clone())))];
     if exact && !entry.name.trim().is_empty() {
         sets.push(("name", Some(Some(entry.name.clone()))));
     }
@@ -4237,12 +4385,28 @@ pub(crate) async fn update_project_row(
     sets.push(("worktree_base_branch", plain(&entry.worktree_base_branch)));
     sets.push(("worktree_setup_cmd", plain(&entry.worktree_setup_cmd)));
     for (col, table, label) in [
-        ("github_account_id", "github_accounts", &entry.github_account),
-        ("gitlab_account_id", "gitlab_accounts", &entry.gitlab_account),
+        (
+            "github_account_id",
+            "github_accounts",
+            &entry.github_account,
+        ),
+        (
+            "gitlab_account_id",
+            "gitlab_accounts",
+            &entry.gitlab_account,
+        ),
         ("aws_account_id", "aws_accounts", &entry.aws_account),
         ("azure_account_id", "azure_accounts", &entry.azure_account),
-        ("cloudflare_account_id", "cloudflare_accounts", &entry.cloudflare_account),
-        ("claude_account_id", "claude_accounts", &entry.claude_account),
+        (
+            "cloudflare_account_id",
+            "cloudflare_accounts",
+            &entry.cloudflare_account,
+        ),
+        (
+            "claude_account_id",
+            "claude_accounts",
+            &entry.claude_account,
+        ),
         ("codex_account_id", "codex_accounts", &entry.codex_account),
     ] {
         let value = match label {
@@ -4256,17 +4420,22 @@ pub(crate) async fn update_project_row(
     let mut changed = false;
     for (col, value) in sets {
         let Some(value) = value else { continue };
-        changed |= sqlx::query(&format!("UPDATE projects SET {col} = ? WHERE id = ? AND {col} IS NOT ?"))
-            .bind(&value)
-            .bind(id)
-            .bind(&value)
-            .execute(db)
-            .await
-            .map_err(err)?
-            .rows_affected()
+        changed |= sqlx::query(&format!(
+            "UPDATE projects SET {col} = ? WHERE id = ? AND {col} IS NOT ?"
+        ))
+        .bind(&value)
+        .bind(id)
+        .bind(&value)
+        .execute(db)
+        .await
+        .map_err(err)?
+        .rows_affected()
             > 0;
     }
-    let no_board = entry.github_project_board_url.as_deref().map_or(true, str::is_empty);
+    let no_board = entry
+        .github_project_board_url
+        .as_deref()
+        .map_or(true, str::is_empty);
     let board = if clears && no_board {
         sqlx::query("UPDATE projects SET github_board_id = NULL WHERE id = ? AND github_board_id IS NOT NULL")
             .bind(id)
@@ -4295,11 +4464,20 @@ pub(crate) fn repo_identity(r: &RepoEntry) -> String {
 /// repo keeps its local path and takes the source's name / provider fields, a missing one is
 /// added at the entry's path, and a local repo the entry doesn't have is removed. Returns
 /// whether anything changed.
-pub(crate) async fn apply_project_repos(db: &Db, id: &str, entry: &ProjectEntry, mode: ProjectApply) -> Result<bool, String> {
+pub(crate) async fn apply_project_repos(
+    db: &Db,
+    id: &str,
+    entry: &ProjectEntry,
+    mode: ProjectApply,
+) -> Result<bool, String> {
     let err = |e: sqlx::Error| e.to_string();
     let mut touched = false;
     let insert = |repo: &RepoEntry| {
-        let provider = if repo.provider.is_empty() { "github" } else { repo.provider.as_str() };
+        let provider = if repo.provider.is_empty() {
+            "github"
+        } else {
+            repo.provider.as_str()
+        };
         sqlx::query(
             "INSERT INTO repos (id, project_id, name, path, github_owner, github_repo, created_at, \
              provider, gitlab_project_path, gitlab_project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -4370,7 +4548,11 @@ pub(crate) async fn apply_project_repos(db: &Db, id: &str, entry: &ProjectEntry,
         match found {
             Some((rid, _)) => {
                 kept.push(rid);
-                let provider = if repo.provider.is_empty() { "github" } else { repo.provider.as_str() };
+                let provider = if repo.provider.is_empty() {
+                    "github"
+                } else {
+                    repo.provider.as_str()
+                };
                 touched |= sqlx::query(
                     "UPDATE repos SET name = ?, provider = ?, github_owner = ?, github_repo = ?, \
                      gitlab_project_path = ?, gitlab_project_id = ? WHERE id = ? AND (name IS NOT ? OR \
@@ -4402,7 +4584,10 @@ pub(crate) async fn apply_project_repos(db: &Db, id: &str, entry: &ProjectEntry,
             }
         }
     }
-    for (rid, _) in local.iter().filter(|(rid, _)| !kept.contains(&rid.as_str())) {
+    for (rid, _) in local
+        .iter()
+        .filter(|(rid, _)| !kept.contains(&rid.as_str()))
+    {
         super::projects::remove_repo_inner(db, rid).await?;
         touched = true;
     }
@@ -4415,7 +4600,11 @@ pub(crate) async fn apply_project_repos(db: &Db, id: &str, entry: &ProjectEntry,
 /// one. Returns whether the project's board changed.
 async fn link_project_board(db: &Db, id: &str, entry: &ProjectEntry) -> Result<bool, String> {
     let err = |e: sqlx::Error| e.to_string();
-    let Some(url) = entry.github_project_board_url.as_deref().filter(|u| !u.is_empty()) else {
+    let Some(url) = entry
+        .github_project_board_url
+        .as_deref()
+        .filter(|u| !u.is_empty())
+    else {
         return Ok(false);
     };
     let account = match id_by_label(db, "github_accounts", &entry.github_board_account).await? {
@@ -4434,7 +4623,11 @@ async fn link_project_board(db: &Db, id: &str, entry: &ProjectEntry) -> Result<b
             .map_err(err)?;
     let board = match (existing, &entry.github_project_field_mappings) {
         (Some(b), _) => b,
-        (None, Some(m)) => super::github_boards::upsert_board(db, &account, url, "", m).await?.0,
+        (None, Some(m)) => {
+            super::github_boards::upsert_board(db, &account, url, "", m)
+                .await?
+                .0
+        }
         (None, None) => return Ok(false),
     };
     Ok(sqlx::query(
@@ -4463,11 +4656,19 @@ pub(crate) struct LinkWarning {
 
 impl LinkWarning {
     fn missing(kind: &'static str, name: &str) -> Self {
-        Self { kind, name: name.to_string(), error: None }
+        Self {
+            kind,
+            name: name.to_string(),
+            error: None,
+        }
     }
 
     fn failed(name: &str, error: String) -> Self {
-        Self { kind: "", name: name.to_string(), error: Some(error) }
+        Self {
+            kind: "",
+            name: name.to_string(),
+            error: Some(error),
+        }
     }
 }
 
@@ -4520,11 +4721,12 @@ pub(crate) async fn apply_project_links(
         }
     }
     if exact {
-        let have: Vec<String> = sqlx::query_scalar("SELECT server_id FROM project_mcp_servers WHERE project_id = ?")
-            .bind(&id)
-            .fetch_all(db)
-            .await
-            .map_err(err)?;
+        let have: Vec<String> =
+            sqlx::query_scalar("SELECT server_id FROM project_mcp_servers WHERE project_id = ?")
+                .bind(&id)
+                .fetch_all(db)
+                .await
+                .map_err(err)?;
         for server_id in have.iter().filter(|h| !want_mcp.contains(h)) {
             sqlx::query("DELETE FROM project_mcp_servers WHERE project_id = ? AND server_id = ?")
                 .bind(&id)
@@ -4567,13 +4769,15 @@ pub(crate) async fn apply_project_links(
                 .map_err(err)?;
         // A role changed there: the old (server, role) row goes, the new one was added above.
         for (server_id, role) in have.iter().filter(|h| !want_servers.contains(h)) {
-            sqlx::query("DELETE FROM project_servers WHERE project_id = ? AND server_id = ? AND role = ?")
-                .bind(&id)
-                .bind(server_id)
-                .bind(role)
-                .execute(db)
-                .await
-                .map_err(err)?;
+            sqlx::query(
+                "DELETE FROM project_servers WHERE project_id = ? AND server_id = ? AND role = ?",
+            )
+            .bind(&id)
+            .bind(server_id)
+            .bind(role)
+            .execute(db)
+            .await
+            .map_err(err)?;
             touched = true;
         }
     }
@@ -4594,22 +4798,38 @@ pub(crate) async fn apply_project_links(
         (
             super::project_git_accounts::GITLAB,
             "gitlab_accounts",
-            entry.gitlab_accounts.iter().chain(&entry.gitlab_account).collect(),
+            entry
+                .gitlab_accounts
+                .iter()
+                .chain(&entry.gitlab_account)
+                .collect(),
         ),
         (
             super::project_git_accounts::AWS,
             "aws_accounts",
-            entry.aws_accounts.iter().chain(&entry.aws_account).collect(),
+            entry
+                .aws_accounts
+                .iter()
+                .chain(&entry.aws_account)
+                .collect(),
         ),
         (
             super::project_git_accounts::AZURE,
             "azure_accounts",
-            entry.azure_accounts.iter().chain(&entry.azure_account).collect(),
+            entry
+                .azure_accounts
+                .iter()
+                .chain(&entry.azure_account)
+                .collect(),
         ),
         (
             super::project_git_accounts::CLOUDFLARE,
             "cloudflare_accounts",
-            entry.cloudflare_accounts.iter().chain(&entry.cloudflare_account).collect(),
+            entry
+                .cloudflare_accounts
+                .iter()
+                .chain(&entry.cloudflare_account)
+                .collect(),
         ),
     ] {
         let mut labels = labels;
@@ -4626,21 +4846,24 @@ pub(crate) async fn apply_project_links(
         for label in labels {
             match id_by(db, table, "label", label).await? {
                 Some(account_id) => {
-                    touched |= super::project_git_accounts::enable(db, provider, &id, &account_id)
-                        .await?;
+                    touched |=
+                        super::project_git_accounts::enable(db, provider, &id, &account_id).await?;
                     want.push(account_id);
                 }
                 None => warnings.push(LinkWarning::missing(kind, label)),
             }
         }
         if exact {
-            let have: Vec<String> = sqlx::query_scalar(&format!("SELECT account_id FROM project_{table} WHERE project_id = ?"))
-                .bind(&id)
-                .fetch_all(db)
-                .await
-                .map_err(err)?;
+            let have: Vec<String> = sqlx::query_scalar(&format!(
+                "SELECT account_id FROM project_{table} WHERE project_id = ?"
+            ))
+            .bind(&id)
+            .fetch_all(db)
+            .await
+            .map_err(err)?;
             for account_id in have.iter().filter(|h| !want.contains(h)) {
-                super::project_git_accounts::set_enabled(db, provider, &id, account_id, false).await?;
+                super::project_git_accounts::set_enabled(db, provider, &id, account_id, false)
+                    .await?;
                 touched = true;
             }
         }
@@ -4665,13 +4888,18 @@ pub(crate) async fn apply_project_links(
             }
         }
         if exact {
-            let have: Vec<String> = sqlx::query_scalar(&format!("SELECT group_id FROM {link_table} WHERE project_id = ?"))
-                .bind(&id)
-                .fetch_all(db)
-                .await
-                .map_err(err)?;
+            let have: Vec<String> = sqlx::query_scalar(&format!(
+                "SELECT group_id FROM {link_table} WHERE project_id = ?"
+            ))
+            .bind(&id)
+            .fetch_all(db)
+            .await
+            .map_err(err)?;
             for group_id in have.iter().filter(|h| !want.contains(h)) {
-                let out = crate::commands::groups::disable_group_for_project_inner(db, kind, &id, group_id).await?;
+                let out = crate::commands::groups::disable_group_for_project_inner(
+                    db, kind, &id, group_id,
+                )
+                .await?;
                 for failure in out.failures {
                     warnings.push(LinkWarning::failed(&failure.item_name, failure.error));
                 }
@@ -4700,7 +4928,13 @@ pub(crate) async fn apply_project_links(
 
     for (is_skill, items) in [(true, &entry.skills), (false, &entry.rules)] {
         let (items_table, link_table, item_col, missing_kind, group_kind) = if is_skill {
-            ("skills", "project_skills", "skill_id", "skill", GroupKind::Skill)
+            (
+                "skills",
+                "project_skills",
+                "skill_id",
+                "skill",
+                GroupKind::Skill,
+            )
         } else {
             ("rules", "project_rules", "rule_id", "rule", GroupKind::Rule)
         };
@@ -4724,7 +4958,10 @@ pub(crate) async fn apply_project_links(
                 if exact
                     && manual == Some(1)
                     && !item.manual
-                    && crate::commands::groups::claimed_by_enabled_group(db, group_kind, &id, &item_id).await?
+                    && crate::commands::groups::claimed_by_enabled_group(
+                        db, group_kind, &id, &item_id,
+                    )
+                    .await?
                 {
                     sqlx::query(&format!("UPDATE {link_table} SET manual = 0 WHERE project_id = ? AND {item_col} = ?"))
                         .bind(&id)
@@ -4755,7 +4992,10 @@ pub(crate) async fn apply_project_links(
             .fetch_all(db)
             .await
             .map_err(err)?;
-            for (item_id, name) in have.iter().filter(|(_, n)| !items.iter().any(|i| &i.name == n)) {
+            for (item_id, name) in have
+                .iter()
+                .filter(|(_, n)| !items.iter().any(|i| &i.name == n))
+            {
                 let r = if is_skill {
                     crate::commands::projects::unlink_skill_from_project(db, &id, item_id).await
                 } else {
@@ -4801,18 +5041,22 @@ pub(crate) async fn apply_project_links(
     }
     // An older peer doesn't send them: its silence clears nothing.
     if exact && entry.complete {
-        let have: Vec<String> = sqlx::query_scalar("SELECT connector_id FROM project_claude_connectors WHERE project_id = ?")
+        let have: Vec<String> = sqlx::query_scalar(
+            "SELECT connector_id FROM project_claude_connectors WHERE project_id = ?",
+        )
+        .bind(&id)
+        .fetch_all(db)
+        .await
+        .map_err(err)?;
+        for cid in have.iter().filter(|h| !want_conn.contains(&h.as_str())) {
+            sqlx::query(
+                "DELETE FROM project_claude_connectors WHERE project_id = ? AND connector_id = ?",
+            )
             .bind(&id)
-            .fetch_all(db)
+            .bind(cid)
+            .execute(db)
             .await
             .map_err(err)?;
-        for cid in have.iter().filter(|h| !want_conn.contains(&h.as_str())) {
-            sqlx::query("DELETE FROM project_claude_connectors WHERE project_id = ? AND connector_id = ?")
-                .bind(&id)
-                .bind(cid)
-                .execute(db)
-                .await
-                .map_err(err)?;
             touched = true;
         }
     }
@@ -4825,7 +5069,10 @@ mod tests {
     use super::*;
 
     fn inputs<'a>(entries: &[&'a AwsEntry], payload: &SecretPayload) -> Vec<AwsProfileInput<'a>> {
-        entries.iter().map(|e| AwsProfileInput::from_payload(e, payload)).collect()
+        entries
+            .iter()
+            .map(|e| AwsProfileInput::from_payload(e, payload))
+            .collect()
     }
 
     fn scratch_aws(tag: &str) -> PathBuf {
@@ -4897,7 +5144,10 @@ mod tests {
         assert_eq!(out[0].renamed_from.as_deref(), Some("default"));
         assert_eq!(out[0].login_profile, "devdy-team-prod");
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with(mine) && text.contains("[profile devdy-team-prod]"), "{text}");
+        assert!(
+            text.starts_with(mine) && text.contains("[profile devdy-team-prod]"),
+            "{text}"
+        );
 
         let db = test_db().await;
         sqlx::query("INSERT INTO aws_accounts (id, label, auth_method, region, profile_name, created_at) VALUES ('x', 'Team Prod', 'profile', 'eu-west-1', 'default', 'c')")
@@ -4905,17 +5155,21 @@ mod tests {
             .await
             .unwrap();
         apply_aws_profile_renames(&db, &out).await.unwrap();
-        let name: String = sqlx::query_scalar("SELECT profile_name FROM aws_accounts WHERE id = 'x'")
-            .fetch_one(&db)
-            .await
-            .unwrap();
+        let name: String =
+            sqlx::query_scalar("SELECT profile_name FROM aws_accounts WHERE id = 'x'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(name, "devdy-team-prod");
 
         // This machine's default already is that profile: kept, nothing renamed.
         let same = "[default]\nsso_start_url = https://corp.awsapps.com/start\nsso_region = eu-west-1\nsso_account_id = 111122223333\nsso_role_name = Admin\n";
         std::fs::write(&path, same).unwrap();
         let out = ensure_aws_profiles_at(&path, &inputs(&[&entry], &SecretPayload::default()));
-        assert_eq!((out[0].profile.as_str(), &out[0].result), ("default", &Ok(ProfileMerge::Unchanged)));
+        assert_eq!(
+            (out[0].profile.as_str(), &out[0].result),
+            ("default", &Ok(ProfileMerge::Unchanged))
+        );
         assert!(out[0].renamed_from.is_none());
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
@@ -5061,10 +5315,12 @@ mod tests {
         let default_of = |table: &'static str| {
             let db = db.clone();
             async move {
-                sqlx::query_scalar::<_, String>(&format!("SELECT label FROM {table} WHERE is_default = 1"))
-                    .fetch_all(&db)
-                    .await
-                    .unwrap()
+                sqlx::query_scalar::<_, String>(&format!(
+                    "SELECT label FROM {table} WHERE is_default = 1"
+                ))
+                .fetch_all(&db)
+                .await
+                .unwrap()
             }
         };
         sqlx::query(
@@ -5082,19 +5338,32 @@ mod tests {
             auth_method: Some("claude.ai".into()),
         };
         // New, default there, but this machine has a default: it stays.
-        assert!(matches!(import_claude(Some(&app_data), &db, &work(true)).await, Ok(Upsert::Created)));
+        assert!(matches!(
+            import_claude(Some(&app_data), &db, &work(true)).await,
+            Ok(Upsert::Created)
+        ));
         assert_eq!(default_of("claude_accounts").await, ["home"]);
-        let provider: Option<String> = sqlx::query_scalar("SELECT api_provider FROM claude_accounts WHERE label = 'work'")
-            .fetch_one(&db)
-            .await
-            .unwrap();
+        let provider: Option<String> =
+            sqlx::query_scalar("SELECT api_provider FROM claude_accounts WHERE label = 'work'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(provider.as_deref(), Some("firstParty"));
         // Taken again (existing): the default moves.
-        assert!(matches!(import_claude(Some(&app_data), &db, &work(true)).await, Ok(Upsert::Updated)));
+        assert!(matches!(
+            import_claude(Some(&app_data), &db, &work(true)).await,
+            Ok(Upsert::Updated)
+        ));
         assert_eq!(default_of("claude_accounts").await, ["work"]);
-        assert!(matches!(import_claude(Some(&app_data), &db, &work(true)).await, Ok(Upsert::Unchanged)));
+        assert!(matches!(
+            import_claude(Some(&app_data), &db, &work(true)).await,
+            Ok(Upsert::Unchanged)
+        ));
         // Not the default there: never clears it here.
-        assert!(matches!(import_claude(Some(&app_data), &db, &work(false)).await, Ok(Upsert::Unchanged)));
+        assert!(matches!(
+            import_claude(Some(&app_data), &db, &work(false)).await,
+            Ok(Upsert::Unchanged)
+        ));
         assert_eq!(default_of("claude_accounts").await, ["work"]);
         // A detected value is never overwritten; a missing one is filled.
         let home = ClaudeEntry {
@@ -5104,22 +5373,42 @@ mod tests {
             api_provider: Some("bedrock".into()),
             auth_method: Some("api_key".into()),
         };
-        assert!(matches!(import_claude(Some(&app_data), &db, &home).await, Ok(Upsert::Updated)));
-        let (provider, method): (Option<String>, Option<String>) =
-            sqlx::query_as("SELECT api_provider, auth_method FROM claude_accounts WHERE label = 'home'")
-                .fetch_one(&db)
-                .await
-                .unwrap();
-        assert_eq!((provider.as_deref(), method.as_deref()), (Some("bedrock"), Some("oauth_token")));
+        assert!(matches!(
+            import_claude(Some(&app_data), &db, &home).await,
+            Ok(Upsert::Updated)
+        ));
+        let (provider, method): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT api_provider, auth_method FROM claude_accounts WHERE label = 'home'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            (provider.as_deref(), method.as_deref()),
+            (Some("bedrock"), Some("oauth_token"))
+        );
 
         // Codex: no default here yet → the new default one takes it; a second one doesn't.
-        let codex = |id: &str, label: &str, is_default| CodexEntry { id: id.into(), label: label.into(), is_default };
+        let codex = |id: &str, label: &str, is_default| CodexEntry {
+            id: id.into(),
+            label: label.into(),
+            is_default,
+        };
         let a = codex("33333333-3333-4333-8333-333333333333", "a", true);
         let b = codex("44444444-4444-4444-8444-444444444444", "b", true);
-        assert!(matches!(import_codex(Some(&app_data), &db, &a).await, Ok(Upsert::Created)));
-        assert!(matches!(import_codex(Some(&app_data), &db, &b).await, Ok(Upsert::Created)));
+        assert!(matches!(
+            import_codex(Some(&app_data), &db, &a).await,
+            Ok(Upsert::Created)
+        ));
+        assert!(matches!(
+            import_codex(Some(&app_data), &db, &b).await,
+            Ok(Upsert::Created)
+        ));
         assert_eq!(default_of("codex_accounts").await, ["a"]);
-        assert!(matches!(import_codex(Some(&app_data), &db, &b).await, Ok(Upsert::Updated)));
+        assert!(matches!(
+            import_codex(Some(&app_data), &db, &b).await,
+            Ok(Upsert::Updated)
+        ));
         assert_eq!(default_of("codex_accounts").await, ["b"]);
 
         // Google: an existing account taken as the default there becomes it here.
@@ -5130,8 +5419,17 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
-        let two = GoogleEntry { id: "g2".into(), label: "two".into(), email: Some("two@example.com".into()), scope: None, is_default: true };
-        assert!(matches!(import_google(&db, &two, None).await, Ok(Upsert::Updated)));
+        let two = GoogleEntry {
+            id: "g2".into(),
+            label: "two".into(),
+            email: Some("two@example.com".into()),
+            scope: None,
+            is_default: true,
+        };
+        assert!(matches!(
+            import_google(&db, &two, None).await,
+            Ok(Upsert::Updated)
+        ));
         assert_eq!(default_of("google_accounts").await, ["two"]);
         let _ = std::fs::remove_dir_all(&app_data);
     }
@@ -5141,24 +5439,62 @@ mod tests {
         let db = test_db().await;
         let app_data = std::env::temp_dir().join(format!("devdy-acct-import-{}", Uuid::new_v4()));
         for bad in ["../../etc", "c1", "a/b", "00000000000040008000000000000001"] {
-            let claude = ClaudeEntry { id: bad.into(), label: format!("cl {bad}"), is_default: false, api_provider: None, auth_method: None };
-            let codex = CodexEntry { id: bad.into(), label: format!("cx {bad}"), is_default: false };
-            assert!(matches!(import_claude(Some(&app_data), &db, &claude).await, Ok(Upsert::Unchanged)));
-            assert!(matches!(import_codex(Some(&app_data), &db, &codex).await, Ok(Upsert::Unchanged)));
+            let claude = ClaudeEntry {
+                id: bad.into(),
+                label: format!("cl {bad}"),
+                is_default: false,
+                api_provider: None,
+                auth_method: None,
+            };
+            let codex = CodexEntry {
+                id: bad.into(),
+                label: format!("cx {bad}"),
+                is_default: false,
+            };
+            assert!(matches!(
+                import_claude(Some(&app_data), &db, &claude).await,
+                Ok(Upsert::Unchanged)
+            ));
+            assert!(matches!(
+                import_codex(Some(&app_data), &db, &codex).await,
+                Ok(Upsert::Unchanged)
+            ));
         }
-        let n: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM claude_accounts) + (SELECT COUNT(*) FROM codex_accounts)")
-            .fetch_one(&db)
-            .await
-            .unwrap();
+        let n: i64 = sqlx::query_scalar(
+            "SELECT (SELECT COUNT(*) FROM claude_accounts) + (SELECT COUNT(*) FROM codex_accounts)",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
         assert_eq!(n, 0);
         assert!(!app_data.join("etc").exists());
 
         let id = Uuid::new_v4().to_string();
-        let ok = CodexEntry { id: id.clone(), label: "Work".into(), is_default: false };
-        assert!(matches!(import_codex(Some(&app_data), &db, &ok).await, Ok(Upsert::Created)));
-        assert!(app_data.join("codex-accounts").join(&id).join("config.toml").exists());
-        let claude = ClaudeEntry { id: String::new(), label: "Fresh".into(), is_default: false, api_provider: None, auth_method: None };
-        assert!(matches!(import_claude(Some(&app_data), &db, &claude).await, Ok(Upsert::Created)));
+        let ok = CodexEntry {
+            id: id.clone(),
+            label: "Work".into(),
+            is_default: false,
+        };
+        assert!(matches!(
+            import_codex(Some(&app_data), &db, &ok).await,
+            Ok(Upsert::Created)
+        ));
+        assert!(app_data
+            .join("codex-accounts")
+            .join(&id)
+            .join("config.toml")
+            .exists());
+        let claude = ClaudeEntry {
+            id: String::new(),
+            label: "Fresh".into(),
+            is_default: false,
+            api_provider: None,
+            auth_method: None,
+        };
+        assert!(matches!(
+            import_claude(Some(&app_data), &db, &claude).await,
+            Ok(Upsert::Created)
+        ));
         let _ = std::fs::remove_dir_all(&app_data);
     }
 
@@ -5533,17 +5869,43 @@ mod tests {
             tags: Some("new".into()),
         };
         // Lands on the local account instead of failing the label index.
-        assert_eq!(import_cloudflare(Some(&app_data), &db, &entry).await.unwrap(), Upsert::Updated);
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloudflare_accounts").fetch_one(&db).await.unwrap();
-        assert_eq!(n, 1);
-        assert!(crate::cloudflare_sandbox::account_dir(&app_data, "remote-id").is_none_or(|d| !d.exists()), "no stray dir");
-        assert_eq!(id_by_label(&db, "cloudflare_accounts", &Some("EDGE".into())).await.unwrap().as_deref(), Some("local"));
         assert_eq!(
-            crate::device_sync::apply::local_id(&db, "cloudflareAccounts", "Edge").await.unwrap().as_deref(),
+            import_cloudflare(Some(&app_data), &db, &entry)
+                .await
+                .unwrap(),
+            Upsert::Updated
+        );
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloudflare_accounts")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
+        assert!(
+            crate::cloudflare_sandbox::account_dir(&app_data, "remote-id")
+                .is_none_or(|d| !d.exists()),
+            "no stray dir"
+        );
+        assert_eq!(
+            id_by_label(&db, "cloudflare_accounts", &Some("EDGE".into()))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("local")
+        );
+        assert_eq!(
+            crate::device_sync::apply::local_id(&db, "cloudflareAccounts", "Edge")
+                .await
+                .unwrap()
+                .as_deref(),
             Some("local")
         );
         // Other tables keep the exact match.
-        assert_eq!(id_by(&db, "cloudflare_accounts", "id", "LOCAL").await.unwrap(), None);
+        assert_eq!(
+            id_by(&db, "cloudflare_accounts", "id", "LOCAL")
+                .await
+                .unwrap(),
+            None
+        );
         let _ = std::fs::remove_dir_all(app_data);
     }
 
@@ -5563,7 +5925,9 @@ mod tests {
             cf_account_name: None,
             tags: None,
         };
-        assert!(import_cloudflare(Some(&app_data), &db, &entry).await.is_err());
+        assert!(import_cloudflare(Some(&app_data), &db, &entry)
+            .await
+            .is_err());
         let dir = crate::cloudflare_sandbox::account_dir(&app_data, "new-id").unwrap();
         assert!(!dir.exists(), "dir left behind by a failed import");
         let _ = std::fs::remove_dir_all(app_data);
@@ -5577,9 +5941,16 @@ mod tests {
         use crate::cloudflare::token::test_support::{write_state, FakeWrangler, Refresh};
         use crate::cloudflare::token::{access_token, is_cached};
         let warm = |id: String, dir: std::path::PathBuf| async move {
-            write_state(&dir, "T-SECRET", chrono::Utc::now() + chrono::Duration::hours(1), Some("R-SECRET"));
+            write_state(
+                &dir,
+                "T-SECRET",
+                chrono::Utc::now() + chrono::Duration::hours(1),
+                Some("R-SECRET"),
+            );
             let w = FakeWrangler::new(Refresh::Fail);
-            access_token(&id, &dir, w.as_ref(), chrono::Utc::now).await.unwrap();
+            access_token(&id, &dir, w.as_ref(), chrono::Utc::now)
+                .await
+                .unwrap();
             assert!(is_cached(&id));
         };
 
@@ -5602,10 +5973,15 @@ mod tests {
         let src_dir = crate::cloudflare_sandbox::account_dir(&src_data, &src_id).unwrap();
         crate::cloudflare_sandbox::create_account_dir(&src_dir).unwrap();
         warm(src_id.clone(), src_dir.clone()).await;
-        let accounts = collect_accounts(&source, false, &mut SecretPayload::default()).await.unwrap();
+        let accounts = collect_accounts(&source, false, &mut SecretPayload::default())
+            .await
+            .unwrap();
         let mut projects = collect_projects(&source).await.unwrap();
         let text = serde_json::to_string(&accounts.cloudflare).unwrap();
-        assert!(!text.contains("SECRET") && !text.contains("token"), "{text}");
+        assert!(
+            !text.contains("SECRET") && !text.contains("token"),
+            "{text}"
+        );
         assert_eq!(projects[0].cloudflare_account.as_deref(), Some("edge"));
         assert_eq!(projects[0].cloudflare_accounts, vec!["edge".to_string()]);
         let bundle_info = Bundle {
@@ -5622,15 +5998,26 @@ mod tests {
         let stale_dir = std::env::temp_dir().join(format!("devdy-cf-stale-{}", Uuid::new_v4()));
         crate::cloudflare_sandbox::create_account_dir(&stale_dir).unwrap();
         warm(entry.id.clone(), stale_dir.clone()).await;
-        assert_eq!(import_cloudflare(Some(&app_data), &target, entry).await.unwrap(), Upsert::Created);
+        assert_eq!(
+            import_cloudflare(Some(&app_data), &target, entry)
+                .await
+                .unwrap(),
+            Upsert::Created
+        );
         assert!(!is_cached(&entry.id), "invariant 10: import (new account)");
         let dir = crate::cloudflare_sandbox::account_dir(&app_data, &entry.id).unwrap();
         assert!(dir.join(".wrangler").is_dir());
-        assert!(!crate::cloudflare_sandbox::is_logged_in(&dir), "arrives signed out");
+        assert!(
+            !crate::cloudflare_sandbox::is_logged_in(&dir),
+            "arrives signed out"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(
+                std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
         }
         let row: (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>) = sqlx::query_as(
             "SELECT cf_account_id, cf_account_name, tags, user_email, scopes FROM cloudflare_accounts WHERE id = ?",
@@ -5639,13 +6026,33 @@ mod tests {
         .fetch_one(&target)
         .await
         .unwrap();
-        assert_eq!(row, (Some("cf-1".into()), Some("Acme".into()), Some("prod".into()), None, None));
+        assert_eq!(
+            row,
+            (
+                Some("cf-1".into()),
+                Some("Acme".into()),
+                Some("prod".into()),
+                None,
+                None
+            )
+        );
 
         // Re-import onto the existing account (signed in here meanwhile): cache dropped again.
         warm(entry.id.clone(), dir.clone()).await;
-        assert_eq!(import_cloudflare(Some(&app_data), &target, entry).await.unwrap(), Upsert::Unchanged);
-        assert!(!is_cached(&entry.id), "invariant 10: import (existing account)");
-        assert!(crate::cloudflare_sandbox::is_logged_in(&dir), "the local session is kept");
+        assert_eq!(
+            import_cloudflare(Some(&app_data), &target, entry)
+                .await
+                .unwrap(),
+            Upsert::Unchanged
+        );
+        assert!(
+            !is_cached(&entry.id),
+            "invariant 10: import (existing account)"
+        );
+        assert!(
+            crate::cloudflare_sandbox::is_logged_in(&dir),
+            "the local session is kept"
+        );
 
         // The project's enabled / default Cloudflare account follow by label.
         let home = std::env::temp_dir().join(format!("devdy-cf-home-{}", Uuid::new_v4()));
@@ -5702,15 +6109,26 @@ mod tests {
         let managed_dir = dir.join("devdy-app-data");
         let mut secret = SecretPayload::default();
 
-        let entries = collect_vps(Some(&managed_dir), &db, true, true, &mut secret).await.unwrap();
+        let entries = collect_vps(Some(&managed_dir), &db, true, true, &mut secret)
+            .await
+            .unwrap();
         assert_eq!(entries.len(), 1);
         let e = &entries[0];
         // User-path key with bytes readable → promoted to managed.
-        assert!(e.managed_key, "readable user-path key should be promoted to managed");
-        assert!(e.private_key_path.is_none(), "managed entry has no path in export");
+        assert!(
+            e.managed_key,
+            "readable user-path key should be promoted to managed"
+        );
+        assert!(
+            e.private_key_path.is_none(),
+            "managed entry has no path in export"
+        );
 
         // Bytes landed in the secret payload.
-        let entry = secret.servers.get(&srv_id).expect("secret entry must exist");
+        let entry = secret
+            .servers
+            .get(&srv_id)
+            .expect("secret entry must exist");
         let decoded = B64.decode(entry.key_data.as_deref().unwrap()).unwrap();
         assert_eq!(decoded, b"FAKE-KEY-BYTES");
         assert_eq!(entry.key_file_name.as_deref(), Some("id_ed25519"));
@@ -5735,13 +6153,18 @@ mod tests {
 
         let managed_dir = std::path::Path::new("/nonexistent/managed");
         let mut secret = SecretPayload::default();
-        let entries = collect_vps(Some(managed_dir), &db, true, true, &mut secret).await.unwrap();
+        let entries = collect_vps(Some(managed_dir), &db, true, true, &mut secret)
+            .await
+            .unwrap();
         assert_eq!(entries.len(), 1);
         let e = &entries[0];
         assert!(!e.managed_key, "unreadable path → not managed");
         assert_eq!(e.private_key_path.as_deref(), Some("/nonexistent/id_rsa"));
         // No key_data in secret.
-        assert!(secret.servers.get(&srv_id).is_none_or(|s| s.key_data.is_none()));
+        assert!(secret
+            .servers
+            .get(&srv_id)
+            .is_none_or(|s| s.key_data.is_none()));
     }
 
     /// Without a password (with_secrets=false) user-path keys are never promoted.
@@ -5768,9 +6191,14 @@ mod tests {
         let managed_dir = dir.join("app-data");
         let mut secret = SecretPayload::default();
         // with_secrets = false → no promotion.
-        let entries = collect_vps(Some(&managed_dir), &db, false, false, &mut secret).await.unwrap();
+        let entries = collect_vps(Some(&managed_dir), &db, false, false, &mut secret)
+            .await
+            .unwrap();
         assert_eq!(entries.len(), 1);
-        assert!(!entries[0].managed_key, "no secrets export must not promote");
+        assert!(
+            !entries[0].managed_key,
+            "no secrets export must not promote"
+        );
         assert!(entries[0].private_key_path.is_some(), "path is preserved");
         assert!(secret.servers.is_empty());
 
@@ -5798,10 +6226,21 @@ mod tests {
         .await
         .unwrap();
         let mut secret = SecretPayload::default();
-        let entries = collect_vps(Some(&dir.join("app-data")), &db, false, true, &mut secret).await.unwrap();
+        let entries = collect_vps(Some(&dir.join("app-data")), &db, false, true, &mut secret)
+            .await
+            .unwrap();
         assert!(!entries[0].managed_key);
-        assert_eq!(entries[0].private_key_path.as_deref(), Some(key_path.to_string_lossy().as_ref()));
-        assert!(secret.servers.get(&srv_id).is_none_or(|s| s.key_data.is_none()), "no key bytes");
+        assert_eq!(
+            entries[0].private_key_path.as_deref(),
+            Some(key_path.to_string_lossy().as_ref())
+        );
+        assert!(
+            secret
+                .servers
+                .get(&srv_id)
+                .is_none_or(|s| s.key_data.is_none()),
+            "no key bytes"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5831,11 +6270,13 @@ mod tests {
         for write_secrets in [false, true] {
             import_vps(&db, &entry, None, write_secrets).await.unwrap();
             let (storage, path, public): (Option<String>, Option<String>, Option<String>) =
-                sqlx::query_as("SELECT key_storage, private_key_path, public_key FROM servers WHERE id = ?")
-                    .bind(&id)
-                    .fetch_one(&db)
-                    .await
-                    .unwrap();
+                sqlx::query_as(
+                    "SELECT key_storage, private_key_path, public_key FROM servers WHERE id = ?",
+                )
+                .bind(&id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
             assert_eq!(storage.as_deref(), Some("keychain"));
             assert_eq!(path, None);
             assert_eq!(public.as_deref(), Some("ssh-ed25519 AAAA mine"));
@@ -5896,12 +6337,27 @@ mod tests {
             user_name: Some("alice".into()),
             is_bot: false,
         };
-        assert_eq!(import_slack_account(&db, &entry, None).await.unwrap(), Upsert::Created);
-        assert_eq!(import_slack_account(&db, &entry, None).await.unwrap(), Upsert::Unchanged);
-        let changed = SlackAccountEntry { team_name: "Acme Corp".into(), ..entry.clone() };
-        assert_eq!(import_slack_account(&db, &changed, None).await.unwrap(), Upsert::Updated);
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM slack_accounts WHERE team_id = 'T123'")
-            .fetch_one(&db).await.unwrap();
+        assert_eq!(
+            import_slack_account(&db, &entry, None).await.unwrap(),
+            Upsert::Created
+        );
+        assert_eq!(
+            import_slack_account(&db, &entry, None).await.unwrap(),
+            Upsert::Unchanged
+        );
+        let changed = SlackAccountEntry {
+            team_name: "Acme Corp".into(),
+            ..entry.clone()
+        };
+        assert_eq!(
+            import_slack_account(&db, &changed, None).await.unwrap(),
+            Upsert::Updated
+        );
+        let n: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM slack_accounts WHERE team_id = 'T123'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(n, 1);
 
         // Unverified account: match by id.
@@ -5913,9 +6369,21 @@ mod tests {
             user_name: None,
             is_bot: false,
         };
-        assert_eq!(import_slack_account(&db, &unverified, None).await.unwrap(), Upsert::Created);
-        assert_eq!(import_slack_account(&db, &unverified, None).await.unwrap(), Upsert::Unchanged);
-        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM slack_accounts").fetch_one(&db).await.unwrap(), 2);
+        assert_eq!(
+            import_slack_account(&db, &unverified, None).await.unwrap(),
+            Upsert::Created
+        );
+        assert_eq!(
+            import_slack_account(&db, &unverified, None).await.unwrap(),
+            Upsert::Unchanged
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM slack_accounts")
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -5933,13 +6401,33 @@ mod tests {
         };
         let pid = slack_customer_project(&db, &entry).await.unwrap();
         assert_eq!(pid, Some(Some("p1".to_string())));
-        assert_eq!(import_slack_customer(&db, &entry, pid.clone()).await.unwrap(), Upsert::Created);
-        assert_eq!(import_slack_customer(&db, &entry, pid).await.unwrap(), Upsert::Unchanged);
-        let pid: Option<String> = sqlx::query_scalar("SELECT project_id FROM slack_customers WHERE team_id = 'T1' AND user_id = 'U1'")
-            .fetch_one(&db).await.unwrap();
+        assert_eq!(
+            import_slack_customer(&db, &entry, pid.clone())
+                .await
+                .unwrap(),
+            Upsert::Created
+        );
+        assert_eq!(
+            import_slack_customer(&db, &entry, pid).await.unwrap(),
+            Upsert::Unchanged
+        );
+        let pid: Option<String> = sqlx::query_scalar(
+            "SELECT project_id FROM slack_customers WHERE team_id = 'T1' AND user_id = 'U1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
         assert_eq!(pid.as_deref(), Some("p1"));
-        let updated = SlackCustomerEntry { note: "enterprise".into(), ..entry };
-        assert_eq!(import_slack_customer(&db, &updated, Some(Some("p1".into()))).await.unwrap(), Upsert::Updated);
+        let updated = SlackCustomerEntry {
+            note: "enterprise".into(),
+            ..entry
+        };
+        assert_eq!(
+            import_slack_customer(&db, &updated, Some(Some("p1".into())))
+                .await
+                .unwrap(),
+            Upsert::Updated
+        );
     }
 
     /// Finding 6: a customer whose project is not here (another path and name) keeps its local
@@ -5955,28 +6443,52 @@ mod tests {
             team_id: "T1".into(),
             user_id: "U1".into(),
             project_name: Some("Shop (other machine)".into()),
-            project: Some(ProjectRef { name: "Shop (other machine)".into(), path: "/there/shop".into(), ..Default::default() }),
+            project: Some(ProjectRef {
+                name: "Shop (other machine)".into(),
+                path: "/there/shop".into(),
+                ..Default::default()
+            }),
             note: "n2".into(),
             created_at: "c".into(),
         };
         let pid = slack_customer_project(&db, &entry).await.unwrap();
         assert_eq!(pid, None);
-        assert_eq!(import_slack_customer(&db, &entry, pid).await.unwrap(), Upsert::Updated);
-        let project: Option<String> = sqlx::query_scalar("SELECT project_id FROM slack_customers WHERE user_id = 'U1'")
-            .fetch_one(&db).await.unwrap();
+        assert_eq!(
+            import_slack_customer(&db, &entry, pid).await.unwrap(),
+            Upsert::Updated
+        );
+        let project: Option<String> =
+            sqlx::query_scalar("SELECT project_id FROM slack_customers WHERE user_id = 'U1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(project.as_deref(), Some("p1"));
         // Same path elsewhere named differently: matched by path.
         let by_path = SlackCustomerEntry {
-            project: Some(ProjectRef { name: "renamed".into(), path: "/here/shop".into(), ..Default::default() }),
+            project: Some(ProjectRef {
+                name: "renamed".into(),
+                path: "/here/shop".into(),
+                ..Default::default()
+            }),
             ..entry.clone()
         };
-        assert_eq!(slack_customer_project(&db, &by_path).await.unwrap(), Some(Some("p1".to_string())));
+        assert_eq!(
+            slack_customer_project(&db, &by_path).await.unwrap(),
+            Some(Some("p1".to_string()))
+        );
         // No project at all there: unlinked here.
-        let none = SlackCustomerEntry { project: None, project_name: None, ..entry };
+        let none = SlackCustomerEntry {
+            project: None,
+            project_name: None,
+            ..entry
+        };
         let pid = slack_customer_project(&db, &none).await.unwrap();
         import_slack_customer(&db, &none, pid).await.unwrap();
-        let project: Option<String> = sqlx::query_scalar("SELECT project_id FROM slack_customers WHERE user_id = 'U1'")
-            .fetch_one(&db).await.unwrap();
+        let project: Option<String> =
+            sqlx::query_scalar("SELECT project_id FROM slack_customers WHERE user_id = 'U1'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(project, None);
     }
 }

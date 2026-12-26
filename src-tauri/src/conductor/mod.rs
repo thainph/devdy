@@ -535,7 +535,10 @@ impl ConductorState {
     /// own tools: that finish needs no wake, deferred or late.
     pub fn mark_finish_seen(&self, conductor_run_id: &str, worker_id: &str, finished_at: &str) {
         if let Ok(mut g) = self.inner.lock() {
-            if g.seen_finish.get(conductor_run_id).and_then(|m| m.get(worker_id)).map(String::as_str)
+            if g.seen_finish
+                .get(conductor_run_id)
+                .and_then(|m| m.get(worker_id))
+                .map(String::as_str)
                 == Some(CANCELLED_BY_CONDUCTOR)
             {
                 // Its cancel exit is still on the way; keep swallowing that one.
@@ -580,7 +583,12 @@ impl ConductorState {
 
     /// Whether this worker finish needs no wake: the conductor already observed
     /// it, or it is the exit of a cancel the conductor issued (consumed here).
-    pub fn take_finish_seen(&self, conductor_run_id: &str, worker_id: &str, finished_at: &str) -> bool {
+    pub fn take_finish_seen(
+        &self,
+        conductor_run_id: &str,
+        worker_id: &str,
+        finished_at: &str,
+    ) -> bool {
         let Ok(mut g) = self.inner.lock() else {
             return false;
         };
@@ -698,7 +706,11 @@ fn insert_conductor(
     };
     map.entry("conductor".to_string()).or_insert_with(|| {
         let mut cfg = serde_json::json!({ "type": "http", "url": base_url });
-        launch.set_headers_helper(&mut cfg, engine, crate::runs::broker::mcp_creds::CONDUCTOR_SERVER);
+        launch.set_headers_helper(
+            &mut cfg,
+            engine,
+            crate::runs::broker::mcp_creds::CONDUCTOR_SERVER,
+        );
         cfg
     });
     serde_json::Value::Object(map)
@@ -756,8 +768,14 @@ mod tests {
     fn wake_during_turn_is_deferred_then_delivered_at_turn_end() {
         let cst = state_with("c1");
         cst.turn_started("c1");
-        assert!(cst.defer_wake_if_busy("c1", Some(("w1", "t1"))), "mid-turn conductor must defer");
-        assert!(cst.turn_ended("c1"), "turn end must hand back the deferred wake");
+        assert!(
+            cst.defer_wake_if_busy("c1", Some(("w1", "t1"))),
+            "mid-turn conductor must defer"
+        );
+        assert!(
+            cst.turn_ended("c1"),
+            "turn end must hand back the deferred wake"
+        );
         assert!(!cst.turn_ended("c1"), "a deferred wake is delivered once");
     }
 
@@ -784,7 +802,10 @@ mod tests {
         assert!(cst.defer_wake_if_busy("c1", Some(("w1", "t1"))));
         // …and session_wait hands that same finish back to it.
         cst.mark_finish_seen("c1", "w1", "t1");
-        assert!(!cst.turn_ended("c1"), "no redundant nudge for an observed finish");
+        assert!(
+            !cst.turn_ended("c1"),
+            "no redundant nudge for an observed finish"
+        );
     }
 
     #[test]
@@ -852,7 +873,12 @@ mod tests {
         assert!(c.get("headers").is_none(), "no bearer in the config");
         assert_eq!(
             c["devdy_headers_helper"],
-            serde_json::json!(["/bin/node", "/shims/devdy-mcp-launch.mjs", "headers", "@conductor"])
+            serde_json::json!([
+                "/bin/node",
+                "/shims/devdy-mcp-launch.mjs",
+                "headers",
+                "@conductor"
+            ])
         );
         assert_eq!(c["default_tools_approval_mode"], "approve");
     }
@@ -874,7 +900,9 @@ mod tests {
         let user = serde_json::json!({ "conductor": { "type": "stdio", "command": "x" } });
         let mcp = with_conductor_codex(user, "http://127.0.0.1:1/mcp", &launch());
         assert_eq!(mcp["conductor"]["command"], "x");
-        assert!(mcp["conductor"].get("default_tools_approval_mode").is_none());
+        assert!(mcp["conductor"]
+            .get("default_tools_approval_mode")
+            .is_none());
     }
 
     #[test]
@@ -912,10 +940,16 @@ mod tests {
 
     #[test]
     fn run_framing_joins_instruction_and_session_framing() {
-        let launch = ConductorLaunch { token: "t".into(), max_workers: 3 };
+        let launch = ConductorLaunch {
+            token: "t".into(),
+            max_workers: 3,
+        };
         assert_eq!(run_framing(None, None), None);
         assert_eq!(run_framing(Some("  "), None), None);
-        assert_eq!(run_framing(Some("You are a reviewer."), None).as_deref(), Some("You are a reviewer."));
+        assert_eq!(
+            run_framing(Some("You are a reviewer."), None).as_deref(),
+            Some("You are a reviewer.")
+        );
         let both = run_framing(Some("Role X"), Some(&launch)).unwrap();
         assert!(both.starts_with("Role X\n\n"));
         assert!(both.ends_with(&conductor_framing(3)));
@@ -941,7 +975,10 @@ mod tests {
         let mid = format!("see this: {seed}");
         assert_eq!(strip_session_framing(&mid), mid);
         // Unterminated → kept verbatim rather than swallowing the message.
-        assert_eq!(strip_session_framing("<session-framing> oops"), "<session-framing> oops");
+        assert_eq!(
+            strip_session_framing("<session-framing> oops"),
+            "<session-framing> oops"
+        );
     }
 
     #[test]

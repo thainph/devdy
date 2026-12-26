@@ -717,7 +717,11 @@ pub async fn add_project(
 }
 
 /// [`add_project`] without the Tauri state (shared with Remote Control).
-pub(crate) async fn add_project_inner(app: &AppHandle, db: &Db, payload: AddProjectPayload) -> Result<Project, String> {
+pub(crate) async fn add_project_inner(
+    app: &AppHandle,
+    db: &Db,
+    payload: AddProjectPayload,
+) -> Result<Project, String> {
     if !Path::new(&payload.path).exists() {
         return Err("Project path does not exist".to_string());
     }
@@ -740,15 +744,17 @@ pub(crate) async fn add_project_inner(app: &AppHandle, db: &Db, payload: AddProj
         .map_err(|e| e.to_string())?
         .get("next");
 
-    sqlx::query("INSERT INTO projects (id, name, path, created_at, position) VALUES (?, ?, ?, ?, ?)")
-        .bind(&id)
-        .bind(&name)
-        .bind(&payload.path)
-        .bind(&now)
-        .bind(position)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "INSERT INTO projects (id, name, path, created_at, position) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&name)
+    .bind(&payload.path)
+    .bind(&now)
+    .bind(position)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
 
     if let Some(repos) = payload.repos {
         for repo in repos {
@@ -813,11 +819,7 @@ pub(crate) async fn add_project_inner(app: &AppHandle, db: &Db, payload: AddProj
 }
 
 #[tauri::command]
-pub async fn remove_project(
-    app: AppHandle,
-    db: State<'_, Db>,
-    id: String,
-) -> Result<(), String> {
+pub async fn remove_project(app: AppHandle, db: State<'_, Db>, id: String) -> Result<(), String> {
     let _sync = crate::sync_freeze::shared().await?;
     remove_project_inner(&app, db.inner(), &id).await
 }
@@ -907,7 +909,12 @@ pub async fn update_project(
 }
 
 /// Rename a project (the write half of [`update_project`], shared with Remote Control).
-pub(crate) async fn rename_project_inner(app: &AppHandle, db: &Db, id: &str, name: &str) -> Result<(), String> {
+pub(crate) async fn rename_project_inner(
+    app: &AppHandle,
+    db: &Db,
+    id: &str,
+    name: &str,
+) -> Result<(), String> {
     sqlx::query("UPDATE projects SET name = ? WHERE id = ?")
         .bind(name)
         .bind(id)
@@ -1000,14 +1007,34 @@ pub async fn add_repo(
     add_repo_inner(
         db.inner(),
         project_id,
-        AddRepoPayload { name, path, github_owner, github_repo, provider, gitlab_project_path, gitlab_project_id },
+        AddRepoPayload {
+            name,
+            path,
+            github_owner,
+            github_repo,
+            provider,
+            gitlab_project_path,
+            gitlab_project_id,
+        },
     )
     .await
 }
 
 /// [`add_repo`] without the Tauri state (shared with Remote Control).
-pub(crate) async fn add_repo_inner(db: &Db, project_id: String, repo: AddRepoPayload) -> Result<Repo, String> {
-    let AddRepoPayload { name, path, github_owner, github_repo, provider, gitlab_project_path, gitlab_project_id } = repo;
+pub(crate) async fn add_repo_inner(
+    db: &Db,
+    project_id: String,
+    repo: AddRepoPayload,
+) -> Result<Repo, String> {
+    let AddRepoPayload {
+        name,
+        path,
+        github_owner,
+        github_repo,
+        provider,
+        gitlab_project_path,
+        gitlab_project_id,
+    } = repo;
     let id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
     let provider = provider
@@ -1178,7 +1205,10 @@ pub async fn apply_skill_to_all_projects(
 }
 
 /// [`apply_skill_to_all_projects`] without the Tauri state (shared with Remote Control).
-pub(crate) async fn apply_skill_to_all_projects_inner(db: &Db, skill_id: &str) -> Result<ApplyAllOutcome, String> {
+pub(crate) async fn apply_skill_to_all_projects_inner(
+    db: &Db,
+    skill_id: &str,
+) -> Result<ApplyAllOutcome, String> {
     use sqlx::Row;
     let rows = sqlx::query("SELECT id, name FROM projects ORDER BY name")
         .fetch_all(db)
@@ -1225,7 +1255,10 @@ pub async fn reapply_skills(
 }
 
 /// [`reapply_skills`] without the Tauri state (shared with Remote Control).
-pub(crate) async fn reapply_skills_inner(db: &Db, skill_id: Option<String>) -> Result<ApplyAllOutcome, String> {
+pub(crate) async fn reapply_skills_inner(
+    db: &Db,
+    skill_id: Option<String>,
+) -> Result<ApplyAllOutcome, String> {
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT ps.project_id, ps.skill_id, p.name as project_name, p.path, s.name as skill_name
@@ -1317,7 +1350,8 @@ pub async fn install_pending_links(db: &Db) -> usize {
             let result = if is_skill {
                 apply_skill_to_project(db, &project_id, &item_id, false).await
             } else {
-                crate::commands::rules::apply_rule_to_project(db, &project_id, &item_id, false).await
+                crate::commands::rules::apply_rule_to_project(db, &project_id, &item_id, false)
+                    .await
             };
             match result {
                 Ok(()) => installed += 1,
@@ -1341,12 +1375,11 @@ pub async fn apply_skill_to_project(
 ) -> Result<(), String> {
     use sqlx::Row;
 
-    let skill_row =
-        sqlx::query("SELECT name, target, source_path FROM skills WHERE id = ?")
-            .bind(skill_id)
-            .fetch_one(db)
-            .await
-            .map_err(|e| format!("Skill not found: {}", e))?;
+    let skill_row = sqlx::query("SELECT name, target, source_path FROM skills WHERE id = ?")
+        .bind(skill_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| format!("Skill not found: {}", e))?;
 
     let skill_name: String = skill_row.get("name");
     let target: String = skill_row.get("target");
@@ -1483,7 +1516,13 @@ pub async fn remove_skill_from_project_inner(
     .map_err(|e| e.to_string())?;
     let prev_claude: Option<String> = installed.as_ref().and_then(|r| r.get("synced_hash_claude"));
     let prev_codex: Option<String> = installed.as_ref().and_then(|r| r.get("synced_hash_codex"));
-    remove_skill_artifacts(&project_path, &skill_name, &source_path, prev_claude.as_deref(), prev_codex.as_deref())?;
+    remove_skill_artifacts(
+        &project_path,
+        &skill_name,
+        &source_path,
+        prev_claude.as_deref(),
+        prev_codex.as_deref(),
+    )?;
 
     sqlx::query("DELETE FROM project_skills WHERE project_id = ? AND skill_id = ?")
         .bind(project_id)
@@ -1556,7 +1595,11 @@ pub async fn resolve_sync_conflict(
 }
 
 /// [`resolve_sync_conflict`] without the Tauri state (shared with Remote Control).
-pub(crate) async fn resolve_sync_conflict_inner(db: &Db, conflict_id: &str, overwrite: bool) -> Result<(), String> {
+pub(crate) async fn resolve_sync_conflict_inner(
+    db: &Db,
+    conflict_id: &str,
+    overwrite: bool,
+) -> Result<(), String> {
     use sqlx::Row;
     if overwrite {
         // Legacy conflicts (from the copy era). The user chose the central version, so the edited
@@ -1654,7 +1697,10 @@ mod tests {
     fn parses_gitlab_remotes_keeping_nested_groups() {
         let https = parse_remote_url("https://gitlab.com/group/sub/widget.git").unwrap();
         assert_eq!(https.provider, "gitlab");
-        assert_eq!(https.gitlab_project_path.as_deref(), Some("group/sub/widget"));
+        assert_eq!(
+            https.gitlab_project_path.as_deref(),
+            Some("group/sub/widget")
+        );
         assert!(https.github_owner.is_none());
 
         let scp = parse_remote_url("git@gitlab.example.com:group/widget.git").unwrap();

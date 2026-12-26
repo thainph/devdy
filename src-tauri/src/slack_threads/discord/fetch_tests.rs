@@ -199,7 +199,9 @@ impl Env {
     async fn new() -> Env {
         let db = memory_db().await;
         // Off by default; the tests that need it off turn it off.
-        crate::remote::set_setting(&db, "discordAutoTranslate", "true").await.unwrap();
+        crate::remote::set_setting(&db, "discordAutoTranslate", "true")
+            .await
+            .unwrap();
         let dir = std::env::temp_dir().join(format!("devdy-discord-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let mock = Mock::default();
@@ -973,7 +975,9 @@ async fn discord_is_not_translated_by_default() {
         .execute(&env.db)
         .await
         .unwrap();
-    crate::remote::set_setting(&env.db, "slackAutoTranslate", "true").await.unwrap();
+    crate::remote::set_setting(&env.db, "slackAutoTranslate", "true")
+        .await
+        .unwrap();
     let id = env.fetched().await;
     assert_eq!(env.engine.calls(), 0);
     let v = env.view(&id).await;

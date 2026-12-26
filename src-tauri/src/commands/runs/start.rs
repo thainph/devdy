@@ -79,7 +79,10 @@ pub(super) fn log_timestamp() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-pub(super) async fn claude_usage_capture_mode(db: &Db, claude_account_id: Option<&str>) -> &'static str {
+pub(super) async fn claude_usage_capture_mode(
+    db: &Db,
+    claude_account_id: Option<&str>,
+) -> &'static str {
     match crate::commands::stats::budget_status_for(db, "claude", claude_account_id).await {
         Ok(status) if status.source == "plan" && (status.is_warning || status.is_over) => "warning",
         _ => "normal",
@@ -344,7 +347,10 @@ pub(crate) async fn start_run_inner(
 
     // For a session, derive a sidebar title from the first message (once).
     if is_session {
-        let title = crate::commands::sessions::truncate(&prompt, crate::commands::sessions::TITLE_MAX_CHARS);
+        let title = crate::commands::sessions::truncate(
+            &prompt,
+            crate::commands::sessions::TITLE_MAX_CHARS,
+        );
         let _ = sqlx::query("UPDATE runs SET title = ? WHERE id = ? AND title IS NULL")
             .bind(title.as_str())
             .bind(&payload.run_id)
@@ -383,15 +389,8 @@ pub(crate) async fn start_run_inner(
         // GĐ3: per-run credential broker + gh/glab shim. Prepends the shim dir to
         // PATH and sets DEVDY_BROKER_SOCK/DEVDY_PROJECT_ID. Fail-closed: no token
         // is ever placed on the sidecar env. Held in RunHandles for Drop cleanup.
-        let (broker_run, ssh_access) = wire_broker(
-            &app,
-            db,
-            &mut cmd,
-            &payload.run_id,
-            &project_id,
-            &run_cwd,
-        )
-        .await?;
+        let (broker_run, ssh_access) =
+            wire_broker(&app, db, &mut cmd, &payload.run_id, &project_id, &run_cwd).await?;
         let usage_capture_mode =
             claude_usage_capture_mode(db, claude_account.as_ref().map(|a| a.id.as_str())).await;
         cmd.env("DEVDY_USAGE_CAPTURE_MODE", usage_capture_mode);
@@ -404,7 +403,8 @@ pub(crate) async fn start_run_inner(
             cmd.env("DEVDY_STRICT_MCP", "1");
         }
         // …plus the claude.ai connectors enabled for the project.
-        let connectors = crate::commands::claude_connectors::run_connectors(db, &project_id, strict_mcp).await;
+        let connectors =
+            crate::commands::claude_connectors::run_connectors(db, &project_id, strict_mcp).await;
         crate::commands::claude_connectors::apply_connectors_env(&mut cmd, connectors.as_deref());
         if strict_mcp {
             crate::commands::claude_connectors::refresh_if_stale(&app, db);
@@ -414,7 +414,10 @@ pub(crate) async fn start_run_inner(
         }
         // Isolate this run to its resolved Claude account profile (clears inherited
         // auth env overrides). No-op when no managed account applies (legacy global).
-        apply_claude_config_dir(&mut cmd, claude_account.as_ref().map(|a| a.config_dir.as_str()));
+        apply_claude_config_dir(
+            &mut cmd,
+            claude_account.as_ref().map(|a| a.config_dir.as_str()),
+        );
         cmd.stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -482,10 +485,12 @@ pub(crate) async fn start_run_inner(
         // The sidecar's input writer exists from the start: no write to the pipe
         // ever happens on this task (a large first prompt or a sidecar stuck at
         // startup must not block start_run before the run is even registered).
-        let input = child
-            .stdin
-            .take()
-            .map(|w| SidecarInput::spawn(w, input_stall_hook(&app, &payload.run_id, &registry_arc, &log_path)));
+        let input = child.stdin.take().map(|w| {
+            SidecarInput::spawn(
+                w,
+                input_stall_hook(&app, &payload.run_id, &registry_arc, &log_path),
+            )
+        });
 
         // Build the first turn (queued below, once the run is registered).
         let mut first_line: Option<String> = None;
@@ -555,7 +560,14 @@ pub(crate) async fn start_run_inner(
                 ssh_access,
                 ctl: Some(ctl),
             },
-            mark_start_running(db, &payload.run_id, &engine, &model, &claude_account_id, &codex_account_id),
+            mark_start_running(
+                db,
+                &payload.run_id,
+                &engine,
+                &model,
+                &claude_account_id,
+                &codex_account_id,
+            ),
         )
         .await?;
         // A new (or restarted) run moves to the top of the phone's run browser too.
@@ -599,22 +611,18 @@ pub(crate) async fn start_run_inner(
     let mut cmd = launch.command();
     cmd.current_dir(&run_cwd);
     apply_mcp_tool_timeout(&mut cmd);
-    let (broker_run, ssh_access) = wire_broker(
-        &app,
-        db,
-        &mut cmd,
-        &payload.run_id,
-        &project_id,
-        &run_cwd,
-    )
-    .await?;
+    let (broker_run, ssh_access) =
+        wire_broker(&app, db, &mut cmd, &payload.run_id, &project_id, &run_cwd).await?;
     cmd.env("DEVDY_PERMISSION_MODE", &permission_mode);
     if let Some(m) = &model {
         cmd.env("DEVDY_CODEX_MODEL", m);
     }
     // Isolate this run to its Codex account's own CODEX_HOME (clears inherited
     // auth env overrides). No-op with no managed account (global `~/.codex`).
-    apply_codex_home(&mut cmd, codex_account.as_ref().map(|a| a.codex_home.as_path()));
+    apply_codex_home(
+        &mut cmd,
+        codex_account.as_ref().map(|a| a.codex_home.as_path()),
+    );
     // Inject the project's enabled MCP servers for Codex (QĐ-2: actual engine).
     // Codex supports stdio + streamable HTTP; legacy SSE servers land in `skipped`.
     let (codex_mcp, mcp_skipped) = assemble_run_mcp(
@@ -635,9 +643,12 @@ pub(crate) async fn start_run_inner(
     if let Some(extra) = &extra_system_prompt {
         cmd.env("DEVDY_CODEX_DEVELOPER_INSTRUCTIONS", extra);
     }
-    let account_context =
-        crate::runs::broker::token::build_account_context(&db_pool, &project_id, Some(&payload.run_id))
-            .await;
+    let account_context = crate::runs::broker::token::build_account_context(
+        &db_pool,
+        &project_id,
+        Some(&payload.run_id),
+    )
+    .await;
     // What a follow-up must match to reuse this process once the turn ends.
     let warm_key = warm_key_for(
         &app,
@@ -678,10 +689,12 @@ pub(crate) async fn start_run_inner(
     let stderr = child.stderr.take().unwrap();
     // Input writer from the start; nothing writes the pipe on this task (see
     // the Claude path above).
-    let input = child
-        .stdin
-        .take()
-        .map(|w| SidecarInput::spawn(w, input_stall_hook(&app, &payload.run_id, &registry_arc, &log_path)));
+    let input = child.stdin.take().map(|w| {
+        SidecarInput::spawn(
+            w,
+            input_stall_hook(&app, &payload.run_id, &registry_arc, &log_path),
+        )
+    });
 
     // Build the first turn (queued below, once the run is registered).
     let mut first_line: Option<String> = None;
@@ -742,7 +755,14 @@ pub(crate) async fn start_run_inner(
             ssh_access,
             ctl: Some(ctl),
         },
-        mark_start_running(db, &payload.run_id, &engine, &model, &claude_account_id, &codex_account_id),
+        mark_start_running(
+            db,
+            &payload.run_id,
+            &engine,
+            &model,
+            &claude_account_id,
+            &codex_account_id,
+        ),
     )
     .await?;
     crate::remote::live_lists::emit_runs_changed(&app);
@@ -981,26 +1001,46 @@ mod mark_start_running_tests {
         .execute(&db)
         .await
         .unwrap();
-        mark_start_running(&db, "c", "claude", &None, &Some("acc".into()), &Some("cx-ignored".into()))
+        mark_start_running(
+            &db,
+            "c",
+            "claude",
+            &None,
+            &Some("acc".into()),
+            &Some("cx-ignored".into()),
+        )
+        .await
+        .unwrap();
+        mark_start_running(&db, "x", "codex", &None, &None, &Some("cx-new".into()))
             .await
             .unwrap();
-        mark_start_running(&db, "x", "codex", &None, &None, &Some("cx-new".into())).await.unwrap();
         let col = |id: &'static str, col: &'static str| {
             let db = db.clone();
             async move {
-                sqlx::query_scalar::<_, Option<String>>(&format!("SELECT {col} FROM runs WHERE id = ?"))
-                    .bind(id)
-                    .fetch_one(&db)
-                    .await
-                    .unwrap()
+                sqlx::query_scalar::<_, Option<String>>(&format!(
+                    "SELECT {col} FROM runs WHERE id = ?"
+                ))
+                .bind(id)
+                .fetch_one(&db)
+                .await
+                .unwrap()
             }
         };
         assert_eq!(col("c", "claude_account_id").await.as_deref(), Some("acc"));
-        assert_eq!(col("c", "codex_account_id").await.as_deref(), Some("cx-old"));
+        assert_eq!(
+            col("c", "codex_account_id").await.as_deref(),
+            Some("cx-old")
+        );
         assert_eq!(col("x", "claude_account_id").await.as_deref(), Some("old"));
         // A Codex start is a new thread: its account is also its origin.
-        assert_eq!(col("x", "codex_account_id").await.as_deref(), Some("cx-new"));
-        assert_eq!(col("x", "codex_account_origin").await.as_deref(), Some("cx-new"));
+        assert_eq!(
+            col("x", "codex_account_id").await.as_deref(),
+            Some("cx-new")
+        );
+        assert_eq!(
+            col("x", "codex_account_origin").await.as_deref(),
+            Some("cx-new")
+        );
     }
 }
 

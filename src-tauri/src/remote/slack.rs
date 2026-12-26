@@ -23,16 +23,17 @@ use crate::remote::audit;
 use crate::remote::command::{MessageClaim, RejectReason};
 use crate::remote::focus::error_code;
 use crate::remote::handler::{
-    accept, command_ack, command_ack_for, command_ack_item, message_claim_as, reject, send_payload, ClaimResult,
-    HandlerCtx,
+    accept, command_ack, command_ack_for, command_ack_item, message_claim_as, reject, send_payload,
+    ClaimResult, HandlerCtx,
 };
 use crate::remote::protocol::{
-    CmdPayload, SlackCustomerWire, SlackFileWire, SlackMessageWire, SlackParticipantWire, SlackProgressWire,
-    SlackReactionWire, SlackThreadDetailWire, SlackThreadSummaryWire, SlackUserWire, StreamPayload,
+    CmdPayload, SlackCustomerWire, SlackFileWire, SlackMessageWire, SlackParticipantWire,
+    SlackProgressWire, SlackReactionWire, SlackThreadDetailWire, SlackThreadSummaryWire,
+    SlackUserWire, StreamPayload,
 };
 use crate::slack_threads::provider::Provider;
-use crate::slack_threads::{provider_label, SlackThreadsState};
 use crate::slack_threads::store::{self, SlackThreadSummary, SlackThreadView, ThreadActivity};
+use crate::slack_threads::{provider_label, SlackThreadsState};
 use base64::Engine as _;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -99,7 +100,10 @@ pub fn to_wire_summary(s: &SlackThreadSummary) -> SlackThreadSummaryWire {
         workspace_domain: s.workspace_domain.clone(),
         team_id: s.team_id.clone(),
         fetch_error_code: s.fetch_error_code.clone(),
-        fetch_error: s.fetch_error.as_deref().map(|e| cut(e, MAX_ERROR_DETAIL_CHARS)),
+        fetch_error: s
+            .fetch_error
+            .as_deref()
+            .map(|e| cut(e, MAX_ERROR_DETAIL_CHARS)),
         warnings: s.warnings.clone(),
         legacy: s.legacy,
         linked_run_count: s.linked_run_count,
@@ -108,7 +112,10 @@ pub fn to_wire_summary(s: &SlackThreadSummary) -> SlackThreadSummaryWire {
 }
 
 /// A list row with who is talking and who spoke last.
-pub fn to_wire_summary_with(s: &SlackThreadSummary, a: Option<&ThreadActivity>) -> SlackThreadSummaryWire {
+pub fn to_wire_summary_with(
+    s: &SlackThreadSummary,
+    a: Option<&ThreadActivity>,
+) -> SlackThreadSummaryWire {
     let mut w = to_wire_summary(s);
     if let Some(a) = a {
         w.participants = a
@@ -130,12 +137,17 @@ pub fn to_wire_summary_with(s: &SlackThreadSummary, a: Option<&ThreadActivity>) 
 }
 
 pub fn to_wire_message(m: &crate::slack_threads::store::SlackMessage) -> SlackMessageWire {
-    let translated = m.text_vi.as_deref().filter(|vi| !vi.trim().is_empty() && *vi != m.text_raw);
+    let translated = m
+        .text_vi
+        .as_deref()
+        .filter(|vi| !vi.trim().is_empty() && *vi != m.text_raw);
     SlackMessageWire {
         ts: m.ts.clone(),
         author_name: m.author_name.clone(),
         // Prefer the translated text when available.
-        text: translated.map(str::to_string).unwrap_or_else(|| m.text_raw.clone()),
+        text: translated
+            .map(str::to_string)
+            .unwrap_or_else(|| m.text_raw.clone()),
         posted_at: m.posted_at.clone(),
         is_bot: m.bot_id.is_some(),
         user_id: m.user_id.clone(),
@@ -145,15 +157,29 @@ pub fn to_wire_message(m: &crate::slack_threads::store::SlackMessage) -> SlackMe
         edited: m.edited_ts.is_some(),
         files: Vec::new(),
         translate_status: Some(m.translate_status.clone()).filter(|s| !s.is_empty()),
-        translate_error: m.translate_error.as_deref().map(|e| cut(e, MAX_ERROR_DETAIL_CHARS)),
-        reactions: m.reactions.iter().map(|r| SlackReactionWire { name: r.name.clone(), count: r.count }).collect(),
+        translate_error: m
+            .translate_error
+            .as_deref()
+            .map(|e| cut(e, MAX_ERROR_DETAIL_CHARS)),
+        reactions: m
+            .reactions
+            .iter()
+            .map(|r| SlackReactionWire {
+                name: r.name.clone(),
+                count: r.count,
+            })
+            .collect(),
     }
 }
 
 /// The whole thread for the phone: messages with their files, the users and
 /// channels its mentions name, and who "you" are.
-pub fn to_wire_detail(view: &SlackThreadView, self_user_id: Option<String>) -> SlackThreadDetailWire {
-    let files: HashMap<&str, &store::SlackFile> = view.files.iter().map(|f| (f.id.as_str(), f)).collect();
+pub fn to_wire_detail(
+    view: &SlackThreadView,
+    self_user_id: Option<String>,
+) -> SlackThreadDetailWire {
+    let files: HashMap<&str, &store::SlackFile> =
+        view.files.iter().map(|f| (f.id.as_str(), f)).collect();
     let messages = view
         .messages
         .iter()
@@ -172,7 +198,9 @@ pub fn to_wire_detail(view: &SlackThreadView, self_user_id: Option<String>) -> S
                     title: f.title.clone(),
                     filetype: f.filetype.clone(),
                     download_status: Some(f.download_status.clone()),
-                    is_image: f.is_image && image_mime_allowed(f.mime.as_deref()) && f.size as u64 <= MAX_IMAGE_BYTES,
+                    is_image: f.is_image
+                        && image_mime_allowed(f.mime.as_deref())
+                        && f.size as u64 <= MAX_IMAGE_BYTES,
                     width: f.width,
                     height: f.height,
                 })
@@ -201,7 +229,9 @@ pub fn to_wire_detail(view: &SlackThreadView, self_user_id: Option<String>) -> S
         channels: view.channels.clone(),
         self_user_id,
         legacy_content: if view.summary.legacy && view.messages.is_empty() {
-            view.legacy_content.as_deref().map(|c| cut(c, MAX_LEGACY_CHARS))
+            view.legacy_content
+                .as_deref()
+                .map(|c| cut(c, MAX_LEGACY_CHARS))
         } else {
             None
         },
@@ -211,7 +241,10 @@ pub fn to_wire_detail(view: &SlackThreadView, self_user_id: Option<String>) -> S
 /// The image types `slack_file_get` hands over: raster formats a browser
 /// shows in an `<img>` (no SVG, which can carry script).
 fn image_mime_allowed(mime: Option<&str>) -> bool {
-    matches!(mime, Some("image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"))
+    matches!(
+        mime,
+        Some("image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp")
+    )
 }
 
 /// The image type of `bytes` from their magic number, if one we hand over.
@@ -234,7 +267,11 @@ pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
 pub fn file_inside(app_data: &Path, rel: &str) -> Option<std::path::PathBuf> {
     use std::path::Component;
     let rel_path = Path::new(rel);
-    if rel.is_empty() || !rel_path.components().all(|c| matches!(c, Component::Normal(_))) {
+    if rel.is_empty()
+        || !rel_path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+    {
         return None;
     }
     let root = app_data.canonicalize().ok()?;
@@ -312,14 +349,19 @@ pub async fn handle(ctx: &std::sync::Arc<HandlerCtx>, cmd: &CmdPayload) {
                 Err(e) => Err(e),
             };
             finish(ctx, cmd, result).await
-        },
+        }
         "slack_file_get" => finish(ctx, cmd, file_get(ctx, cmd).await).await,
         "slack_thread_reply" => {
             // A re-sent reply (lost ack) carries the same client_msg_id: posted
             // once; a re-send while the first is still posting is not accepted.
-            let key = cmd.client_msg_id.as_deref().filter(|id| !id.is_empty()).map(|id| format!("slack:{id}"));
+            let key = cmd
+                .client_msg_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .map(|id| format!("slack:{id}"));
             if let Some(key) = &key {
-                if crate::remote::handler::message_claim(ctx, cmd, key).await != MessageClaim::Fresh {
+                if crate::remote::handler::message_claim(ctx, cmd, key).await != MessageClaim::Fresh
+                {
                     return;
                 }
             }
@@ -350,7 +392,10 @@ pub async fn handle(ctx: &std::sync::Arc<HandlerCtx>, cmd: &CmdPayload) {
                 Err(e) => Err(e),
             };
             if let Some(key) = &key {
-                ctx.idem.lock().await.finish_message_with(key, result.as_ref().ok().map(String::as_str));
+                ctx.idem
+                    .lock()
+                    .await
+                    .finish_message_with(key, result.as_ref().ok().map(String::as_str));
             }
             match result {
                 Ok(id) => {
@@ -385,11 +430,19 @@ pub async fn handle(ctx: &std::sync::Arc<HandlerCtx>, cmd: &CmdPayload) {
 }
 
 fn claim_key(cmd: &CmdPayload, prefix: &str) -> Option<String> {
-    cmd.client_msg_id.as_deref().filter(|id| !id.is_empty()).map(|id| format!("{prefix}:{id}"))
+    cmd.client_msg_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(|id| format!("{prefix}:{id}"))
 }
 
 fn item_id(cmd: &CmdPayload) -> Result<&str, Failure> {
-    Ok(cmd.item_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or(RejectReason::Malformed)?)
+    Ok(cmd
+        .item_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(RejectReason::Malformed)?)
 }
 
 fn slack_state(ctx: &HandlerCtx) -> Result<tauri::State<'_, SlackThreadsState>, Failure> {
@@ -417,8 +470,16 @@ async fn finish(ctx: &HandlerCtx, cmd: &CmdPayload, result: SlackResult) {
             command_ack(ctx, cmd, false, Some(reason.as_str())).await;
         }
         Err(Failure::Failed(code)) => {
-            audit::audit(&ctx.db, None, Some(&ctx.room_id), None, action, audit::RESULT_REJECTED, Some(&code))
-                .await;
+            audit::audit(
+                &ctx.db,
+                None,
+                Some(&ctx.room_id),
+                None,
+                action,
+                audit::RESULT_REJECTED,
+                Some(&code),
+            )
+            .await;
             command_ack(ctx, cmd, false, Some(&code)).await;
         }
     }
@@ -427,7 +488,11 @@ async fn finish(ctx: &HandlerCtx, cmd: &CmdPayload, result: SlackResult) {
 /// `slack_threads_list`: the list, filtered by `query` (the desktop's search:
 /// titles, channels, workspaces and message text). Live pushes keep using it.
 async fn list_cmd(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
-    let query = cmd.query.as_deref().map(str::trim).filter(|q| !q.is_empty());
+    let query = cmd
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty());
     if query.is_some_and(|q| q.chars().count() > MAX_QUERY_CHARS) {
         return Err(RejectReason::Malformed.into());
     }
@@ -441,10 +506,15 @@ async fn list_cmd(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
 /// Send the Slack thread list (with the Controller's current search).
 async fn list(ctx: &HandlerCtx) -> SlackResult {
     let query = ctx.slack_view.lock().ok().and_then(|v| v.query.clone());
-    let threads = store::list(&ctx.db, None, query.as_deref()).await.map_err(failed_coded)?;
+    let threads = store::list(&ctx.db, None, query.as_deref())
+        .await
+        .map_err(failed_coded)?;
     // Rows without activity still list (the phone falls back to `preview`).
     let activity = store::activity(&ctx.db).await.unwrap_or_default();
-    let threads = threads.iter().map(|s| to_wire_summary_with(s, activity.get(&s.id))).collect();
+    let threads = threads
+        .iter()
+        .map(|s| to_wire_summary_with(s, activity.get(&s.id)))
+        .collect();
     send_payload(ctx, StreamPayload::SlackThreadList { threads, query }).await;
     Ok(None)
 }
@@ -484,7 +554,12 @@ async fn send_detail(ctx: &HandlerCtx, id: &str, mark_seen: bool) -> SlackResult
 /// Post a reply to a Slack thread.
 async fn reply(state: &SlackThreadsState, cmd: &CmdPayload) -> SlackResult {
     let id = item_id(cmd)?;
-    let text = cmd.text.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or(RejectReason::Malformed)?;
+    let text = cmd
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(RejectReason::Malformed)?;
     state.post_reply(id, text).await.map_err(failed_coded)?;
     Ok(None)
 }
@@ -499,14 +574,20 @@ async fn refresh_thread(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
 /// Re-translate every message of a thread (and refresh it from Slack).
 async fn retranslate(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     let id = item_id(cmd)?;
-    slack_state(ctx)?.retranslate(id).await.map_err(failed_coded)?;
+    slack_state(ctx)?
+        .retranslate(id)
+        .await
+        .map_err(failed_coded)?;
     Ok(None)
 }
 
 /// Translate a thread's untranslated messages without fetching it again.
 async fn translate_thread(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     let id = item_id(cmd)?;
-    slack_state(ctx)?.translate(id).await.map_err(failed_coded)?;
+    slack_state(ctx)?
+        .translate(id)
+        .await
+        .map_err(failed_coded)?;
     Ok(None)
 }
 
@@ -514,7 +595,9 @@ async fn translate_thread(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
 async fn rename(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     let id = item_id(cmd)?;
     let title = cmd.title.as_deref().ok_or(RejectReason::Malformed)?;
-    store::rename(&ctx.db, id, title).await.map_err(failed_coded)?;
+    store::rename(&ctx.db, id, title)
+        .await
+        .map_err(failed_coded)?;
     emit_changed(ctx, id);
     list(ctx).await
 }
@@ -522,16 +605,30 @@ async fn rename(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
 /// Assign a thread to a project; an absent or empty `project_id` clears it.
 async fn set_project(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     let id = item_id(cmd)?;
-    store::set_project(&ctx.db, id, cmd.project_id.as_deref()).await.map_err(failed_coded)?;
+    store::set_project(&ctx.db, id, cmd.project_id.as_deref())
+        .await
+        .map_err(failed_coded)?;
     emit_changed(ctx, id);
     list(ctx).await
 }
 
 /// Add (or re-import) a thread by its Slack link; answers with the thread id.
 async fn add(state: &SlackThreadsState, cmd: &CmdPayload) -> Result<String, Failure> {
-    let url = cmd.text.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or(RejectReason::Malformed)?;
-    let project = cmd.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty());
-    let added = state.add_thread(url, project, None, false).await.map_err(failed_coded)?;
+    let url = cmd
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(RejectReason::Malformed)?;
+    let project = cmd
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let added = state
+        .add_thread(url, project, None, false)
+        .await
+        .map_err(failed_coded)?;
     Ok(added.id)
 }
 
@@ -539,8 +636,13 @@ async fn add(state: &SlackThreadsState, cmd: &CmdPayload) -> Result<String, Fail
 /// Delete; the list is pushed again.
 async fn delete(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     let id = item_id(cmd)?;
-    store::get_summary(&ctx.db, id).await.map_err(failed_coded)?;
-    slack_state(ctx)?.delete(&[id.to_string()]).await.map_err(failed_coded)?;
+    store::get_summary(&ctx.db, id)
+        .await
+        .map_err(failed_coded)?;
+    slack_state(ctx)?
+        .delete(&[id.to_string()])
+        .await
+        .map_err(failed_coded)?;
     if let Ok(mut view) = ctx.slack_view.lock() {
         if view.open_id.as_deref() == Some(id) {
             view.open_id = None;
@@ -548,7 +650,11 @@ async fn delete(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     }
     // A live Controller hears it from the `deleted` event as well.
     if !ctx.slack_live {
-        send_payload(ctx, StreamPayload::SlackThreadRemoved { id: id.to_string() }).await;
+        send_payload(
+            ctx,
+            StreamPayload::SlackThreadRemoved { id: id.to_string() },
+        )
+        .await;
     }
     list(ctx).await
 }
@@ -558,14 +664,26 @@ async fn delete(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
 /// runs on its own task: the command is acked once queued and the result is
 /// pushed as a [`StreamPayload::SlackReplyTranslation`] for `client_msg_id`.
 async fn translate_reply(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> SlackResult {
-    let key = cmd.client_msg_id.as_deref().map(str::trim).filter(|k| !k.is_empty() && k.len() <= 128);
+    let key = cmd
+        .client_msg_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && k.len() <= 128);
     let key = key.ok_or(RejectReason::Malformed)?.to_string();
-    let text = cmd.text.as_deref().map(str::trim).filter(|t| !t.is_empty()).ok_or(RejectReason::Malformed)?;
+    let text = cmd
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or(RejectReason::Malformed)?;
     if text.chars().count() > crate::slack_threads::MAX_REPLY_CHARS {
         return Err(Failure::Failed("reply_too_long".into()));
     }
     {
-        let mut view = ctx.slack_view.lock().map_err(|_| Failure::Failed("failed".into()))?;
+        let mut view = ctx
+            .slack_view
+            .lock()
+            .map_err(|_| Failure::Failed("failed".into()))?;
         if view.translating >= MAX_TRANSLATIONS_IN_FLIGHT {
             return Err(Failure::Failed("busy".into()));
         }
@@ -586,7 +704,8 @@ async fn translate_reply(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> SlackResult
     tokio::spawn(async move {
         let db = app.state::<crate::db::Db>();
         let state = app.state::<crate::commands::translate::TranslateState>();
-        let result = crate::commands::slack_threads::translate_reply(&app, &db, &state, &text).await;
+        let result =
+            crate::commands::slack_threads::translate_reply(&app, &db, &state, &text).await;
         drop(slot);
         let Some(ctx) = weak.upgrade() else { return };
         let (text, error_code) = match result {
@@ -596,7 +715,15 @@ async fn translate_reply(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> SlackResult
                 (None, Some(e.code))
             }
         };
-        send_payload(&ctx, StreamPayload::SlackReplyTranslation { client_msg_id: key, text, error_code }).await;
+        send_payload(
+            &ctx,
+            StreamPayload::SlackReplyTranslation {
+                client_msg_id: key,
+                text,
+                error_code,
+            },
+        )
+        .await;
     });
     Ok(None)
 }
@@ -617,10 +744,15 @@ impl<F: FnOnce()> Drop for OnDrop<F> {
 /// Push the customer keys (team + user ids).
 async fn customers(ctx: &HandlerCtx) -> SlackResult {
     let app_data = ctx.app.path().app_data_dir().map_err(failed)?;
-    let list = crate::slack_threads::customers::list(&ctx.db, &app_data).await.map_err(failed_coded)?;
+    let list = crate::slack_threads::customers::list(&ctx.db, &app_data)
+        .await
+        .map_err(failed_coded)?;
     let customers = list
         .into_iter()
-        .map(|c| SlackCustomerWire { team_id: c.team_id, user_id: c.user_id })
+        .map(|c| SlackCustomerWire {
+            team_id: c.team_id,
+            user_id: c.user_id,
+        })
         .collect();
     send_payload(ctx, StreamPayload::SlackCustomers { customers }).await;
     Ok(None)
@@ -630,16 +762,34 @@ async fn customers(ctx: &HandlerCtx) -> SlackResult {
 /// the thread's project as the desktop does; the list is pushed again.
 async fn customer_mark(ctx: &HandlerCtx, cmd: &CmdPayload, mark: bool) -> SlackResult {
     let id = item_id(cmd)?;
-    let user = cmd.user_id.as_deref().map(str::trim).filter(|u| !u.is_empty()).ok_or(RejectReason::Malformed)?;
-    let summary = store::get_summary(&ctx.db, id).await.map_err(failed_coded)?;
-    let team = summary.team_id.as_deref().ok_or_else(|| Failure::Failed("invalid_user".into()))?;
+    let user = cmd
+        .user_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .ok_or(RejectReason::Malformed)?;
+    let summary = store::get_summary(&ctx.db, id)
+        .await
+        .map_err(failed_coded)?;
+    let team = summary
+        .team_id
+        .as_deref()
+        .ok_or_else(|| Failure::Failed("invalid_user".into()))?;
     let changed = if mark {
-        crate::slack_threads::customers::set(&ctx.db, team, user, summary.project_id.as_deref(), None)
-            .await
-            .map_err(failed_coded)?;
+        crate::slack_threads::customers::set(
+            &ctx.db,
+            team,
+            user,
+            summary.project_id.as_deref(),
+            None,
+        )
+        .await
+        .map_err(failed_coded)?;
         true
     } else {
-        crate::slack_threads::customers::remove(&ctx.db, team, user).await.map_err(failed_coded)?
+        crate::slack_threads::customers::remove(&ctx.db, team, user)
+            .await
+            .map_err(failed_coded)?
     };
     if changed {
         crate::commands::slack_threads::customers_changed(&ctx.app);
@@ -652,7 +802,10 @@ async fn customer_mark(ctx: &HandlerCtx, cmd: &CmdPayload, mark: bool) -> SlackR
 async fn token_status(state: &SlackThreadsState) -> Result<StreamPayload, Failure> {
     let status = state.ctx().token_status().await.map_err(failed_coded)?;
     let discord_token = matches!(state.ctx().discord.token().await, Ok(Some(_)));
-    Ok(StreamPayload::SlackTokenStatus { state: status.state.to_string(), discord_token: Some(discord_token) })
+    Ok(StreamPayload::SlackTokenStatus {
+        state: status.state.to_string(),
+        discord_token: Some(discord_token),
+    })
 }
 
 /// A downloaded image of a thread, from the Host's own copy: an allowed
@@ -678,20 +831,32 @@ async fn file_get(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
         .as_deref()
         .and_then(|r| file_inside(&app_data, r))
         .ok_or_else(|| Failure::Failed("not_found".into()))?;
-    let meta = tokio::fs::metadata(&path).await.map_err(|_| Failure::Failed("not_found".into()))?;
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|_| Failure::Failed("not_found".into()))?;
     if !meta.is_file() {
         return Err(Failure::Failed("not_found".into()));
     }
     if meta.len() > MAX_IMAGE_BYTES {
         return Err(Failure::Failed("too_large".into()));
     }
-    let bytes = tokio::fs::read(&path).await.map_err(|_| Failure::Failed("failed".into()))?;
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|_| Failure::Failed("failed".into()))?;
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err(Failure::Failed("too_large".into()));
     }
     let mime = sniff_image(&bytes).ok_or_else(|| Failure::Failed("not_image".into()))?;
     let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    send_payload(ctx, StreamPayload::SlackFileData { file_id: id.to_string(), mime: mime.to_string(), data }).await;
+    send_payload(
+        ctx,
+        StreamPayload::SlackFileData {
+            file_id: id.to_string(),
+            mime: mime.to_string(),
+            data,
+        },
+    )
+    .await;
     Ok(None)
 }
 
@@ -732,7 +897,11 @@ impl Drop for LiveSlack {
 fn parse_changed(payload: &str) -> Option<(String, String)> {
     let v: serde_json::Value = serde_json::from_str(payload).ok()?;
     let id = v.get("id")?.as_str()?.to_string();
-    let action = v.get("action").and_then(|a| a.as_str()).unwrap_or("updated").to_string();
+    let action = v
+        .get("action")
+        .and_then(|a| a.as_str())
+        .unwrap_or("updated")
+        .to_string();
     Some((id, action))
 }
 
@@ -745,7 +914,10 @@ pub fn parse_progress(payload: &str) -> Option<SlackProgressWire> {
         phase: v.get("phase")?.as_str()?.to_string(),
         done: v.get("done").and_then(|d| d.as_i64()).unwrap_or(0),
         total: v.get("total").and_then(|t| t.as_i64()),
-        error_code: v.get("errorCode").and_then(|e| e.as_str()).map(str::to_string),
+        error_code: v
+            .get("errorCode")
+            .and_then(|e| e.as_str())
+            .map(str::to_string),
     })
 }
 
@@ -759,28 +931,37 @@ pub fn start_live_slack(ctx: &Arc<HandlerCtx>) {
     }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<LiveEvent>();
     let changed_tx = tx.clone();
-    let changed = ctx.app.listen_any(crate::slack_threads::CHANGED_EVENT, move |e| {
-        if let Some((id, action)) = parse_changed(e.payload()) {
-            let _ = changed_tx.send(LiveEvent::Changed { id, action });
-        }
-    });
+    let changed = ctx
+        .app
+        .listen_any(crate::slack_threads::CHANGED_EVENT, move |e| {
+            if let Some((id, action)) = parse_changed(e.payload()) {
+                let _ = changed_tx.send(LiveEvent::Changed { id, action });
+            }
+        });
     let customers_tx = tx;
-    let customers_listener = ctx.app.listen_any(crate::slack_threads::customers::CUSTOMERS_CHANGED_EVENT, move |_| {
-        let _ = customers_tx.send(LiveEvent::Customers);
-    });
+    let customers_listener = ctx.app.listen_any(
+        crate::slack_threads::customers::CUSTOMERS_CHANGED_EVENT,
+        move |_| {
+            let _ = customers_tx.send(LiveEvent::Customers);
+        },
+    );
     // Progress is already throttled by the job (≤ 4/s per thread): forwarded
     // as it comes, from its own small task so it never waits on a list push.
     let (ptx, mut prx) = tokio::sync::mpsc::unbounded_channel::<SlackProgressWire>();
-    let progress = ctx.app.listen_any(crate::slack_threads::PROGRESS_EVENT, move |e| {
-        if let Some(p) = parse_progress(e.payload()) {
-            let _ = ptx.send(p);
-        }
-    });
+    let progress = ctx
+        .app
+        .listen_any(crate::slack_threads::PROGRESS_EVENT, move |e| {
+            if let Some(p) = parse_progress(e.payload()) {
+                let _ = ptx.send(p);
+            }
+        });
     let weak = Arc::downgrade(ctx);
     let weak_progress = weak.clone();
     let progress_task = tokio::spawn(async move {
         while let Some(p) = prx.recv().await {
-            let Some(ctx) = weak_progress.upgrade() else { break };
+            let Some(ctx) = weak_progress.upgrade() else {
+                break;
+            };
             if ctx.slack_view.lock().is_ok_and(|v| v.listed) {
                 send_payload(&ctx, StreamPayload::SlackThreadProgress { progress: p }).await;
             }
@@ -861,7 +1042,9 @@ async fn start_session(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     if request.chars().count() > MAX_START_PROMPT_CHARS {
         return Err(Failure::Failed("prompt_too_long".into()));
     }
-    let summary = store::get_summary(&ctx.db, id).await.map_err(failed_coded)?;
+    let summary = store::get_summary(&ctx.db, id)
+        .await
+        .map_err(failed_coded)?;
     let project_id = cmd
         .project_id
         .as_deref()
@@ -870,7 +1053,9 @@ async fn start_session(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
         .map(str::to_string)
         .or_else(|| summary.project_id.clone())
         .ok_or_else(|| Failure::Failed("need_project".into()))?;
-    store::check_project(&ctx.db, &project_id).await.map_err(failed_coded)?;
+    store::check_project(&ctx.db, &project_id)
+        .await
+        .map_err(failed_coded)?;
 
     if cmd.draft == Some(true) {
         let target = crate::remote::links::LinkTarget::Slack;
@@ -893,8 +1078,13 @@ async fn start_session(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     };
     // Stream the new run to this Controller from its first event.
     ctx.subscriptions.lock().await.insert(run_id.clone());
-    if let Err(e) =
-        crate::commands::runs::start_run_inner(ctx.app.clone(), ctx.db.clone(), ctx.registry.clone(), payload).await
+    if let Err(e) = crate::commands::runs::start_run_inner(
+        ctx.app.clone(),
+        ctx.db.clone(),
+        ctx.registry.clone(),
+        payload,
+    )
+    .await
     {
         // Don't leave an empty session behind for a launch that never ran.
         ctx.subscriptions.lock().await.remove(&run_id);
@@ -922,7 +1112,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_translation_slot_comes_back_even_when_its_task_panics() {
-        let view = Arc::new(std::sync::Mutex::new(SlackView { translating: 2, ..Default::default() }));
+        let view = Arc::new(std::sync::Mutex::new(SlackView {
+            translating: 2,
+            ..Default::default()
+        }));
         let release = |view: Arc<std::sync::Mutex<SlackView>>| {
             OnDrop(Some(move || {
                 let mut v = view.lock().unwrap();
@@ -1000,7 +1193,10 @@ mod tests {
 
     #[test]
     fn slack_thread_list_payload_shape() {
-        let p = StreamPayload::SlackThreadList { threads: vec![], query: None };
+        let p = StreamPayload::SlackThreadList {
+            threads: vec![],
+            query: None,
+        };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["kind"], "slack_thread_list");
         assert!(v["threads"].is_array());
@@ -1021,7 +1217,10 @@ mod tests {
         assert_eq!(w.text, "Xin chào");
         assert_eq!(w.text_original.as_deref(), Some("Konnichiwa"));
         assert_eq!(w.user_id.as_deref(), Some("U1"));
-        assert_eq!(w.avatar_url.as_deref(), Some("https://avatars.example.test/a.png"));
+        assert_eq!(
+            w.avatar_url.as_deref(),
+            Some("https://avatars.example.test/a.png")
+        );
     }
 
     #[test]
@@ -1103,7 +1302,10 @@ mod tests {
         assert_eq!(w.channels["C1"], "general");
         assert_eq!(w.self_user_id.as_deref(), Some("U1"));
         let s = serde_json::to_string(&w).unwrap();
-        assert!(!s.contains("/local/"), "no local path reaches the phone: {s}");
+        assert!(
+            !s.contains("/local/"),
+            "no local path reaches the phone: {s}"
+        );
         // The summary is still flattened for older Controllers.
         let v = serde_json::to_value(&w).unwrap();
         assert_eq!(v["id"], "t1");
@@ -1116,10 +1318,21 @@ mod tests {
         assert_eq!(v["id"], "t1");
         assert_eq!(v["new_count"], 0);
         // None / empty fields are absent.
-        for absent in ["project_id", "fetched_at", "participants", "participant_count", "last_author", "last_by_me", "title_custom"] {
+        for absent in [
+            "project_id",
+            "fetched_at",
+            "participants",
+            "participant_count",
+            "last_author",
+            "last_by_me",
+            "title_custom",
+        ] {
             assert!(v.get(absent).is_none(), "{absent} should be absent");
         }
-        assert_eq!(v["thread_url"], "https://acme.slack.com/archives/C1/p1700000000000100");
+        assert_eq!(
+            v["thread_url"],
+            "https://acme.slack.com/archives/C1/p1700000000000100"
+        );
     }
 
     #[test]
@@ -1146,9 +1359,18 @@ mod tests {
 
     #[test]
     fn start_prompt_appends_the_thread_reference() {
-        assert_eq!(start_prompt("  Fix it ", Provider::Slack, "t1", "Login error"), "Fix it\n\n[Slack] Login error (id: t1)");
-        assert_eq!(start_prompt("", Provider::Slack, "t1", "Login error"), "[Slack] Login error (id: t1)");
-        assert_eq!(start_prompt("Go", Provider::Slack, "t1", " "), "Go\n\n[Slack] (id: t1)");
+        assert_eq!(
+            start_prompt("  Fix it ", Provider::Slack, "t1", "Login error"),
+            "Fix it\n\n[Slack] Login error (id: t1)"
+        );
+        assert_eq!(
+            start_prompt("", Provider::Slack, "t1", "Login error"),
+            "[Slack] Login error (id: t1)"
+        );
+        assert_eq!(
+            start_prompt("Go", Provider::Slack, "t1", " "),
+            "Go\n\n[Slack] (id: t1)"
+        );
     }
 
     #[test]
@@ -1166,10 +1388,19 @@ mod tests {
             assert!(!slack_action_permitted(a, false), "{a} needs the flag");
             assert!(slack_action_permitted(a, true), "{a}");
         }
-        for a in ["slack_customers_list", "slack_token_status", "slack_file_get"] {
+        for a in [
+            "slack_customers_list",
+            "slack_token_status",
+            "slack_file_get",
+        ] {
             assert!(is_read_only_action(a), "{a} is a read");
         }
-        for a in ["slack_thread_delete", "slack_reply_translate", "slack_customer_mark", "slack_customer_unmark"] {
+        for a in [
+            "slack_thread_delete",
+            "slack_reply_translate",
+            "slack_customer_mark",
+            "slack_customer_unmark",
+        ] {
             assert!(!is_read_only_action(a), "{a} is mutating");
         }
     }
@@ -1192,7 +1423,10 @@ mod tests {
         s.linked_run_count = 2;
         let v = serde_json::to_value(to_wire_summary(&s)).unwrap();
         assert_eq!(v["fetch_error_code"], "no_token");
-        assert_eq!(v["fetch_error"].as_str().unwrap().chars().count(), MAX_ERROR_DETAIL_CHARS);
+        assert_eq!(
+            v["fetch_error"].as_str().unwrap().chars().count(),
+            MAX_ERROR_DETAIL_CHARS
+        );
         assert_eq!(v["warnings"][0], "files_partial");
         assert_eq!(v["legacy"], true);
         assert_eq!(v["linked_run_count"], 2);
@@ -1205,7 +1439,10 @@ mod tests {
         let mut m = message("hi", None);
         m.translate_status = "error".into();
         m.translate_error = Some("model failed".into());
-        m.reactions = vec![crate::slack_threads::store::SlackReaction { name: "thumbsup".into(), count: 3 }];
+        m.reactions = vec![crate::slack_threads::store::SlackReaction {
+            name: "thumbsup".into(),
+            count: 3,
+        }];
         let v = serde_json::to_value(to_wire_message(&m)).unwrap();
         assert_eq!(v["translate_status"], "error");
         assert_eq!(v["translate_error"], "model failed");
@@ -1220,7 +1457,10 @@ mod tests {
         assert!(!image_mime_allowed(Some("image/svg+xml")));
         assert!(!image_mime_allowed(Some("text/html")));
         assert!(!image_mime_allowed(None));
-        assert_eq!(sniff_image(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]), Some("image/png"));
+        assert_eq!(
+            sniff_image(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]),
+            Some("image/png")
+        );
         assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
         assert_eq!(sniff_image(b"GIF89a.."), Some("image/gif"));
         assert_eq!(sniff_image(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
@@ -1244,7 +1484,10 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&outside, root.join("slack-threads/t1/link.png")).unwrap();
-            assert!(file_inside(&root, "slack-threads/t1/link.png").is_none(), "a symlink out is refused");
+            assert!(
+                file_inside(&root, "slack-threads/t1/link.png").is_none(),
+                "a symlink out is refused"
+            );
         }
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_file(&outside);
@@ -1308,7 +1551,10 @@ mod tests {
         assert_eq!(p.total, Some(8));
         let v = serde_json::to_value(StreamPayload::SlackThreadProgress { progress: p }).unwrap();
         assert_eq!(v["kind"], "slack_thread_progress");
-        assert!(v["progress"].get("error").is_none(), "no error detail on the progress frame");
+        assert!(
+            v["progress"].get("error").is_none(),
+            "no error detail on the progress frame"
+        );
     }
 
     /// The Slack state behind the handler, with a Discord token but no network.
@@ -1317,8 +1563,14 @@ mod tests {
         use crate::slack_threads::tests::{memory_db, offline_state, Tokens};
         let db = memory_db().await;
         let base = offline_state(&db, Path::new("/nonexistent"), &Tokens::default());
-        let http = DiscordHttp { api_base: "http://127.0.0.1:9/api/v10/".into(), ..Default::default() };
-        let discord = DiscordCtx::new(http, Arc::new(move || Ok((!token.is_empty()).then(|| token.to_string()))));
+        let http = DiscordHttp {
+            api_base: "http://127.0.0.1:9/api/v10/".into(),
+            ..Default::default()
+        };
+        let discord = DiscordCtx::new(
+            http,
+            Arc::new(move || Ok((!token.is_empty()).then(|| token.to_string()))),
+        );
         SlackThreadsState::new(base.ctx().clone().with_discord(discord))
     }
 
@@ -1330,18 +1582,32 @@ mod tests {
     async fn discord_thread_is_added_but_not_replied_to() {
         let state = discord_state("fake-discord-secret").await;
         let url = "https://discord.com/channels/1258291200004194305/1258295394304000000";
-        let cmd = command(serde_json::json!({ "action": "slack_thread_add", "text": url, "project_id": "p1" }));
-        let Ok(id) = add(&state, &cmd).await else { panic!("not added") };
+        let cmd = command(
+            serde_json::json!({ "action": "slack_thread_add", "text": url, "project_id": "p1" }),
+        );
+        let Ok(id) = add(&state, &cmd).await else {
+            panic!("not added")
+        };
         let s = store::get_summary(&state.ctx().db, &id).await.unwrap();
-        assert_eq!((s.provider, s.fetch_status.as_str()), (Provider::Discord, "pending"));
+        assert_eq!(
+            (s.provider, s.fetch_status.as_str()),
+            (Provider::Discord, "pending")
+        );
         assert_eq!(s.project_id.as_deref(), Some("p1"));
         // The same thread again is the same row.
         assert!(matches!(add(&state, &cmd).await, Ok(again) if again == id));
 
-        let cmd = command(serde_json::json!({ "action": "slack_thread_reply", "item_id": id, "text": "hi" }));
-        assert!(matches!(reply(&state, &cmd).await, Err(Failure::Failed(code)) if code == "reply_unsupported"));
+        let cmd = command(
+            serde_json::json!({ "action": "slack_thread_reply", "item_id": id, "text": "hi" }),
+        );
+        assert!(
+            matches!(reply(&state, &cmd).await, Err(Failure::Failed(code)) if code == "reply_unsupported")
+        );
         for (url, want) in [
-            ("https://discord.com/channels/@me/1258295394304000000", "dm_unsupported"),
+            (
+                "https://discord.com/channels/@me/1258295394304000000",
+                "dm_unsupported",
+            ),
             ("https://discord.com/channels/abc", "invalid_link"),
         ] {
             let cmd = command(serde_json::json!({ "action": "slack_thread_add", "text": url }));
@@ -1352,9 +1618,14 @@ mod tests {
     #[tokio::test]
     async fn discord_token_is_only_reported_as_set_or_not() {
         for (token, set) in [("fake-discord-secret", true), ("", false)] {
-            let Ok(payload) = token_status(&discord_state(token).await).await else { panic!("no status") };
+            let Ok(payload) = token_status(&discord_state(token).await).await else {
+                panic!("no status")
+            };
             let v = serde_json::to_value(payload).unwrap();
-            assert_eq!(v, serde_json::json!({ "kind": "slack_token_status", "state": "none", "discord_token": set }));
+            assert_eq!(
+                v,
+                serde_json::json!({ "kind": "slack_token_status", "state": "none", "discord_token": set })
+            );
         }
     }
 
@@ -1363,15 +1634,26 @@ mod tests {
         use crate::remote::protocol::{FEATURE_DISCORD_THREADS, HOST_FEATURES};
         assert!(HOST_FEATURES.contains(&FEATURE_DISCORD_THREADS));
         let mut s = summary();
-        assert_eq!(serde_json::to_value(to_wire_summary(&s)).unwrap()["provider"], "slack");
+        assert_eq!(
+            serde_json::to_value(to_wire_summary(&s)).unwrap()["provider"],
+            "slack"
+        );
         s.provider = Provider::Discord;
         let v = serde_json::to_value(to_wire_summary(&s)).unwrap();
         assert_eq!(v["provider"], "discord");
         // An older Host does not send it.
         let mut old = v.clone();
         old.as_object_mut().unwrap().remove("provider");
-        assert_eq!(serde_json::from_value::<SlackThreadSummaryWire>(old).unwrap().provider, None);
-        assert_eq!(start_prompt("", Provider::Discord, "t1", "Bug"), "[Discord] Bug (id: t1)");
+        assert_eq!(
+            serde_json::from_value::<SlackThreadSummaryWire>(old)
+                .unwrap()
+                .provider,
+            None
+        );
+        assert_eq!(
+            start_prompt("", Provider::Discord, "t1", "Bug"),
+            "[Discord] Bug (id: t1)"
+        );
     }
 
     #[test]
@@ -1379,9 +1661,15 @@ mod tests {
         use crate::remote::protocol::{FEATURE_SLACK_ACCOUNTS, HOST_FEATURES};
         assert!(HOST_FEATURES.contains(&FEATURE_SLACK_ACCOUNTS));
         let mut s = summary();
-        assert!(serde_json::to_value(to_wire_summary(&s)).unwrap().get("untranslated_count").is_none());
+        assert!(serde_json::to_value(to_wire_summary(&s))
+            .unwrap()
+            .get("untranslated_count")
+            .is_none());
         s.untranslated_count = 3;
-        assert_eq!(serde_json::to_value(to_wire_summary(&s)).unwrap()["untranslated_count"], 3);
+        assert_eq!(
+            serde_json::to_value(to_wire_summary(&s)).unwrap()["untranslated_count"],
+            3
+        );
     }
 
     #[test]
@@ -1395,15 +1683,33 @@ mod tests {
         assert_eq!(v["kind"], "slack_reply_translation");
         assert_eq!(v["client_msg_id"], "m1");
         assert!(v.get("error_code").is_none());
-        let v = serde_json::to_value(StreamPayload::SlackTokenStatus { state: "none".into(), discord_token: Some(true) }).unwrap();
-        assert_eq!(v, serde_json::json!({ "kind": "slack_token_status", "state": "none", "discord_token": true }));
-        let v = serde_json::to_value(StreamPayload::SlackThreadList { threads: vec![], query: Some("x".into()) }).unwrap();
+        let v = serde_json::to_value(StreamPayload::SlackTokenStatus {
+            state: "none".into(),
+            discord_token: Some(true),
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "kind": "slack_token_status", "state": "none", "discord_token": true })
+        );
+        let v = serde_json::to_value(StreamPayload::SlackThreadList {
+            threads: vec![],
+            query: Some("x".into()),
+        })
+        .unwrap();
         assert_eq!(v["query"], "x");
     }
 
     #[test]
     fn new_actions_are_allowed_slack_gated_and_on_the_command_budget() {
-        for a in ["slack_thread_rename", "slack_thread_set_project", "slack_thread_retranslate", "slack_translate_thread", "slack_thread_add", "slack_thread_start_session"] {
+        for a in [
+            "slack_thread_rename",
+            "slack_thread_set_project",
+            "slack_thread_retranslate",
+            "slack_translate_thread",
+            "slack_thread_add",
+            "slack_thread_start_session",
+        ] {
             assert!(is_allowed_action(a), "{a}");
             assert!(!slack_action_permitted(a, false), "{a} needs the flag");
             assert!(slack_action_permitted(a, true), "{a}");

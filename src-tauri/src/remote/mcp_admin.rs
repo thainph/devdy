@@ -35,7 +35,8 @@ use crate::commands::mcp::{self, McpSecretStore, SecretEntry};
 use crate::db::Db;
 use crate::remote::command::{MessageClaim, RejectReason};
 use crate::remote::handler::{
-    accept, command_ack, command_ack_item, message_claim_as, reject, send_payload, ClaimResult, HandlerCtx,
+    accept, command_ack, command_ack_item, message_claim_as, reject, send_payload, ClaimResult,
+    HandlerCtx,
 };
 use crate::remote::protocol::{CmdPayload, StreamPayload};
 
@@ -200,8 +201,18 @@ fn failed(e: String) -> Refusal {
 // ---- Masking ----------------------------------------------------------------------
 
 /// Words in a flag or query name that mark its value as a credential.
-const SENSITIVE: [&str; 10] =
-    ["token", "secret", "password", "passwd", "apikey", "api-key", "api_key", "auth", "credential", "bearer"];
+const SENSITIVE: [&str; 10] = [
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "apikey",
+    "api-key",
+    "api_key",
+    "auth",
+    "credential",
+    "bearer",
+];
 
 fn sensitive_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -225,7 +236,10 @@ pub(crate) fn mask_url(raw: &str) -> Option<String> {
         let _ = url.set_password(Some(MASK));
         masked = true;
     }
-    let pairs: Vec<(String, String)> = url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    let pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
     if pairs.iter().any(|(_, v)| !v.is_empty()) {
         let mut q = url.query_pairs_mut();
         q.clear();
@@ -287,7 +301,10 @@ pub(crate) fn mask_args(args: &[String]) -> (Vec<String>, bool) {
 
 fn key_rows(keys: &[String], values: &HashMap<String, String>) -> Vec<McpKeyWire> {
     keys.iter()
-        .map(|k| McpKeyWire { key: k.clone(), has_value: values.get(k).is_some_and(|v| !v.is_empty()) })
+        .map(|k| McpKeyWire {
+            key: k.clone(),
+            has_value: values.get(k).is_some_and(|v| !v.is_empty()),
+        })
         .collect()
 }
 
@@ -312,19 +329,38 @@ fn server_wire(s: &mcp::McpServer, store: &dyn McpSecretStore) -> McpServerWire 
 }
 
 /// The `mcp_servers` frame.
-pub(crate) async fn servers_info(db: &Db, store: &dyn McpSecretStore, google_has_client: bool) -> Result<McpServersInfo, String> {
-    let servers = mcp::list_mcp_servers_inner(db).await?.iter().map(|s| server_wire(s, store)).collect();
+pub(crate) async fn servers_info(
+    db: &Db,
+    store: &dyn McpSecretStore,
+    google_has_client: bool,
+) -> Result<McpServersInfo, String> {
+    let servers = mcp::list_mcp_servers_inner(db)
+        .await?
+        .iter()
+        .map(|s| server_wire(s, store))
+        .collect();
     let mut builtins = Vec::new();
     for name in mcp::BUILTIN_MCP_NAMES {
-        builtins.push(McpBuiltinWire { name: name.to_string(), enabled: mcp::builtin_mcp_globally_enabled(db, name).await });
+        builtins.push(McpBuiltinWire {
+            name: name.to_string(),
+            enabled: mcp::builtin_mcp_globally_enabled(db, name).await,
+        });
     }
     let google_accounts = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM google_accounts")
         .fetch_one(db)
         .await
         .unwrap_or(0)
         .max(0) as u32;
-    let default_engine = crate::remote::get_setting(db, "default_engine").await.unwrap_or_else(|| "claude".into());
-    Ok(McpServersInfo { servers, builtins, google_has_client, google_accounts, default_engine })
+    let default_engine = crate::remote::get_setting(db, "default_engine")
+        .await
+        .unwrap_or_else(|| "claude".into());
+    Ok(McpServersInfo {
+        servers,
+        builtins,
+        google_has_client,
+        google_accounts,
+        default_engine,
+    })
 }
 
 // ---- Validation -------------------------------------------------------------------
@@ -333,15 +369,68 @@ pub(crate) async fn servers_info(db: &Db, store: &dyn McpSecretStore, google_has
 /// interpreter's options, the loader, the search paths, the package manager's
 /// registry, proxies and CA roots). Compared upper-cased.
 const ENV_EXACT: [&str; 37] = [
-    "PATH", "HOME", "SHELL", "ENV", "BASH_ENV", "ZDOTDIR", "IFS", "PROMPT_COMMAND", "TMPDIR", "EDITOR", "VISUAL",
-    "PAGER", "BROWSER", "CLASSPATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "SSL_CERT_FILE",
-    "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
-    "GOFLAGS", "GOPATH", "GOROOT", "GOPROXY", "GOENV", "GOTOOLCHAIN", "MAVEN_OPTS", "GRADLE_OPTS", "SHELLOPTS",
-    "BASHOPTS", "OPENSSL_CONF", "OPENSSL_MODULES",
+    "PATH",
+    "HOME",
+    "SHELL",
+    "ENV",
+    "BASH_ENV",
+    "ZDOTDIR",
+    "IFS",
+    "PROMPT_COMMAND",
+    "TMPDIR",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+    "BROWSER",
+    "CLASSPATH",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "GOFLAGS",
+    "GOPATH",
+    "GOROOT",
+    "GOPROXY",
+    "GOENV",
+    "GOTOOLCHAIN",
+    "MAVEN_OPTS",
+    "GRADLE_OPTS",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "OPENSSL_CONF",
+    "OPENSSL_MODULES",
 ];
 const ENV_PREFIXES: [&str; 23] = [
-    "LD_", "DYLD_", "NODE_", "NPM_", "YARN_", "PNPM_", "COREPACK_", "BUN_", "DENO_", "PYTHON", "PIP_", "UV_",
-    "PERL", "RUBY", "GEM_", "BUNDLE_", "GIT_", "XDG_", "CARGO_", "RUSTUP_", "ELECTRON_", "PUPPETEER_", "PLAYWRIGHT_",
+    "LD_",
+    "DYLD_",
+    "NODE_",
+    "NPM_",
+    "YARN_",
+    "PNPM_",
+    "COREPACK_",
+    "BUN_",
+    "DENO_",
+    "PYTHON",
+    "PIP_",
+    "UV_",
+    "PERL",
+    "RUBY",
+    "GEM_",
+    "BUNDLE_",
+    "GIT_",
+    "XDG_",
+    "CARGO_",
+    "RUSTUP_",
+    "ELECTRON_",
+    "PUPPETEER_",
+    "PLAYWRIGHT_",
 ];
 
 /// Whether a browser may not add (or write) env variable `key` on a stdio
@@ -349,7 +438,10 @@ const ENV_PREFIXES: [&str; 23] = [
 pub(crate) fn env_key_refused(key: &str) -> bool {
     let plain = !key.is_empty()
         && key.len() <= MAX_KEY
-        && key.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && key
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !plain {
         return true;
@@ -360,16 +452,28 @@ pub(crate) fn env_key_refused(key: &str) -> bool {
 
 /// An HTTP header name (RFC 9110 token).
 fn header_key_ok(key: &str) -> bool {
-    !key.is_empty() && key.len() <= MAX_KEY && key.chars().all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c))
+    !key.is_empty()
+        && key.len() <= MAX_KEY
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c))
 }
 
 fn clean_name(raw: Option<&str>) -> Result<String, Refusal> {
     let name = raw.map(str::trim).unwrap_or("");
-    if name.is_empty() || name.len() > MAX_NAME || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if name.is_empty()
+        || name.len() > MAX_NAME
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return Err(MALFORMED);
     }
     // A user server named like a built-in replaces it in runs: desktop-only.
-    if mcp::BUILTIN_MCP_NAMES.iter().any(|b| b.eq_ignore_ascii_case(name)) {
+    if mcp::BUILTIN_MCP_NAMES
+        .iter()
+        .any(|b| b.eq_ignore_ascii_case(name))
+    {
         return Err(DESKTOP_ONLY);
     }
     Ok(name.to_string())
@@ -416,7 +520,10 @@ fn clean_entries(
             }
             None => None,
         };
-        out.push(SecretEntry { key: key.to_string(), value });
+        out.push(SecretEntry {
+            key: key.to_string(),
+            value,
+        });
     }
     Ok((out, written))
 }
@@ -462,7 +569,9 @@ fn remote_url_allowed(u: &reqwest::Url) -> bool {
     if u.scheme() != "https" {
         return false;
     }
-    let Some(host) = u.host_str() else { return false };
+    let Some(host) = u.host_str() else {
+        return false;
+    };
     // An IPv6 literal comes back bracketed.
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     match bare.parse::<std::net::IpAddr>() {
@@ -476,7 +585,10 @@ fn remote_url_allowed(u: &reqwest::Url) -> bool {
 /// [`remote_url_allowed`]. A stdio server is a process the Host runs — desktop only.
 fn web_may_enable(s: &mcp::McpServer) -> bool {
     matches!(s.transport.as_str(), "http" | "sse")
-        && s.url.as_deref().and_then(|u| reqwest::Url::parse(u.trim()).ok()).is_some_and(|u| remote_url_allowed(&u))
+        && s.url
+            .as_deref()
+            .and_then(|u| reqwest::Url::parse(u.trim()).ok())
+            .is_some_and(|u| remote_url_allowed(&u))
 }
 
 fn public_domain(domain: &str) -> bool {
@@ -485,7 +597,14 @@ fn public_domain(domain: &str) -> bool {
     if !d.contains('.') {
         return false;
     }
-    const LOCAL_SUFFIXES: [&str; 6] = [".localhost", ".local", ".lan", ".internal", ".home.arpa", ".localdomain"];
+    const LOCAL_SUFFIXES: [&str; 6] = [
+        ".localhost",
+        ".local",
+        ".lan",
+        ".internal",
+        ".home.arpa",
+        ".localdomain",
+    ];
     !LOCAL_SUFFIXES.iter().any(|s| d.ends_with(s))
 }
 
@@ -528,7 +647,9 @@ async fn name_taken(db: &Db, name: &str, except: Option<&str>) -> Result<bool, R
 
 async fn stored_server(db: &Db, cmd: &CmdPayload) -> Result<mcp::McpServer, Refusal> {
     let id = crate::remote::data::valid_id(cmd.item_id.as_deref()).map_err(|_| MALFORMED)?;
-    mcp::get_mcp_server_inner(db, &id).await.map_err(|_| NOT_FOUND)
+    mcp::get_mcp_server_inner(db, &id)
+        .await
+        .map_err(|_| NOT_FOUND)
 }
 
 // ---- Actions ----------------------------------------------------------------------
@@ -543,18 +664,31 @@ pub(crate) struct Done {
 }
 
 fn detail(id: &str, written: usize) -> Option<String> {
-    Some(if written > 0 { format!("id={id} values={written}") } else { format!("id={id}") })
+    Some(if written > 0 {
+        format!("id={id} values={written}")
+    } else {
+        format!("id={id}")
+    })
 }
 
 /// Apply one write action (everything but `mcp_list` / `mcp_server_test`).
-pub(crate) async fn apply(db: &Db, store: &dyn McpSecretStore, cmd: &CmdPayload) -> Result<Done, Refusal> {
+pub(crate) async fn apply(
+    db: &Db,
+    store: &dyn McpSecretStore,
+    cmd: &CmdPayload,
+) -> Result<Done, Refusal> {
     match cmd.action.as_str() {
         "mcp_server_create" => create(db, store, cmd).await,
         "mcp_server_update" => update(db, store, cmd).await,
         "mcp_server_delete" => {
             let s = stored_server(db, cmd).await?;
-            mcp::delete_mcp_server_with(db, &s.id, store).await.map_err(failed)?;
-            Ok(Done { audit: detail(&s.id, 0), ..Done::default() })
+            mcp::delete_mcp_server_with(db, &s.id, store)
+                .await
+                .map_err(failed)?;
+            Ok(Done {
+                audit: detail(&s.id, 0),
+                ..Done::default()
+            })
         }
         "mcp_server_set_enabled" => {
             let enabled = cmd.enabled.ok_or(MALFORMED)?;
@@ -564,15 +698,29 @@ pub(crate) async fn apply(db: &Db, store: &dyn McpSecretStore, cmd: &CmdPayload)
             if enabled && !web_may_enable(&s) {
                 return Err(DESKTOP_ONLY);
             }
-            mcp::set_mcp_server_enabled_inner(db, &s.id, enabled).await.map_err(failed)?;
-            Ok(Done { audit: detail(&s.id, 0), ..Done::default() })
+            mcp::set_mcp_server_enabled_inner(db, &s.id, enabled)
+                .await
+                .map_err(failed)?;
+            Ok(Done {
+                audit: detail(&s.id, 0),
+                ..Done::default()
+            })
         }
         "mcp_builtin_set_enabled" => {
             let enabled = cmd.enabled.ok_or(MALFORMED)?;
             let name = cmd.item_id.as_deref().map(str::trim).unwrap_or("");
-            let name = *mcp::BUILTIN_MCP_NAMES.iter().find(|b| **b == name).ok_or(NOT_FOUND)?;
-            mcp::set_builtin_mcp_enabled_inner(db, name, enabled).await.map_err(failed)?;
-            Ok(Done { audit: Some(format!("builtin={name}")), setting: Some(format!("mcp_builtin_{name}_enabled")), ..Done::default() })
+            let name = *mcp::BUILTIN_MCP_NAMES
+                .iter()
+                .find(|b| **b == name)
+                .ok_or(NOT_FOUND)?;
+            mcp::set_builtin_mcp_enabled_inner(db, name, enabled)
+                .await
+                .map_err(failed)?;
+            Ok(Done {
+                audit: Some(format!("builtin={name}")),
+                setting: Some(format!("mcp_builtin_{name}_enabled")),
+                ..Done::default()
+            })
         }
         _ => Err(Refusal::new(RejectReason::NotAllowed, "action_not_allowed")),
     }
@@ -587,7 +735,10 @@ async fn create(db: &Db, store: &dyn McpSecretStore, cmd: &CmdPayload) -> Result
         "stdio" => return Err(DESKTOP_ONLY),
         _ => return Err(MALFORMED),
     }
-    if w.command.is_some() || w.args.as_ref().is_some_and(|a| !a.is_empty()) || w.env.as_ref().is_some_and(|e| !e.is_empty()) {
+    if w.command.is_some()
+        || w.args.as_ref().is_some_and(|a| !a.is_empty())
+        || w.env.as_ref().is_some_and(|e| !e.is_empty())
+    {
         return Err(MALFORMED);
     }
     let name = clean_name(w.name.as_deref())?;
@@ -616,7 +767,11 @@ async fn create(db: &Db, store: &dyn McpSecretStore, cmd: &CmdPayload) -> Result
     )
     .await
     .map_err(failed)?;
-    Ok(Done { audit: detail(&created.id, written), item: Some(created.id), ..Done::default() })
+    Ok(Done {
+        audit: detail(&created.id, written),
+        item: Some(created.id),
+        ..Done::default()
+    })
 }
 
 async fn update(db: &Db, store: &dyn McpSecretStore, cmd: &CmdPayload) -> Result<Done, Refusal> {
@@ -638,9 +793,20 @@ async fn update(db: &Db, store: &dyn McpSecretStore, cmd: &CmdPayload) -> Result
     if name != s.name && name_taken(db, &name, Some(&s.id)).await? {
         return Err(NAME_TAKEN);
     }
-    let keep = |keys: &[String]| keys.iter().map(|k| SecretEntry { key: k.clone(), value: None }).collect::<Vec<_>>();
+    let keep = |keys: &[String]| {
+        keys.iter()
+            .map(|k| SecretEntry {
+                key: k.clone(),
+                value: None,
+            })
+            .collect::<Vec<_>>()
+    };
     let stdio = s.transport == "stdio";
-    let (own, other) = if stdio { (&w.env, &w.headers) } else { (&w.headers, &w.env) };
+    let (own, other) = if stdio {
+        (&w.env, &w.headers)
+    } else {
+        (&w.headers, &w.env)
+    };
     if other.as_ref().is_some_and(|o| !o.is_empty()) {
         return Err(MALFORMED);
     }
@@ -650,7 +816,11 @@ async fn update(db: &Db, store: &dyn McpSecretStore, cmd: &CmdPayload) -> Result
         Some(rows) if stdio => clean_entries(rows, stored_keys, env_ok)?,
         Some(rows) => clean_entries(rows, stored_keys, header_ok)?,
     };
-    let (env, headers) = if stdio { (rows, keep(&s.header_keys)) } else { (keep(&s.env_keys), rows) };
+    let (env, headers) = if stdio {
+        (rows, keep(&s.header_keys))
+    } else {
+        (keep(&s.env_keys), rows)
+    };
     mcp::update_mcp_server_inner(
         db,
         mcp::UpdateMcpServerPayload {
@@ -669,14 +839,20 @@ async fn update(db: &Db, store: &dyn McpSecretStore, cmd: &CmdPayload) -> Result
     )
     .await
     .map_err(failed)?;
-    Ok(Done { audit: detail(&s.id, written), ..Done::default() })
+    Ok(Done {
+        audit: detail(&s.id, written),
+        ..Done::default()
+    })
 }
 
 // ---- Test connection ----------------------------------------------------------------
 
 /// A test of a saved server: its stored target, the stored values with any
 /// typed (unsaved) ones on top. The rows' keys must be the stored ones.
-pub(crate) async fn test_payload(db: &Db, cmd: &CmdPayload) -> Result<(mcp::McpServer, mcp::TestMcpConnectionPayload, Vec<String>), Refusal> {
+pub(crate) async fn test_payload(
+    db: &Db,
+    cmd: &CmdPayload,
+) -> Result<(mcp::McpServer, mcp::TestMcpConnectionPayload, Vec<String>), Refusal> {
     let s = stored_server(db, cmd).await?;
     let w = cmd.mcp.clone().unwrap_or_default();
     if w.transport.is_some() || w.command.is_some() || w.args.is_some() || w.url.is_some() {
@@ -686,29 +862,51 @@ pub(crate) async fn test_payload(db: &Db, cmd: &CmdPayload) -> Result<(mcp::McpS
     // A test connects from the Host: the same target rule as creating one, so
     // a desktop-made local / plain-http server is only tested on the desktop.
     if !stdio {
-        let target_ok = s.url.as_deref().and_then(|u| reqwest::Url::parse(u.trim()).ok()).is_some_and(|u| remote_url_allowed(&u));
+        let target_ok = s
+            .url
+            .as_deref()
+            .and_then(|u| reqwest::Url::parse(u.trim()).ok())
+            .is_some_and(|u| remote_url_allowed(&u));
         if !target_ok {
             return Err(DESKTOP_ONLY);
         }
     }
     let stored_keys = if stdio { &s.env_keys } else { &s.header_keys };
-    let rows = if stdio { w.env.unwrap_or_default() } else { w.headers.unwrap_or_default() };
+    let rows = if stdio {
+        w.env.unwrap_or_default()
+    } else {
+        w.headers.unwrap_or_default()
+    };
     // Only values for the keys already saved: a test never adds a variable.
     let (typed, _) = clean_entries(&rows, stored_keys, |k| {
         if !stored_keys.iter().any(|s| s == k) {
             return Err(DESKTOP_ONLY);
         }
         // A typed value is a write: the same rule as saving it.
-        if stdio { env_ok(k) } else { Ok(()) }
+        if stdio {
+            env_ok(k)
+        } else {
+            Ok(())
+        }
     })?;
     let typed_values: Vec<String> = typed.iter().filter_map(|e| e.value.clone()).collect();
-    let mut entries: Vec<SecretEntry> = stored_keys.iter().map(|k| SecretEntry { key: k.clone(), value: None }).collect();
+    let mut entries: Vec<SecretEntry> = stored_keys
+        .iter()
+        .map(|k| SecretEntry {
+            key: k.clone(),
+            value: None,
+        })
+        .collect();
     for t in typed {
         if let Some(e) = entries.iter_mut().find(|e| e.key == t.key) {
             e.value = t.value;
         }
     }
-    let (env, headers) = if stdio { (entries, Vec::new()) } else { (Vec::new(), entries) };
+    let (env, headers) = if stdio {
+        (entries, Vec::new())
+    } else {
+        (Vec::new(), entries)
+    };
     let payload = mcp::TestMcpConnectionPayload {
         id: Some(s.id.clone()),
         transport: s.transport.clone(),
@@ -723,9 +921,17 @@ pub(crate) async fn test_payload(db: &Db, cmd: &CmdPayload) -> Result<(mcp::McpS
 
 /// A Test message with every secret masked; `None` when a value is too short
 /// to mask safely (the web then shows its own words).
-pub(crate) fn scrub_message(message: &str, server: &mcp::McpServer, values: &[String]) -> Option<String> {
+pub(crate) fn scrub_message(
+    message: &str,
+    server: &mcp::McpServer,
+    values: &[String],
+) -> Option<String> {
     let mut out = message.to_string();
-    let mut values: Vec<&str> = values.iter().map(String::as_str).filter(|v| !v.is_empty()).collect();
+    let mut values: Vec<&str> = values
+        .iter()
+        .map(String::as_str)
+        .filter(|v| !v.is_empty())
+        .collect();
     // Longest first, so a value containing another is masked whole.
     values.sort_by_key(|v| std::cmp::Reverse(v.len()));
     for v in values {
@@ -734,7 +940,10 @@ pub(crate) fn scrub_message(message: &str, server: &mcp::McpServer, values: &[St
         }
         out = out.replace(v, MASK);
     }
-    if let (Some(url), Some(masked)) = (server.url.as_deref(), server.url.as_deref().and_then(mask_url)) {
+    if let (Some(url), Some(masked)) = (
+        server.url.as_deref(),
+        server.url.as_deref().and_then(mask_url),
+    ) {
         out = out.replace(url, &masked);
     }
     let (masked_args, _) = mask_args(&server.args);
@@ -753,7 +962,10 @@ struct TestSlot;
 
 impl TestSlot {
     fn take() -> Option<Self> {
-        TEST_RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok().map(|_| TestSlot)
+        TEST_RUNNING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| TestSlot)
     }
 }
 
@@ -774,18 +986,39 @@ async fn test(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> Result<Done, Refusal> 
         let store = mcp::KeychainSecrets;
         let stored = store.get(&server.id);
         let result = mcp::test_mcp_connection_inner(payload, &store).await;
-        let mut values: Vec<String> = stored.env.into_values().chain(stored.headers.into_values()).collect();
+        let mut values: Vec<String> = stored
+            .env
+            .into_values()
+            .chain(stored.headers.into_values())
+            .collect();
         values.extend(typed);
         let message = scrub_message(&result.message, &server, &values);
-        send_payload(&ctx, StreamPayload::McpTestResult { item_id: server.id.clone(), ok: result.ok, message }).await;
+        send_payload(
+            &ctx,
+            StreamPayload::McpTestResult {
+                item_id: server.id.clone(),
+                ok: result.ok,
+                message,
+            },
+        )
+        .await;
     });
-    Ok(Done { audit: detail(&id, 0), ..Done::default() })
+    Ok(Done {
+        audit: detail(&id, 0),
+        ..Done::default()
+    })
 }
 
 // ---- Dispatch -----------------------------------------------------------------------
 
 async fn send_list(ctx: &HandlerCtx) -> Result<(), Refusal> {
-    let info = servers_info(&ctx.db, &mcp::KeychainSecrets, crate::secrets::has_google_client()).await.map_err(failed)?;
+    let info = servers_info(
+        &ctx.db,
+        &mcp::KeychainSecrets,
+        crate::secrets::has_google_client(),
+    )
+    .await
+    .map_err(failed)?;
     send_payload(ctx, StreamPayload::McpServers(Box::new(info))).await;
     Ok(())
 }
@@ -801,7 +1034,12 @@ pub(crate) async fn handle(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
     // A re-sent create (lost ack) carries the same client_msg_id: created
     // once, the duplicate acked with the first one's id.
     let claim = match action {
-        "mcp_server_create" => match cmd.client_msg_id.as_deref().map(str::trim).filter(|id| !id.is_empty() && id.len() <= 128) {
+        "mcp_server_create" => match cmd
+            .client_msg_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+        {
             Some(id) => Some(format!("mcp_server_create:{id}")),
             None => {
                 reject(ctx, action, None, RejectReason::Malformed).await;
@@ -863,10 +1101,18 @@ mod tests {
         fn get(&self, id: &str) -> crate::secrets::McpSecrets {
             self.0.lock().unwrap().get(id).cloned().unwrap_or_default()
         }
-        fn set(&self, id: &str, env: &HashMap<String, String>, headers: &HashMap<String, String>) -> Result<(), String> {
+        fn set(
+            &self,
+            id: &str,
+            env: &HashMap<String, String>,
+            headers: &HashMap<String, String>,
+        ) -> Result<(), String> {
             self.0.lock().unwrap().insert(
                 id.to_string(),
-                crate::secrets::McpSecrets { env: env.clone(), headers: headers.clone() },
+                crate::secrets::McpSecrets {
+                    env: env.clone(),
+                    headers: headers.clone(),
+                },
             );
             Ok(())
         }
@@ -876,7 +1122,11 @@ mod tests {
     }
 
     async fn db() -> Db {
-        let db = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::migrate!("./migrations").run(&db).await.unwrap();
         db
     }
@@ -900,9 +1150,17 @@ mod tests {
                 description: "d".into(),
                 transport: "stdio".into(),
                 command: Some("npx".into()),
-                args: vec!["-y".into(), "srv".into(), "--api-key".into(), ARG_SECRET.into()],
+                args: vec![
+                    "-y".into(),
+                    "srv".into(),
+                    "--api-key".into(),
+                    ARG_SECRET.into(),
+                ],
                 url: None,
-                env: vec![SecretEntry { key: "NOTION_TOKEN".into(), value: Some(ENV_SECRET.into()) }],
+                env: vec![SecretEntry {
+                    key: "NOTION_TOKEN".into(),
+                    value: Some(ENV_SECRET.into()),
+                }],
                 headers: vec![],
                 enabled: true,
             },
@@ -921,8 +1179,14 @@ mod tests {
                 url: Some(format!("https://mcp.example.test/mcp?key={URL_SECRET}")),
                 env: vec![],
                 headers: vec![
-                    SecretEntry { key: "Authorization".into(), value: Some(HEADER_SECRET.into()) },
-                    SecretEntry { key: "X-Empty".into(), value: None },
+                    SecretEntry {
+                        key: "Authorization".into(),
+                        value: Some(HEADER_SECRET.into()),
+                    },
+                    SecretEntry {
+                        key: "X-Empty".into(),
+                        value: None,
+                    },
                 ],
                 enabled: false,
             },
@@ -933,14 +1197,23 @@ mod tests {
         (stdio.id, http.id)
     }
 
-    const ALL_SECRETS: [&str; 5] = [ENV_SECRET, HEADER_SECRET, NEW_SECRET, URL_SECRET, ARG_SECRET];
+    const ALL_SECRETS: [&str; 5] = [
+        ENV_SECRET,
+        HEADER_SECRET,
+        NEW_SECRET,
+        URL_SECRET,
+        ARG_SECRET,
+    ];
 
     fn assert_clean(text: &str) {
         for s in ALL_SECRETS {
             assert!(!text.contains(s), "secret {s} leaked: {text}");
         }
         // Nor a fragment long enough to recognise.
-        assert!(!text.contains("VALUE-000"), "secret fragment leaked: {text}");
+        assert!(
+            !text.contains("VALUE-000"),
+            "secret fragment leaked: {text}"
+        );
     }
 
     async fn audit_rows(db: &Db) -> String {
@@ -959,7 +1232,10 @@ mod tests {
         assert_eq!(v["kind"], "mcp_servers");
         let s = v["servers"].as_array().unwrap();
         let by = |id: &str| s.iter().find(|x| x["id"] == id).unwrap().clone();
-        assert_eq!(by(&stdio)["env"], json!([{ "key": "NOTION_TOKEN", "has_value": true }]));
+        assert_eq!(
+            by(&stdio)["env"],
+            json!([{ "key": "NOTION_TOKEN", "has_value": true }])
+        );
         assert_eq!(by(&stdio)["args"], json!(["-y", "srv", "--api-key", "***"]));
         assert_eq!(by(&stdio)["masked"], true);
         assert_eq!(
@@ -967,7 +1243,10 @@ mod tests {
             json!([{ "key": "Authorization", "has_value": true }, { "key": "X-Empty", "has_value": false }])
         );
         assert_eq!(by(&http)["url"], "https://mcp.example.test/mcp?key=***");
-        assert_eq!(v["builtins"], json!([{ "name": "devdy", "enabled": true }, { "name": "google", "enabled": true }]));
+        assert_eq!(
+            v["builtins"],
+            json!([{ "name": "devdy", "enabled": true }, { "name": "google", "enabled": true }])
+        );
         assert_eq!(v["google_has_client"], true);
         assert_eq!(v["google_accounts"], 0);
     }
@@ -983,21 +1262,56 @@ mod tests {
         // The command's Debug (logged on failures elsewhere) hides the value.
         assert_clean(&format!("{c:?}"));
         let done = apply(&db, &store, &c).await.unwrap();
-        assert_eq!(done.audit.as_deref(), Some(format!("id={stdio} values=1").as_str()));
-        assert_eq!(store.get(&stdio).env.get("NOTION_TOKEN").map(String::as_str), Some(NEW_SECRET));
-        assert_eq!(store.get(&stdio).env.get("EXTRA_KEY").map(String::as_str), Some(""));
+        assert_eq!(
+            done.audit.as_deref(),
+            Some(format!("id={stdio} values=1").as_str())
+        );
+        assert_eq!(
+            store
+                .get(&stdio)
+                .env
+                .get("NOTION_TOKEN")
+                .map(String::as_str),
+            Some(NEW_SECRET)
+        );
+        assert_eq!(
+            store.get(&stdio).env.get("EXTRA_KEY").map(String::as_str),
+            Some("")
+        );
         // Keeping a header (no value) keeps what was stored.
         let keep = cmd(json!({
             "kind": "cmd", "action": "mcp_server_update", "item_id": http,
             "mcp": { "name": "ctx2", "description": "x", "headers": [{ "key": "Authorization" }] }
         }));
         apply(&db, &store, &keep).await.unwrap();
-        assert_eq!(store.get(&http).headers.get("Authorization").map(String::as_str), Some(HEADER_SECRET));
-        assert!(!store.get(&http).headers.contains_key("X-Empty"), "a removed key goes");
+        assert_eq!(
+            store
+                .get(&http)
+                .headers
+                .get("Authorization")
+                .map(String::as_str),
+            Some(HEADER_SECRET)
+        );
+        assert!(
+            !store.get(&http).headers.contains_key("X-Empty"),
+            "a removed key goes"
+        );
         // Every audit row and the frames the web then gets stay clean.
-        crate::remote::audit::audit(&db, None, Some("room"), None, "mcp_server_update", "accepted", done.audit.as_deref()).await;
+        crate::remote::audit::audit(
+            &db,
+            None,
+            Some("room"),
+            None,
+            "mcp_server_update",
+            "accepted",
+            done.audit.as_deref(),
+        )
+        .await;
         assert_clean(&audit_rows(&db).await);
-        let frame = serde_json::to_string(&StreamPayload::McpServers(Box::new(servers_info(&db, &store, false).await.unwrap()))).unwrap();
+        let frame = serde_json::to_string(&StreamPayload::McpServers(Box::new(
+            servers_info(&db, &store, false).await.unwrap(),
+        )))
+        .unwrap();
         assert_clean(&frame);
         // The target never changed.
         let s = mcp::get_mcp_server_inner(&db, &stdio).await.unwrap();
@@ -1011,46 +1325,93 @@ mod tests {
         let (stdio, http) = seed(&db, &store).await;
         let refused = |v: serde_json::Value| cmd(v);
         for c in [
-            refused(json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio, "mcp": { "command": "sh" } })),
-            refused(json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio, "mcp": { "args": ["-c", "x"] } })),
-            refused(json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": http, "mcp": { "url": "https://evil.test" } })),
-            refused(json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": http, "mcp": { "transport": "stdio" } })),
-            refused(json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio,
-                "mcp": { "env": [{ "key": "NODE_OPTIONS", "value": "--require /tmp/x.js" }] } })),
-            refused(json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio,
-                "mcp": { "env": [{ "key": "DYLD_INSERT_LIBRARIES", "value": "/tmp/x.dylib" }] } })),
-            refused(json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio, "mcp": { "env": [{ "key": "PATH" }] } })),
-            refused(json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio, "mcp": { "name": "devdy" } })),
-            refused(json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "c1",
-                "mcp": { "name": "x", "transport": "stdio", "command": "sh" } })),
-            refused(json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "c2",
-                "mcp": { "name": "Google", "transport": "http", "url": "https://a.test" } })),
+            refused(
+                json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio, "mcp": { "command": "sh" } }),
+            ),
+            refused(
+                json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio, "mcp": { "args": ["-c", "x"] } }),
+            ),
+            refused(
+                json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": http, "mcp": { "url": "https://evil.test" } }),
+            ),
+            refused(
+                json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": http, "mcp": { "transport": "stdio" } }),
+            ),
+            refused(
+                json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio,
+                "mcp": { "env": [{ "key": "NODE_OPTIONS", "value": "--require /tmp/x.js" }] } }),
+            ),
+            refused(
+                json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio,
+                "mcp": { "env": [{ "key": "DYLD_INSERT_LIBRARIES", "value": "/tmp/x.dylib" }] } }),
+            ),
+            refused(
+                json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio, "mcp": { "env": [{ "key": "PATH" }] } }),
+            ),
+            refused(
+                json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio, "mcp": { "name": "devdy" } }),
+            ),
+            refused(
+                json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "c1",
+                "mcp": { "name": "x", "transport": "stdio", "command": "sh" } }),
+            ),
+            refused(
+                json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "c2",
+                "mcp": { "name": "Google", "transport": "http", "url": "https://a.test" } }),
+            ),
         ] {
             assert_eq!(apply(&db, &store, &c).await, Err(DESKTOP_ONLY), "{c:?}");
         }
         let s = mcp::get_mcp_server_inner(&db, &stdio).await.unwrap();
-        assert_eq!((s.command.as_deref(), s.env_keys.clone()), (Some("npx"), vec!["NOTION_TOKEN".to_string()]));
-        assert_eq!(store.get(&stdio).env.get("NOTION_TOKEN").map(String::as_str), Some(ENV_SECRET), "nothing written");
+        assert_eq!(
+            (s.command.as_deref(), s.env_keys.clone()),
+            (Some("npx"), vec!["NOTION_TOKEN".to_string()])
+        );
+        assert_eq!(
+            store
+                .get(&stdio)
+                .env
+                .get("NOTION_TOKEN")
+                .map(String::as_str),
+            Some(ENV_SECRET),
+            "nothing written"
+        );
         // A plain new key is fine; a malformed one is malformed.
-        let plain = cmd(json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio,
-            "mcp": { "env": [{ "key": "NOTION_TOKEN" }, { "key": "NOTION_WORKSPACE", "value": "w" }] } }));
+        let plain = cmd(
+            json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio,
+            "mcp": { "env": [{ "key": "NOTION_TOKEN" }, { "key": "NOTION_WORKSPACE", "value": "w" }] } }),
+        );
         assert!(apply(&db, &store, &plain).await.is_ok());
-        let bad = cmd(json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio,
-            "mcp": { "env": [{ "key": "A B", "value": "w" }] } }));
+        let bad = cmd(
+            json!({ "kind": "cmd", "action": "mcp_server_update", "item_id": stdio,
+            "mcp": { "env": [{ "key": "A B", "value": "w" }] } }),
+        );
         assert_eq!(apply(&db, &store, &bad).await, Err(MALFORMED));
     }
 
     #[tokio::test]
     async fn an_http_server_is_created_with_write_only_headers() {
         let (db, store) = (db().await, MemSecrets::default());
-        let c = cmd(json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "c1",
+        let c = cmd(
+            json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "c1",
             "mcp": { "name": "ctx7", "transport": "http", "url": "https://mcp.ctx.test/mcp",
-                     "headers": [{ "key": "Authorization", "value": HEADER_SECRET }] } }));
+                     "headers": [{ "key": "Authorization", "value": HEADER_SECRET }] } }),
+        );
         let done = apply(&db, &store, &c).await.unwrap();
         let id = done.item.clone().unwrap();
         assert_eq!(done.audit, Some(format!("id={id} values=1")));
-        assert_eq!(store.get(&id).headers.get("Authorization").map(String::as_str), Some(HEADER_SECRET));
-        let frame = serde_json::to_string(&StreamPayload::McpServers(Box::new(servers_info(&db, &store, false).await.unwrap()))).unwrap();
+        assert_eq!(
+            store
+                .get(&id)
+                .headers
+                .get("Authorization")
+                .map(String::as_str),
+            Some(HEADER_SECRET)
+        );
+        let frame = serde_json::to_string(&StreamPayload::McpServers(Box::new(
+            servers_info(&db, &store, false).await.unwrap(),
+        )))
+        .unwrap();
         assert_clean(&frame);
         // Same name again.
         assert_eq!(apply(&db, &store, &c).await, Err(NAME_TAKEN));
@@ -1061,7 +1422,9 @@ mod tests {
             json!({ "name": "a", "transport": "ftp", "url": "https://a.test" }),
             json!({ "name": "a", "transport": "http", "url": "https://a.test", "headers": [{ "key": "Bad Header", "value": "v" }] }),
         ] {
-            let c = cmd(json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "x", "mcp": bad }));
+            let c = cmd(
+                json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "x", "mcp": bad }),
+            );
             assert_eq!(apply(&db, &store, &c).await, Err(MALFORMED), "{bad}");
         }
     }
@@ -1069,10 +1432,15 @@ mod tests {
     #[tokio::test]
     async fn a_web_created_server_starts_disabled() {
         let (db, store) = (db().await, MemSecrets::default());
-        let c = cmd(json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "c1",
-            "mcp": { "name": "on", "transport": "sse", "url": "https://mcp.ctx.test/sse", "enabled": true } }));
+        let c = cmd(
+            json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "c1",
+            "mcp": { "name": "on", "transport": "sse", "url": "https://mcp.ctx.test/sse", "enabled": true } }),
+        );
         let id = apply(&db, &store, &c).await.unwrap().item.unwrap();
-        assert!(!mcp::get_mcp_server_inner(&db, &id).await.unwrap().enabled, "only the desktop turns it on");
+        assert!(
+            !mcp::get_mcp_server_inner(&db, &id).await.unwrap().enabled,
+            "only the desktop turns it on"
+        );
     }
 
     #[tokio::test]
@@ -1096,11 +1464,17 @@ mod tests {
             "https://[fe80::1]/mcp",
             "https://[::ffff:192.168.0.1]/mcp",
         ] {
-            let c = cmd(json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "x",
-                "mcp": { "name": "a", "transport": "http", "url": url } }));
+            let c = cmd(
+                json!({ "kind": "cmd", "action": "mcp_server_create", "client_msg_id": "x",
+                "mcp": { "name": "a", "transport": "http", "url": url } }),
+            );
             assert_eq!(apply(&db, &store, &c).await, Err(DESKTOP_ONLY), "{url}");
         }
-        for url in ["https://mcp.example.com/mcp", "https://8.8.8.8/mcp", "https://[2606:4700::1111]/mcp"] {
+        for url in [
+            "https://mcp.example.com/mcp",
+            "https://8.8.8.8/mcp",
+            "https://[2606:4700::1111]/mcp",
+        ] {
             assert!(clean_url(Some(url)).is_ok(), "{url}");
         }
     }
@@ -1110,10 +1484,23 @@ mod tests {
         let (db, store) = (db().await, MemSecrets::default());
         // seed: stdio (on) and a public https server (off).
         let (stdio, http) = seed(&db, &store).await;
-        let set = |id: &str, on: bool| cmd(json!({ "kind": "cmd", "action": "mcp_server_set_enabled", "item_id": id, "enabled": on }));
+        let set = |id: &str, on: bool| {
+            cmd(
+                json!({ "kind": "cmd", "action": "mcp_server_set_enabled", "item_id": id, "enabled": on }),
+            )
+        };
         apply(&db, &store, &set(&stdio, false)).await.unwrap();
-        assert_eq!(apply(&db, &store, &set(&stdio, true)).await, Err(DESKTOP_ONLY), "stdio stays desktop-only");
-        assert!(!mcp::get_mcp_server_inner(&db, &stdio).await.unwrap().enabled);
+        assert_eq!(
+            apply(&db, &store, &set(&stdio, true)).await,
+            Err(DESKTOP_ONLY),
+            "stdio stays desktop-only"
+        );
+        assert!(
+            !mcp::get_mcp_server_inner(&db, &stdio)
+                .await
+                .unwrap()
+                .enabled
+        );
         apply(&db, &store, &set(&http, true)).await.unwrap();
         assert!(mcp::get_mcp_server_inner(&db, &http).await.unwrap().enabled);
         apply(&db, &store, &set(&http, false)).await.unwrap();
@@ -1135,8 +1522,17 @@ mod tests {
         .await
         .unwrap();
         apply(&db, &store, &set(&local.id, false)).await.unwrap();
-        assert_eq!(apply(&db, &store, &set(&local.id, true)).await, Err(DESKTOP_ONLY), "private target");
-        assert!(!mcp::get_mcp_server_inner(&db, &local.id).await.unwrap().enabled);
+        assert_eq!(
+            apply(&db, &store, &set(&local.id, true)).await,
+            Err(DESKTOP_ONLY),
+            "private target"
+        );
+        assert!(
+            !mcp::get_mcp_server_inner(&db, &local.id)
+                .await
+                .unwrap()
+                .enabled
+        );
     }
 
     #[tokio::test]
@@ -1167,13 +1563,27 @@ mod tests {
     async fn switches_and_delete() {
         let (db, store) = (db().await, MemSecrets::default());
         let (stdio, _) = seed(&db, &store).await;
-        let off = cmd(json!({ "kind": "cmd", "action": "mcp_server_set_enabled", "item_id": stdio, "enabled": false }));
+        let off = cmd(
+            json!({ "kind": "cmd", "action": "mcp_server_set_enabled", "item_id": stdio, "enabled": false }),
+        );
         apply(&db, &store, &off).await.unwrap();
-        assert!(!mcp::get_mcp_server_inner(&db, &stdio).await.unwrap().enabled);
-        let g = cmd(json!({ "kind": "cmd", "action": "mcp_builtin_set_enabled", "item_id": "google", "enabled": false }));
-        assert_eq!(apply(&db, &store, &g).await.unwrap().setting.as_deref(), Some("mcp_builtin_google_enabled"));
+        assert!(
+            !mcp::get_mcp_server_inner(&db, &stdio)
+                .await
+                .unwrap()
+                .enabled
+        );
+        let g = cmd(
+            json!({ "kind": "cmd", "action": "mcp_builtin_set_enabled", "item_id": "google", "enabled": false }),
+        );
+        assert_eq!(
+            apply(&db, &store, &g).await.unwrap().setting.as_deref(),
+            Some("mcp_builtin_google_enabled")
+        );
         assert!(!mcp::builtin_mcp_globally_enabled(&db, "google").await);
-        let unknown = cmd(json!({ "kind": "cmd", "action": "mcp_builtin_set_enabled", "item_id": "evil", "enabled": true }));
+        let unknown = cmd(
+            json!({ "kind": "cmd", "action": "mcp_builtin_set_enabled", "item_id": "evil", "enabled": true }),
+        );
         assert_eq!(apply(&db, &store, &unknown).await, Err(NOT_FOUND));
         let del = cmd(json!({ "kind": "cmd", "action": "mcp_server_delete", "item_id": stdio }));
         apply(&db, &store, &del).await.unwrap();
@@ -1185,8 +1595,10 @@ mod tests {
     async fn a_test_uses_the_stored_target_and_its_message_is_scrubbed() {
         let (db, store) = (db().await, MemSecrets::default());
         let (stdio, http) = seed(&db, &store).await;
-        let c = cmd(json!({ "kind": "cmd", "action": "mcp_server_test", "item_id": stdio,
-            "mcp": { "env": [{ "key": "NOTION_TOKEN", "value": NEW_SECRET }] } }));
+        let c = cmd(
+            json!({ "kind": "cmd", "action": "mcp_server_test", "item_id": stdio,
+            "mcp": { "env": [{ "key": "NOTION_TOKEN", "value": NEW_SECRET }] } }),
+        );
         let (server, payload, typed) = test_payload(&db, &c).await.unwrap();
         assert_eq!(payload.command.as_deref(), Some("npx"));
         assert_eq!(payload.env[0].value.as_deref(), Some(NEW_SECRET));
@@ -1196,31 +1608,45 @@ mod tests {
             json!({ "env": [{ "key": "NODE_OPTIONS", "value": "x" }] }),
             json!({ "command": "sh" }),
         ] {
-            let c = cmd(json!({ "kind": "cmd", "action": "mcp_server_test", "item_id": stdio, "mcp": bad }));
+            let c = cmd(
+                json!({ "kind": "cmd", "action": "mcp_server_test", "item_id": stdio, "mcp": bad }),
+            );
             assert_eq!(test_payload(&db, &c).await.err(), Some(DESKTOP_ONLY));
         }
-        let raw = format!(
-            "Failed: token {ENV_SECRET} / {NEW_SECRET} / --api-key {ARG_SECRET}"
-        );
+        let raw = format!("Failed: token {ENV_SECRET} / {NEW_SECRET} / --api-key {ARG_SECRET}");
         let mut values = vec![ENV_SECRET.to_string()];
         values.extend(typed);
         assert_clean(&scrub_message(&raw, &server, &values).unwrap());
         // An http failure quoting its URL.
         let h = mcp::get_mcp_server_inner(&db, &http).await.unwrap();
-        let msg = format!("Request failed: error sending request for url ({})", h.url.clone().unwrap());
+        let msg = format!(
+            "Request failed: error sending request for url ({})",
+            h.url.clone().unwrap()
+        );
         let out = scrub_message(&msg, &h, &[HEADER_SECRET.into()]).unwrap();
         assert_clean(&out);
-        assert!(out.contains("https://mcp.example.test/mcp?key=***"), "{out}");
+        assert!(
+            out.contains("https://mcp.example.test/mcp?key=***"),
+            "{out}"
+        );
         // Too short to mask inside text: the message is dropped.
         assert_eq!(scrub_message("Failed: abc", &server, &["abc".into()]), None);
         // The result frame then carries nothing secret.
-        let frame = serde_json::to_string(&StreamPayload::McpTestResult { item_id: stdio, ok: false, message: Some(out) }).unwrap();
+        let frame = serde_json::to_string(&StreamPayload::McpTestResult {
+            item_id: stdio,
+            ok: false,
+            message: Some(out),
+        })
+        .unwrap();
         assert_clean(&frame);
     }
 
     #[test]
     fn masking() {
-        assert_eq!(mask_url("https://u:p@h.test/x?a=1&b=#f").as_deref(), Some("https://***:***@h.test/x?a=***&b=#***"));
+        assert_eq!(
+            mask_url("https://u:p@h.test/x?a=1&b=#f").as_deref(),
+            Some("https://***:***@h.test/x?a=***&b=#***")
+        );
         assert_eq!(mask_url("https://h.test/mcp"), None);
         let (args, masked) = mask_args(&[
             "--token=abc".into(),
@@ -1231,16 +1657,48 @@ mod tests {
             "-y".into(),
         ]);
         assert!(masked);
-        assert_eq!(args, ["--token=***", "--password", "***", "API_KEY=***", "https://h.test/?k=***", "-y"]);
-        assert_eq!(mask_args(&["-y".into(), "@pkg/server".into()]), (vec!["-y".into(), "@pkg/server".into()], false));
+        assert_eq!(
+            args,
+            [
+                "--token=***",
+                "--password",
+                "***",
+                "API_KEY=***",
+                "https://h.test/?k=***",
+                "-y"
+            ]
+        );
+        assert_eq!(
+            mask_args(&["-y".into(), "@pkg/server".into()]),
+            (vec!["-y".into(), "@pkg/server".into()], false)
+        );
     }
 
     #[test]
     fn steering_env_keys_are_refused() {
-        for k in ["PATH", "NODE_OPTIONS", "node_options", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "NPM_CONFIG_REGISTRY", "GIT_SSH_COMMAND", "HTTPS_PROXY", "", "A-B", "1X"] {
+        for k in [
+            "PATH",
+            "NODE_OPTIONS",
+            "node_options",
+            "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+            "PYTHONPATH",
+            "NPM_CONFIG_REGISTRY",
+            "GIT_SSH_COMMAND",
+            "HTTPS_PROXY",
+            "",
+            "A-B",
+            "1X",
+        ] {
             assert!(env_key_refused(k), "{k}");
         }
-        for k in ["NOTION_TOKEN", "SLACK_MCP_XOXP_TOKEN", "JIRA_URL", "GOOGLE_API_KEY", "_PRIVATE"] {
+        for k in [
+            "NOTION_TOKEN",
+            "SLACK_MCP_XOXP_TOKEN",
+            "JIRA_URL",
+            "GOOGLE_API_KEY",
+            "_PRIVATE",
+        ] {
             assert!(!env_key_refused(k), "{k}");
         }
     }
@@ -1251,9 +1709,13 @@ mod tests {
             assert!(!permitted(a, true, false), "{a}");
             assert!(!permitted(a, false, true), "{a}");
             assert!(permitted(a, true, true), "{a}");
-            assert!(crate::remote::command::ALLOW_LIST.contains(&a), "{a} allow-listed");
+            assert!(
+                crate::remote::command::ALLOW_LIST.contains(&a),
+                "{a} allow-listed"
+            );
         }
         assert!(crate::remote::command::is_read_only_action("mcp_list"));
-        assert!(crate::remote::protocol::HOST_FEATURES.contains(&crate::remote::protocol::FEATURE_MCP_ADMIN));
+        assert!(crate::remote::protocol::HOST_FEATURES
+            .contains(&crate::remote::protocol::FEATURE_MCP_ADMIN));
     }
 }

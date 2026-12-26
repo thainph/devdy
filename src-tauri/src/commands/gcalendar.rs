@@ -28,8 +28,7 @@ use crate::secrets;
 const MAX_CONCURRENCY: usize = 8;
 
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
-const CALENDAR_LIST_ENDPOINT: &str =
-    "https://www.googleapis.com/calendar/v3/users/me/calendarList";
+const CALENDAR_LIST_ENDPOINT: &str = "https://www.googleapis.com/calendar/v3/users/me/calendarList";
 
 /// One calendar belonging to a connected account.
 #[derive(Serialize)]
@@ -326,7 +325,10 @@ pub(crate) async fn access_token_for(
     if let Ok(mut cache) = token_cache().lock() {
         cache.insert(
             account_id.to_string(),
-            (token.access_token.clone(), Instant::now() + Duration::from_secs(55 * 60)),
+            (
+                token.access_token.clone(),
+                Instant::now() + Duration::from_secs(55 * 60),
+            ),
         );
     }
 
@@ -369,17 +371,16 @@ async fn fetch_calendars(
     client: &reqwest::Client,
     account_id: &str,
 ) -> Result<Vec<CalendarListEntry>, String> {
-    let resp: CalendarListResponse =
-        send_authed(client, account_id, |tok| {
-            client.get(CALENDAR_LIST_ENDPOINT).bearer_auth(tok)
-        })
-        .await
-        .map_err(|e| format!("calendarList request failed: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("calendarList rejected: {e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse calendarList: {e}"))?;
+    let resp: CalendarListResponse = send_authed(client, account_id, |tok| {
+        client.get(CALENDAR_LIST_ENDPOINT).bearer_auth(tok)
+    })
+    .await
+    .map_err(|e| format!("calendarList request failed: {e}"))?
+    .error_for_status()
+    .map_err(|e| format!("calendarList rejected: {e}"))?
+    .json()
+    .await
+    .map_err(|e| format!("Failed to parse calendarList: {e}"))?;
     Ok(resp.items)
 }
 
@@ -394,9 +395,10 @@ async fn selected_accounts(
             .await
             .map_err(|e| e.to_string())?;
     Ok(match account_ids {
-        Some(ids) if !ids.is_empty() => {
-            rows.into_iter().filter(|(id, _)| ids.contains(id)).collect()
-        }
+        Some(ids) if !ids.is_empty() => rows
+            .into_iter()
+            .filter(|(id, _)| ids.contains(id))
+            .collect(),
         _ => rows,
     })
 }
@@ -599,10 +601,7 @@ pub async fn list_google_calendar_events(
                     let time_max = time_max.clone();
                     async move {
                         let _permit = sem.acquire().await.unwrap();
-                        fetch_calendar_events(
-                            &client, &id, cal, &label, &time_min, &time_max,
-                        )
-                        .await
+                        fetch_calendar_events(&client, &id, cal, &label, &time_min, &time_max).await
                     }
                 });
                 let per_cal = join_all(cal_futs).await;
@@ -742,10 +741,7 @@ pub async fn delete_google_calendar_event(
 /// Read a create/update response: on non-2xx, surface the HTTP status + body so
 /// the FE can react (e.g. map 403 → re-auth prompt). On success, parse the event
 /// resource into an `EventEntry`.
-async fn parse_event_response(
-    resp: reqwest::Response,
-    action: &str,
-) -> Result<EventEntry, String> {
+async fn parse_event_response(resp: reqwest::Response, action: &str) -> Result<EventEntry, String> {
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();

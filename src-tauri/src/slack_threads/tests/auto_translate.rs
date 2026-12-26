@@ -10,7 +10,10 @@ async fn set_auto(env: &Env, on: bool) {
 }
 
 async fn untranslated(env: &Env, id: &str) -> i64 {
-    store::get_summary(&env.db, id).await.unwrap().untranslated_count
+    store::get_summary(&env.db, id)
+        .await
+        .unwrap()
+        .untranslated_count
 }
 
 impl Env {
@@ -31,7 +34,10 @@ async fn off_leaves_a_ready_untranslated_thread() {
     assert_eq!(env.status(&id).await, ("ready".into(), None, vec![]));
     assert_eq!(env.engine.calls(), 0);
     let v = env.view(&id).await;
-    assert!(v.messages.iter().all(|m| m.translate_status == "pending" && m.text_vi.is_none()));
+    assert!(v
+        .messages
+        .iter()
+        .all(|m| m.translate_status == "pending" && m.text_vi.is_none()));
     assert_eq!(v.summary.untranslated_count, 3);
     let seen = env.events.progress.lock().unwrap().clone();
     assert!(seen.iter().all(|p| p.status != "translating"));
@@ -66,8 +72,14 @@ async fn turning_it_off_keeps_translations_and_edits_show_the_new_original() {
     assert_eq!(v.messages[0].text_vi, before.messages[0].text_vi);
     assert_eq!(v.messages[2].text_vi, before.messages[2].text_vi);
     assert_eq!(v.messages[1].text_raw, "Something else now");
-    assert_eq!(v.messages[1].text_vi, None, "not the translation of the old text");
-    assert_eq!((v.summary.untranslated_count, env.engine.calls()), (1, calls));
+    assert_eq!(
+        v.messages[1].text_vi, None,
+        "not the translation of the old text"
+    );
+    assert_eq!(
+        (v.summary.untranslated_count, env.engine.calls()),
+        (1, calls)
+    );
 
     // On again: nothing until the next refresh.
     set_auto(&env, true).await;
@@ -96,7 +108,10 @@ async fn translating_one_thread_asks_slack_for_nothing() {
     env.run(&id).await;
     let v = env.view(&id).await;
     assert!(v.messages.iter().all(|m| m.text_vi.is_some()));
-    assert_eq!(env.status(&id).await, ("ready".into(), None, vec!["truncated".into()]));
+    assert_eq!(
+        env.status(&id).await,
+        ("ready".into(), None, vec!["truncated".into()])
+    );
     assert_eq!(v.summary.untranslated_count, 0);
     assert_eq!(v.summary.fetched_at, before.fetched_at);
     assert_eq!(env.mock.requests("/").len(), requests);
@@ -104,7 +119,10 @@ async fn translating_one_thread_asks_slack_for_nothing() {
     // Nothing left to do: no job at all.
     env.state.translate(&id).await.unwrap();
     assert!(env.state.pop().is_none());
-    assert_eq!(env.state.translate("nope").await.unwrap_err().code, "not_found");
+    assert_eq!(
+        env.state.translate("nope").await.unwrap_err().code,
+        "not_found"
+    );
 }
 
 #[tokio::test]
@@ -143,12 +161,18 @@ async fn translation_asked_for_during_a_job_follows_it() {
         let mut q = env.state.queue.lock().unwrap();
         q.running.remove(&id);
         assert_eq!(q.rerun.remove(&id), Some(false));
-        let next = job::JobMode { translate_only: true, force_translate: true };
+        let next = job::JobMode {
+            translate_only: true,
+            force_translate: true,
+        };
         assert_eq!(q.modes.get(&id), Some(&next));
     }
     env.run(&id).await;
     assert_eq!(untranslated(&env, &id).await, 0);
-    assert_eq!(env.mock.requests("/api/conversations.replies").len(), replies);
+    assert_eq!(
+        env.mock.requests("/api/conversations.replies").len(),
+        replies
+    );
 }
 
 /// Requests for a thread waiting in the queue end up in one job that does all
@@ -160,7 +184,11 @@ async fn translation_of_an_unfetched_thread_fetches_it_too() {
     set_auto(&env, false).await;
     let id = env.add(LINK).await;
     env.run(&id).await;
-    for (queued, code) in [(true, None), (false, Some("network")), (false, Some("translate_failed"))] {
+    for (queued, code) in [
+        (true, None),
+        (false, Some("network")),
+        (false, Some("translate_failed")),
+    ] {
         sqlx::query("UPDATE slack_messages SET text_vi = NULL, translate_status = 'pending'")
             .execute(&env.db)
             .await
@@ -168,7 +196,9 @@ async fn translation_of_an_unfetched_thread_fetches_it_too() {
         if queued {
             env.state.refresh(&id).await.unwrap();
         } else {
-            store::set_requested_status(&env.db, &id, "error", code).await.unwrap();
+            store::set_requested_status(&env.db, &id, "error", code)
+                .await
+                .unwrap();
         }
         let replies = env.mock.requests("/api/conversations.replies").len();
         env.state.translate(&id).await.unwrap();
@@ -176,7 +206,11 @@ async fn translation_of_an_unfetched_thread_fetches_it_too() {
         assert_eq!(env.status(&id).await.0, "ready");
         assert_eq!(untranslated(&env, &id).await, 0, "{code:?}");
         let fetched = env.mock.requests("/api/conversations.replies").len() - replies;
-        assert_eq!(fetched, (code != Some("translate_failed")) as usize, "{code:?}");
+        assert_eq!(
+            fetched,
+            (code != Some("translate_failed")) as usize,
+            "{code:?}"
+        );
     }
 }
 
@@ -209,9 +243,15 @@ async fn translation_after_a_failed_fetch_does_not_hide_the_error() {
         env.state.run_one(&next, api).await;
         let (status, code, _) = env.status(&id).await;
         if recovers {
-            assert_eq!((status.as_str(), untranslated(&env, &id).await), ("ready", 0));
+            assert_eq!(
+                (status.as_str(), untranslated(&env, &id).await),
+                ("ready", 0)
+            );
         } else {
-            assert_eq!((status.as_str(), code.as_deref()), ("error", Some("thread_not_found")));
+            assert_eq!(
+                (status.as_str(), code.as_deref()),
+                ("error", Some("thread_not_found"))
+            );
         }
     }
 }

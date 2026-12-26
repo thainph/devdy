@@ -89,7 +89,12 @@ impl ModalApprover {
         approvals: BrokerApprovals,
         cwd: Option<String>,
     ) -> Self {
-        Self { app, run_id, approvals, cwd }
+        Self {
+            app,
+            run_id,
+            approvals,
+            cwd,
+        }
     }
 }
 
@@ -259,7 +264,11 @@ pub struct ModalApproverResolver {
 
 impl ModalApproverResolver {
     pub fn new(app: AppHandle, approvals: BrokerApprovals, runs: BrokerRuns) -> Self {
-        Self { app, approvals, runs }
+        Self {
+            app,
+            approvals,
+            runs,
+        }
     }
 }
 
@@ -311,7 +320,10 @@ mod tests {
             let p = command_prompt(&req("wrangler", &argv), "needs confirmation");
             let payload = format!("{} {} {}", p.title, p.description, p.input);
             assert!(!payload.contains(secret), "{payload}");
-            assert!(p.input["command"].as_str().unwrap().starts_with("wrangler "));
+            assert!(p.input["command"]
+                .as_str()
+                .unwrap()
+                .starts_with("wrangler "));
         }
         let p = command_prompt(&req("wrangler", &["deploy", "--var", &var]), "r");
         assert_eq!(p.input["command"], "wrangler deploy --var TOKEN:***");

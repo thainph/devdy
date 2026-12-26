@@ -19,8 +19,13 @@ use crate::db::Db;
 use crate::item_links::{self, ItemKind, ItemRunLink};
 use crate::remote::audit;
 use crate::remote::command::{link_action_permitted, MessageClaim, RejectReason};
-use crate::remote::handler::{accept, command_ack, command_ack_for, message_claim_as, reject, send_payload, ClaimResult, HandlerCtx};
-use crate::remote::protocol::{CmdPayload, LinkedRunWire, RunLinkedItemWire, StreamPayload, RUN_LINK_TEXT_MAX};
+use crate::remote::handler::{
+    accept, command_ack, command_ack_for, message_claim_as, reject, send_payload, ClaimResult,
+    HandlerCtx,
+};
+use crate::remote::protocol::{
+    CmdPayload, LinkedRunWire, RunLinkedItemWire, StreamPayload, RUN_LINK_TEXT_MAX,
+};
 use crate::slack_threads::run_links::{self, SlackThreadRunLink};
 
 /// What a link action names: a Slack thread, a note or a todo.
@@ -90,7 +95,11 @@ pub fn wire_from_item_link(l: &ItemRunLink) -> LinkedRunWire {
 }
 
 /// The sessions linked to `target`, as the wire carries them.
-pub async fn linked_runs(db: &Db, target: LinkTarget, id: &str) -> Result<Vec<LinkedRunWire>, String> {
+pub async fn linked_runs(
+    db: &Db,
+    target: LinkTarget,
+    id: &str,
+) -> Result<Vec<LinkedRunWire>, String> {
     match target {
         LinkTarget::Slack => run_links::runs_of_thread(db, id)
             .await
@@ -110,11 +119,12 @@ async fn item_project(db: &Db, kind: ItemKind, id: &str) -> Result<Option<String
         ItemKind::Note => "notes",
         ItemKind::Todo => "todos",
     };
-    let row: Option<Option<String>> = sqlx::query_scalar(&format!("SELECT project_id FROM {table} WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(db)
-        .await
-        .map_err(|_| "failed".to_string())?;
+    let row: Option<Option<String>> =
+        sqlx::query_scalar(&format!("SELECT project_id FROM {table} WHERE id = ?"))
+            .bind(id)
+            .fetch_optional(db)
+            .await
+            .map_err(|_| "failed".to_string())?;
     row.ok_or_else(|| "not_found".to_string())
 }
 
@@ -124,7 +134,10 @@ fn emit_changed(ctx: &HandlerCtx, target: LinkTarget, id: &str) {
     match target {
         LinkTarget::Slack => {
             use tauri::Manager;
-            if let Some(state) = ctx.app.try_state::<crate::slack_threads::SlackThreadsState>() {
+            if let Some(state) = ctx
+                .app
+                .try_state::<crate::slack_threads::SlackThreadsState>()
+            {
                 state.ctx().emit_changed(id, "updated");
             }
         }
@@ -150,7 +163,9 @@ pub async fn create_linked_draft(
         })?;
     let linked = match target {
         LinkTarget::Slack => run_links::link(&ctx.db, id, &run_id, target.created_from()).await,
-        LinkTarget::Item(kind) => item_links::link(&ctx.db, kind, id, &run_id, target.created_from()).await,
+        LinkTarget::Item(kind) => {
+            item_links::link(&ctx.db, kind, id, &run_id, target.created_from()).await
+        }
     };
     if let Err(e) = linked {
         let _ = sqlx::query("DELETE FROM runs WHERE id = ? AND status = 'fetched'")
@@ -184,7 +199,13 @@ pub async fn run_links(
     run_id: &str,
     slack: bool,
     data: bool,
-) -> Result<(Vec<crate::remote::protocol::SlackThreadSummaryWire>, Vec<RunLinkedItemWire>), String> {
+) -> Result<
+    (
+        Vec<crate::remote::protocol::SlackThreadSummaryWire>,
+        Vec<RunLinkedItemWire>,
+    ),
+    String,
+> {
     let threads = if slack {
         run_links::threads_of_run(db, run_id)
             .await
@@ -300,7 +321,16 @@ async fn finish(ctx: &HandlerCtx, cmd: &CmdPayload, result: Result<Option<String
             command_ack(ctx, cmd, false, Some(reason.as_str())).await;
         }
         Err(Failure::Failed(code)) => {
-            audit::audit(&ctx.db, None, Some(&ctx.room_id), None, action, audit::RESULT_REJECTED, Some(&code)).await;
+            audit::audit(
+                &ctx.db,
+                None,
+                Some(&ctx.room_id),
+                None,
+                action,
+                audit::RESULT_REJECTED,
+                Some(&code),
+            )
+            .await;
             command_ack(ctx, cmd, false, Some(&code)).await;
         }
     }
@@ -308,7 +338,9 @@ async fn finish(ctx: &HandlerCtx, cmd: &CmdPayload, result: Result<Option<String
 
 /// Send a target's linked sessions.
 async fn push_list(ctx: &HandlerCtx, target: LinkTarget, id: &str) -> Result<(), Failure> {
-    let runs = linked_runs(&ctx.db, target, id).await.map_err(Failure::Failed)?;
+    let runs = linked_runs(&ctx.db, target, id)
+        .await
+        .map_err(Failure::Failed)?;
     send_payload(
         ctx,
         StreamPayload::LinkedRuns {
@@ -323,8 +355,18 @@ async fn push_list(ctx: &HandlerCtx, target: LinkTarget, id: &str) -> Result<(),
 
 /// Send what a session is linked to.
 async fn push_run_links(ctx: &HandlerCtx, run_id: &str) -> Result<(), Failure> {
-    let (threads, items) = run_links(&ctx.db, run_id, ctx.slack, ctx.data).await.map_err(Failure::Failed)?;
-    send_payload(ctx, StreamPayload::RunLinks { run_id: run_id.to_string(), threads, items }).await;
+    let (threads, items) = run_links(&ctx.db, run_id, ctx.slack, ctx.data)
+        .await
+        .map_err(Failure::Failed)?;
+    send_payload(
+        ctx,
+        StreamPayload::RunLinks {
+            run_id: run_id.to_string(),
+            threads,
+            items,
+        },
+    )
+    .await;
     Ok(())
 }
 
@@ -411,7 +453,9 @@ async fn start_session(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<Option<Stri
     crate::slack_threads::store::check_project(&ctx.db, &project_id)
         .await
         .map_err(|e| Failure::Failed(e.code))?;
-    let run_id = create_linked_draft(ctx, target, &id, &project_id).await.map_err(Failure::Failed)?;
+    let run_id = create_linked_draft(ctx, target, &id, &project_id)
+        .await
+        .map_err(Failure::Failed)?;
     let _ = push_list(ctx, target, &id).await;
     Ok(Some(run_id))
 }
@@ -474,7 +518,10 @@ mod tests {
         let frame = StreamPayload::LinkedRuns {
             link_kind: "note".into(),
             item_id: "n1".into(),
-            runs: vec![wire_from_item_link(&item_link()), wire_from_thread_link(&thread_link())],
+            runs: vec![
+                wire_from_item_link(&item_link()),
+                wire_from_thread_link(&thread_link()),
+            ],
         };
         let v = serde_json::to_value(&frame).unwrap();
         assert_eq!(v["kind"], "linked_runs");
@@ -482,7 +529,10 @@ mod tests {
         assert_eq!(v["item_id"], "n1");
         let top: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
         for k in &top {
-            assert!(["kind", "link_kind", "item_id", "runs"].contains(k), "unexpected frame key {k}");
+            assert!(
+                ["kind", "link_kind", "item_id", "runs"].contains(k),
+                "unexpected frame key {k}"
+            );
         }
         for run in v["runs"].as_array().unwrap() {
             for k in run.as_object().unwrap().keys() {
@@ -490,7 +540,9 @@ mod tests {
             }
         }
         let s = v.to_string().to_lowercase();
-        for needle in ["path", "cwd", "token", "env", "argv", "prompt", "secret", "email", "account"] {
+        for needle in [
+            "path", "cwd", "token", "env", "argv", "prompt", "secret", "email", "account",
+        ] {
             assert!(!s.contains(needle), "frame must not carry `{needle}`: {s}");
         }
     }
@@ -515,13 +567,22 @@ mod tests {
     #[test]
     fn link_targets_parse_and_name_their_source() {
         assert_eq!(LinkTarget::parse("slack"), Some(LinkTarget::Slack));
-        assert_eq!(LinkTarget::parse("note"), Some(LinkTarget::Item(ItemKind::Note)));
-        assert_eq!(LinkTarget::parse("todo"), Some(LinkTarget::Item(ItemKind::Todo)));
+        assert_eq!(
+            LinkTarget::parse("note"),
+            Some(LinkTarget::Item(ItemKind::Note))
+        );
+        assert_eq!(
+            LinkTarget::parse("todo"),
+            Some(LinkTarget::Item(ItemKind::Todo))
+        );
         for bad in ["", "Note", "run", "notes", "slack "] {
             assert_eq!(LinkTarget::parse(bad), None, "{bad:?}");
         }
         assert_eq!(LinkTarget::Slack.created_from(), "created_from_thread");
-        assert_eq!(LinkTarget::Item(ItemKind::Todo).created_from(), "created_from_item");
+        assert_eq!(
+            LinkTarget::Item(ItemKind::Todo).created_from(),
+            "created_from_item"
+        );
         assert_eq!(LinkTarget::Item(ItemKind::Note).as_str(), "note");
         // The sources the link tables accept.
         assert!(run_links::SOURCES.contains(&LinkTarget::Slack.created_from()));
@@ -574,7 +635,9 @@ mod tests {
         let db = db_with_linked_note().await;
         let target = LinkTarget::Item(ItemKind::Note);
         assert!(linked_runs(&db, target, "n1").await.unwrap().is_empty());
-        item_links::link(&db, ItemKind::Note, "n1", "r1", target.created_from()).await.unwrap();
+        item_links::link(&db, ItemKind::Note, "n1", "r1", target.created_from())
+            .await
+            .unwrap();
         let runs = linked_runs(&db, target, "n1").await.unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].run_id, "r1");
@@ -588,9 +651,14 @@ mod tests {
         })
         .unwrap();
         assert!(!s.contains("/Users/me"), "no project path on the wire: {s}");
-        assert!(!s.contains("INSTRUCTION-TEXT"), "no instruction on the wire: {s}");
+        assert!(
+            !s.contains("INSTRUCTION-TEXT"),
+            "no instruction on the wire: {s}"
+        );
         // Unlinked: gone from the list.
-        assert!(item_links::unlink(&db, ItemKind::Note, "n1", "r1").await.unwrap());
+        assert!(item_links::unlink(&db, ItemKind::Note, "n1", "r1")
+            .await
+            .unwrap());
         assert!(linked_runs(&db, target, "n1").await.unwrap().is_empty());
     }
 
@@ -598,7 +666,10 @@ mod tests {
     async fn item_project_names_a_missing_item_not_found() {
         let db = db_with_linked_note().await;
         assert_eq!(item_project(&db, ItemKind::Note, "n1").await, Ok(None));
-        assert_eq!(item_project(&db, ItemKind::Todo, "nope").await, Err("not_found".to_string()));
+        assert_eq!(
+            item_project(&db, ItemKind::Todo, "nope").await,
+            Err("not_found".to_string())
+        );
     }
 
     #[test]
@@ -616,9 +687,27 @@ mod tests {
         assert!(item_links::SOURCES.contains(&PICKER_SOURCE));
         assert!(is_read_only_action("run_links_list"));
         assert!(!is_read_only_action("linked_run_link"));
-        assert!(link_action_permitted("linked_run_link", "slack", false, true, true));
-        assert!(!link_action_permitted("linked_run_link", "note", false, true, true));
-        assert!(!link_action_permitted("linked_run_link", "todo", true, true, false));
+        assert!(link_action_permitted(
+            "linked_run_link",
+            "slack",
+            false,
+            true,
+            true
+        ));
+        assert!(!link_action_permitted(
+            "linked_run_link",
+            "note",
+            false,
+            true,
+            true
+        ));
+        assert!(!link_action_permitted(
+            "linked_run_link",
+            "todo",
+            true,
+            true,
+            false
+        ));
     }
 
     #[test]
@@ -629,9 +718,16 @@ mod tests {
         assert_eq!(link_source(note, Some("captured")), Ok(CAPTURED_SOURCE));
         assert!(item_links::SOURCES.contains(&CAPTURED_SOURCE));
         // Threads are never "captured"; other sources are not the Controller's to set.
-        assert_eq!(link_source(LinkTarget::Slack, Some("captured")), Err(RejectReason::Malformed));
+        assert_eq!(
+            link_source(LinkTarget::Slack, Some("captured")),
+            Err(RejectReason::Malformed)
+        );
         for bad in ["manual", "created_from_item", "Picker", "x"] {
-            assert_eq!(link_source(note, Some(bad)), Err(RejectReason::Malformed), "{bad}");
+            assert_eq!(
+                link_source(note, Some(bad)),
+                Err(RejectReason::Malformed),
+                "{bad}"
+            );
         }
     }
 
@@ -639,8 +735,14 @@ mod tests {
     async fn run_links_carry_the_items_the_flags_allow_text_cut_short() {
         let db = db_with_linked_note().await;
         let long = "x".repeat(RUN_LINK_TEXT_MAX + 50);
-        sqlx::query("UPDATE notes SET content = ? WHERE id = 'n1'").bind(&long).execute(&db).await.unwrap();
-        item_links::link(&db, ItemKind::Note, "n1", "r1", PICKER_SOURCE).await.unwrap();
+        sqlx::query("UPDATE notes SET content = ? WHERE id = 'n1'")
+            .bind(&long)
+            .execute(&db)
+            .await
+            .unwrap();
+        item_links::link(&db, ItemKind::Note, "n1", "r1", PICKER_SOURCE)
+            .await
+            .unwrap();
         let (threads, items) = run_links(&db, "r1", true, true).await.unwrap();
         assert!(threads.is_empty());
         assert_eq!(items.len(), 1);
@@ -650,7 +752,11 @@ mod tests {
         // Without `data` the notes / todos stay off the wire.
         let (_, items) = run_links(&db, "r1", true, false).await.unwrap();
         assert!(items.is_empty());
-        let frame = StreamPayload::RunLinks { run_id: "r1".into(), threads: vec![], items: vec![] };
+        let frame = StreamPayload::RunLinks {
+            run_id: "r1".into(),
+            threads: vec![],
+            items: vec![],
+        };
         let v = serde_json::to_value(&frame).unwrap();
         assert_eq!(v["kind"], "run_links");
         let s = serde_json::to_string(&run_links(&db, "r1", true, true).await.unwrap().1).unwrap();
@@ -660,16 +766,70 @@ mod tests {
     #[test]
     fn link_actions_follow_the_target_flags() {
         // Slack targets need `slack_threads`, notes / todos `data`; all need multi_run.
-        assert!(link_action_permitted("linked_runs_list", "slack", false, true, true));
-        assert!(!link_action_permitted("linked_runs_list", "slack", true, false, true));
-        assert!(link_action_permitted("linked_run_unlink", "note", true, false, true));
-        assert!(!link_action_permitted("linked_run_unlink", "todo", false, true, true));
-        assert!(link_action_permitted("item_start_session", "todo", true, false, true));
-        assert!(!link_action_permitted("item_start_session", "todo", true, true, false));
+        assert!(link_action_permitted(
+            "linked_runs_list",
+            "slack",
+            false,
+            true,
+            true
+        ));
+        assert!(!link_action_permitted(
+            "linked_runs_list",
+            "slack",
+            true,
+            false,
+            true
+        ));
+        assert!(link_action_permitted(
+            "linked_run_unlink",
+            "note",
+            true,
+            false,
+            true
+        ));
+        assert!(!link_action_permitted(
+            "linked_run_unlink",
+            "todo",
+            false,
+            true,
+            true
+        ));
+        assert!(link_action_permitted(
+            "item_start_session",
+            "todo",
+            true,
+            false,
+            true
+        ));
+        assert!(!link_action_permitted(
+            "item_start_session",
+            "todo",
+            true,
+            true,
+            false
+        ));
         // A thread's session goes through slack_thread_start_session.
-        assert!(!link_action_permitted("item_start_session", "slack", true, true, true));
+        assert!(!link_action_permitted(
+            "item_start_session",
+            "slack",
+            true,
+            true,
+            true
+        ));
         // Unknown kinds are refused.
-        assert!(!link_action_permitted("linked_runs_list", "run", true, true, true));
-        assert!(!link_action_permitted("linked_runs_list", "", true, true, true));
+        assert!(!link_action_permitted(
+            "linked_runs_list",
+            "run",
+            true,
+            true,
+            true
+        ));
+        assert!(!link_action_permitted(
+            "linked_runs_list",
+            "",
+            true,
+            true,
+            true
+        ));
     }
 }

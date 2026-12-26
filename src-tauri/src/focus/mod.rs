@@ -38,7 +38,8 @@ pub fn emit_todos_changed(app: &AppHandle) {
 /// since the session is already running.
 pub async fn start_todo_for_run(app: &AppHandle, db: &Db, todo_id: &str, run_id: &str) {
     let _sync = crate::sync_freeze::shared_wait().await;
-    if let Err(e) = item_links::link(db, ItemKind::Todo, todo_id, run_id, "created_from_item").await {
+    if let Err(e) = item_links::link(db, ItemKind::Todo, todo_id, run_id, "created_from_item").await
+    {
         tracing::warn!(event = "todo_run_link_failed", run_id, error = %String::from(e));
     }
     let now = chrono::Utc::now().to_rfc3339();
@@ -80,7 +81,11 @@ pub async fn undo_todo_start(app: &AppHandle, db: &Db, todo_id: &str, run_id: &s
 /// user moved elsewhere are left alone.
 pub async fn sync_todo_with_run(app: &AppHandle, db: &Db, run_id: &str, turn_running: bool) {
     let _sync = crate::sync_freeze::shared_wait().await;
-    let (to, from) = if turn_running { ("doing", "waiting") } else { ("waiting", "doing") };
+    let (to, from) = if turn_running {
+        ("doing", "waiting")
+    } else {
+        ("waiting", "doing")
+    };
     let changed = sqlx::query(
         "UPDATE todos SET status = ?, updated_at = ? \
          WHERE done = 0 AND status = ? AND id IN \

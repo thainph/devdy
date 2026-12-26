@@ -122,8 +122,16 @@ pub struct ChromeEndpoint {
 /// `(family, app bundle name, executable name)` in detection order.
 const FAMILIES: &[(&str, &str, &str)] = &[
     ("chrome", "Google Chrome.app", "Google Chrome"),
-    ("chrome-beta", "Google Chrome Beta.app", "Google Chrome Beta"),
-    ("chrome-canary", "Google Chrome Canary.app", "Google Chrome Canary"),
+    (
+        "chrome-beta",
+        "Google Chrome Beta.app",
+        "Google Chrome Beta",
+    ),
+    (
+        "chrome-canary",
+        "Google Chrome Canary.app",
+        "Google Chrome Canary",
+    ),
     ("edge", "Microsoft Edge.app", "Microsoft Edge"),
     ("brave", "Brave Browser.app", "Brave Browser"),
     ("chromium", "Chromium.app", "Chromium"),
@@ -163,10 +171,15 @@ fn newest_cft(cache: &Path) -> Option<PathBuf> {
     let mut best: Option<(u64, PathBuf)> = None;
     for e in std::fs::read_dir(cache).ok()?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some(n) = name.strip_prefix("chromium-").and_then(|n| n.parse::<u64>().ok()) else {
+        let Some(n) = name
+            .strip_prefix("chromium-")
+            .and_then(|n| n.parse::<u64>().ok())
+        else {
             continue;
         };
-        let Ok(subs) = std::fs::read_dir(e.path()) else { continue };
+        let Ok(subs) = std::fs::read_dir(e.path()) else {
+            continue;
+        };
         for s in subs.flatten() {
             if !s.file_name().to_string_lossy().starts_with("chrome-mac") {
                 continue;
@@ -257,7 +270,11 @@ pub fn parse_devtools_active_port(text: &str) -> Option<DevToolsActivePort> {
 pub fn is_browser_process_for(command: &str, profile: &Path) -> bool {
     let flag = format!("--user-data-dir={}", profile.display());
     command.split(" --").any(|part| {
-        let part = if part.starts_with("--") { part.to_string() } else { format!("--{part}") };
+        let part = if part.starts_with("--") {
+            part.to_string()
+        } else {
+            format!("--{part}")
+        };
         part.trim_end() == flag
     }) && !command.contains(" --type=")
 }
@@ -364,12 +381,18 @@ pub struct AdoptInput {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdoptDecision {
-    Adopt { pid: u32 },
+    Adopt {
+        pid: u32,
+    },
     /// A Chrome on our profile lives but doesn't answer yet: wait, never delete
     /// its discovery files.
-    Busy { pid: u32 },
+    Busy {
+        pid: u32,
+    },
     /// Launch; `clean` = remove stale discovery/lock files first.
-    Launch { clean: bool },
+    Launch {
+        clean: bool,
+    },
 }
 
 pub fn decide_adopt(i: &AdoptInput) -> AdoptDecision {
@@ -544,7 +567,9 @@ impl Manager {
 
     async fn ask<T>(&self, f: impl FnOnce(oneshot::Sender<T>) -> Cmd) -> Result<T, String> {
         let (tx, rx) = oneshot::channel();
-        self.tx.send(f(tx)).map_err(|_| "browser manager stopped".to_string())?;
+        self.tx
+            .send(f(tx))
+            .map_err(|_| "browser manager stopped".to_string())?;
         rx.await.map_err(|_| "browser manager stopped".to_string())
     }
 
@@ -617,7 +642,9 @@ impl Manager {
             (c.control.clone(), c.pid, c.headless)
         };
         if let (Some(control), Some(t)) = (control, target) {
-            control.call("Target.activateTarget", json!({ "targetId": t })).await?;
+            control
+                .call("Target.activateTarget", json!({ "targetId": t }))
+                .await?;
         }
         if !headless {
             if let Some(pid) = pid {
@@ -718,7 +745,9 @@ impl Manager {
         let Some(db) = &self.shared.db else {
             return (String::new(), String::new(), false);
         };
-        let exe = get_setting(db, "browser_executable").await.unwrap_or_default();
+        let exe = get_setting(db, "browser_executable")
+            .await
+            .unwrap_or_default();
         let fam = get_setting(db, "browser_family").await.unwrap_or_default();
         let headless = get_setting(db, "browser_headless").await.as_deref() == Some("true");
         (exe, fam, headless)
@@ -764,7 +793,9 @@ impl Manager {
                     }
                 }
             }
-            AdoptDecision::Launch { clean } => launch_fresh(&exe, &profile, headless, clean).await?,
+            AdoptDecision::Launch { clean } => {
+                launch_fresh(&exe, &profile, headless, clean).await?
+            }
         };
         exe.version = version
             .as_ref()
@@ -774,8 +805,10 @@ impl Manager {
 
         if needs_pin {
             if let Some(db) = &self.shared.db {
-                let _ = crate::commands::settings::set_setting(db, "browser_executable", &exe.path).await;
-                let _ = crate::commands::settings::set_setting(db, "browser_family", &exe.family).await;
+                let _ = crate::commands::settings::set_setting(db, "browser_executable", &exe.path)
+                    .await;
+                let _ =
+                    crate::commands::settings::set_setting(db, "browser_family", &exe.family).await;
             }
         }
 
@@ -815,7 +848,8 @@ impl Manager {
         }
         let guard = pid.and_then(|p| {
             crate::procs::track(
-                crate::procs::ProcSpec::new(crate::procs::ProcKind::Browser, "Devdy Browser").no_group(),
+                crate::procs::ProcSpec::new(crate::procs::ProcKind::Browser, "Devdy Browser")
+                    .no_group(),
                 Some(p),
             )
         });
@@ -892,7 +926,8 @@ impl Manager {
         let owned: Vec<String> = lock(&self.shared.ownership).all_owned();
         self.shared.close_targets(owned, TAB_CLOSE_TIMEOUT).await;
         if let Some(c) = &control {
-            let _ = tokio::time::timeout(timings.browser_close, c.call("Browser.close", json!({}))).await;
+            let _ = tokio::time::timeout(timings.browser_close, c.call("Browser.close", json!({})))
+                .await;
         }
         if let Some(pid) = pid {
             if !wait_dead(pid, timings.exit_wait).await {
@@ -921,7 +956,10 @@ impl Manager {
     async fn on_control_closed(&self, generation: u64) {
         let (same, pid) = {
             let c = lock(&self.shared.core);
-            (c.generation == generation && c.state == BrowserState::Running, c.pid)
+            (
+                c.generation == generation && c.state == BrowserState::Running,
+                c.pid,
+            )
         };
         if !same {
             return;
@@ -962,7 +1000,9 @@ impl Manager {
                     )
                     .await
                     {
-                        let _ = c.call("Target.setDiscoverTargets", json!({ "discover": true })).await;
+                        let _ = c
+                            .call("Target.setDiscoverTargets", json!({ "discover": true }))
+                            .await;
                         // Events were missed while disconnected: re-list.
                         if let Some(infos) = list_targets(&c).await {
                             let alive = replace_targets(&mut lock(&self.shared.targets), &infos);
@@ -994,12 +1034,19 @@ impl Manager {
         }
         let (pinned, family, headless) = self.settings().await;
         let mut c = lock(&self.shared.core);
-        if matches!(c.state, BrowserState::Running | BrowserState::Starting | BrowserState::Stopping) {
+        if matches!(
+            c.state,
+            BrowserState::Running | BrowserState::Starting | BrowserState::Stopping
+        ) {
             return;
         }
         c.headless = headless;
         c.executable = (!pinned.trim().is_empty()).then(|| BrowserExecutable {
-            family: if family.trim().is_empty() { family_for_path(&pinned) } else { family },
+            family: if family.trim().is_empty() {
+                family_for_path(&pinned)
+            } else {
+                family
+            },
             path: pinned,
             version: None,
         });
@@ -1007,7 +1054,9 @@ impl Manager {
 
     /// Tab GC + idle close (every ~30 s).
     async fn housekeeping(&self) {
-        let Some(db) = self.shared.db.clone() else { return };
+        let Some(db) = self.shared.db.clone() else {
+            return;
+        };
         let close_after: u64 = get_setting(&db, "browser_close_tabs_after_minutes")
             .await
             .and_then(|v| v.trim().parse().ok())
@@ -1041,7 +1090,9 @@ impl Manager {
             return Some(family_for_path(&pinned));
         }
         let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-        detect_executables(Path::new("/"), &home).first().map(|e| e.family.clone())
+        detect_executables(Path::new("/"), &home)
+            .first()
+            .map(|e| e.family.clone())
     }
 
     async fn reset_profile_dir(&self) -> Result<(), String> {
@@ -1063,11 +1114,15 @@ impl Manager {
         }
         let family = family_for_path(&p.to_string_lossy());
         let current = lock(&self.shared.core).executable.clone();
-        if current.as_ref().is_some_and(|c| c.path != p.to_string_lossy()) {
+        if current
+            .as_ref()
+            .is_some_and(|c| c.path != p.to_string_lossy())
+        {
             self.graceful_close(CLOSE_NORMAL).await;
         }
         if let Some(db) = &self.shared.db {
-            crate::commands::settings::set_setting(db, "browser_executable", &p.to_string_lossy()).await?;
+            crate::commands::settings::set_setting(db, "browser_executable", &p.to_string_lossy())
+                .await?;
             crate::commands::settings::set_setting(db, "browser_family", &family).await?;
         }
         if lock(&self.shared.core).state == BrowserState::Unavailable {
@@ -1190,9 +1245,21 @@ fn target_info(t: &Value) -> Option<(String, TargetInfo)> {
     Some((
         id,
         TargetInfo {
-            kind: t.get("type").and_then(Value::as_str).unwrap_or("").to_string(),
-            title: t.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
-            url: t.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+            kind: t
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            title: t
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            url: t
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         },
     ))
 }
@@ -1243,7 +1310,9 @@ impl Control {
                     Ok(Message::Close(_)) | Err(_) => break,
                     Ok(_) => continue,
                 };
-                let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
                 if let Some(id) = v.get("id").and_then(Value::as_u64) {
                     if let Some(tx) = lock(&p2).remove(&id) {
                         let r = match v.get("error") {
@@ -1261,12 +1330,18 @@ impl Control {
                 let params = v.get("params");
                 match v.get("method").and_then(Value::as_str) {
                     Some("Target.targetCreated") | Some("Target.targetInfoChanged") => {
-                        if let Some((id, info)) = params.and_then(|p| p.get("targetInfo")).and_then(target_info) {
+                        if let Some((id, info)) = params
+                            .and_then(|p| p.get("targetInfo"))
+                            .and_then(target_info)
+                        {
                             lock(&shared.targets).insert(id, info);
                         }
                     }
                     Some("Target.targetDestroyed") => {
-                        if let Some(id) = params.and_then(|p| p.get("targetId")).and_then(Value::as_str) {
+                        if let Some(id) = params
+                            .and_then(|p| p.get("targetId"))
+                            .and_then(Value::as_str)
+                        {
                             lock(&shared.targets).remove(id);
                             lock(&shared.restored).remove(id);
                             lock(&shared.ownership).release(id);
@@ -1373,7 +1448,9 @@ fn activate_app(pid: u32) {
     #[cfg(target_os = "macos")]
     {
         use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
-        if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid as libc::pid_t) {
+        if let Some(app) =
+            NSRunningApplication::runningApplicationWithProcessIdentifier(pid as libc::pid_t)
+        {
             #[allow(deprecated)]
             let _ = app.activateWithOptions(
                 NSApplicationActivationOptions::ActivateAllWindows
@@ -1403,7 +1480,9 @@ pub async fn probe(port: u16) -> Result<Value, String> {
     if !r.status().is_success() {
         return Err("browser not reachable".into());
     }
-    r.json::<Value>().await.map_err(|_| "bad browser version reply".to_string())
+    r.json::<Value>()
+        .await
+        .map_err(|_| "bad browser version reply".to_string())
 }
 
 fn read_dtap(profile: &Path) -> Option<DevToolsActivePort> {
@@ -1519,7 +1598,12 @@ async fn evict(pid: u32, profile: &Path, timings: CloseTimings) -> Result<(), St
 }
 
 fn remove_stale_files(profile: &Path) {
-    for f in ["DevToolsActivePort", "SingletonLock", "SingletonSocket", "SingletonCookie"] {
+    for f in [
+        "DevToolsActivePort",
+        "SingletonLock",
+        "SingletonSocket",
+        "SingletonCookie",
+    ] {
         let _ = std::fs::remove_file(profile.join(f));
     }
 }
@@ -1600,7 +1684,9 @@ fn spawn_chrome(exe: &BrowserExecutable, profile: &Path, headless: bool) -> Resu
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd.spawn().map_err(|e| format!("cannot launch the browser: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot launch the browser: {e}"))?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -1618,7 +1704,8 @@ mod tests {
 
     #[test]
     fn detects_executables_in_order_with_a_fake_root() {
-        let root = std::env::temp_dir().join(format!("devdy-browser-detect-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("devdy-browser-detect-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let home = root.join("Users/me");
         touch(&root.join("Applications/Brave Browser.app/Contents/MacOS/Brave Browser"));
@@ -1643,8 +1730,16 @@ mod tests {
     fn family_and_bundle_from_path() {
         let p = "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary";
         assert_eq!(family_for_path(p), "chrome-canary");
-        assert_eq!(app_bundle(Path::new(p)).unwrap(), PathBuf::from("/Applications/Google Chrome Canary.app"));
-        assert_eq!(family_for_path("/x/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"), "chrome-for-testing");
+        assert_eq!(
+            app_bundle(Path::new(p)).unwrap(),
+            PathBuf::from("/Applications/Google Chrome Canary.app")
+        );
+        assert_eq!(
+            family_for_path(
+                "/x/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+            ),
+            "chrome-for-testing"
+        );
         assert_eq!(family_for_path("/opt/weird/chrome"), "chromium");
         assert_eq!(app_bundle(Path::new("/usr/bin/chromium")), None);
     }
@@ -1665,8 +1760,13 @@ mod tests {
             assert!(f.iter().any(|x| x == want), "{want}");
         }
         assert!(!f.iter().any(|x| x.starts_with("--headless")));
-        assert!(launch_flags(Path::new("/p"), true).iter().any(|x| x == "--headless=new"));
-        assert_eq!(profile_dir(Path::new("/data"), "edge"), PathBuf::from("/data/browser/profile-edge"));
+        assert!(launch_flags(Path::new("/p"), true)
+            .iter()
+            .any(|x| x == "--headless=new"));
+        assert_eq!(
+            profile_dir(Path::new("/data"), "edge"),
+            PathBuf::from("/data/browser/profile-edge")
+        );
     }
 
     #[test]
@@ -1684,7 +1784,9 @@ mod tests {
 
     #[test]
     fn recognizes_our_main_browser_process_only() {
-        let prof = Path::new("/Users/me/Library/Application Support/vn.papay.devdy/browser/profile-chrome");
+        let prof = Path::new(
+            "/Users/me/Library/Application Support/vn.papay.devdy/browser/profile-chrome",
+        );
         let main = format!(
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir={} --remote-debugging-port=0",
             prof.display()
@@ -1694,7 +1796,10 @@ mod tests {
         assert!(is_browser_process_for(&main, prof));
         assert!(!is_browser_process_for(&helper, prof));
         assert!(!is_browser_process_for(&other, prof));
-        assert!(!is_browser_process_for("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", prof));
+        assert!(!is_browser_process_for(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            prof
+        ));
         assert_eq!(parse_singleton_lock("my-host.local-4242"), Some(4242));
         assert_eq!(parse_singleton_lock("garbage"), None);
     }
@@ -1715,11 +1820,18 @@ mod tests {
         };
         assert_eq!(decide_adopt(&i), AdoptDecision::Adopt { pid: 7 });
         // lsof failed: fall back to ps-verified pid + answering port.
-        let i = AdoptInput { listeners: Listeners::Failed, ..i };
+        let i = AdoptInput {
+            listeners: Listeners::Failed,
+            ..i
+        };
         assert_eq!(decide_adopt(&i), AdoptDecision::Adopt { pid: 7 });
         // Our Chrome lives but the port is served by someone else (stale file,
         // reused port) or the listener is unknown → never adopt that endpoint.
-        for listeners in [Listeners::Pids(vec![99]), Listeners::Pids(vec![]), Listeners::Unknown] {
+        for listeners in [
+            Listeners::Pids(vec![99]),
+            Listeners::Pids(vec![]),
+            Listeners::Unknown,
+        ] {
             let i = AdoptInput {
                 dtap: dtap(),
                 probe_ok: true,
@@ -1730,27 +1842,54 @@ mod tests {
             assert_eq!(decide_adopt(&i), AdoptDecision::Busy { pid: 7 });
         }
         // Something answers on the port but it isn't our profile → launch, clean.
-        let i = AdoptInput { dtap: dtap(), probe_ok: true, ..Default::default() };
+        let i = AdoptInput {
+            dtap: dtap(),
+            probe_ok: true,
+            ..Default::default()
+        };
         assert_eq!(decide_adopt(&i), AdoptDecision::Launch { clean: true });
         // Our Chrome lives but doesn't answer → wait, never delete its files.
-        let i = AdoptInput { dtap: dtap(), probe_ok: false, verified_pid: Some(7), ..Default::default() };
+        let i = AdoptInput {
+            dtap: dtap(),
+            probe_ok: false,
+            verified_pid: Some(7),
+            ..Default::default()
+        };
         assert_eq!(decide_adopt(&i), AdoptDecision::Busy { pid: 7 });
-        let i = AdoptInput { lock_pid: Some(9), lock_pid_is_ours: true, ..Default::default() };
+        let i = AdoptInput {
+            lock_pid: Some(9),
+            lock_pid_is_ours: true,
+            ..Default::default()
+        };
         assert_eq!(decide_adopt(&i), AdoptDecision::Busy { pid: 9 });
         // Stale lock (dead / recycled pid) → clean then launch.
-        let i = AdoptInput { dtap: dtap(), lock_pid: Some(9), ..Default::default() };
+        let i = AdoptInput {
+            dtap: dtap(),
+            lock_pid: Some(9),
+            ..Default::default()
+        };
         assert_eq!(decide_adopt(&i), AdoptDecision::Launch { clean: true });
         // Fresh profile.
-        assert_eq!(decide_adopt(&AdoptInput::default()), AdoptDecision::Launch { clean: false });
+        assert_eq!(
+            decide_adopt(&AdoptInput::default()),
+            AdoptDecision::Launch { clean: false }
+        );
     }
 
     #[test]
     fn executable_resolution_never_switches_silently() {
-        let det = vec![BrowserExecutable { family: "edge".into(), path: "/e".into(), version: None }];
+        let det = vec![BrowserExecutable {
+            family: "edge".into(),
+            path: "/e".into(),
+            version: None,
+        }];
         let (e, pin) = resolve_executable("", "", &det, |_| true).unwrap();
         assert_eq!((e.family.as_str(), pin), ("edge", true));
         let (e, pin) = resolve_executable("/c", "chrome", &det, |_| true).unwrap();
-        assert_eq!((e.path.as_str(), e.family.as_str(), pin), ("/c", "chrome", false));
+        assert_eq!(
+            (e.path.as_str(), e.family.as_str(), pin),
+            ("/c", "chrome", false)
+        );
         let err = resolve_executable("/gone", "chrome", &det, |_| false).unwrap_err();
         assert!(err.contains("pinned browser not found"));
         assert!(resolve_executable("", "", &[], |_| true).is_err());
@@ -1788,7 +1927,10 @@ mod tests {
         replace_targets(&mut targets, &[json!({"targetId":"gone","type":"page"})]);
         let alive = replace_targets(
             &mut targets,
-            &[json!({"targetId":"a","type":"page","title":"A"}), json!({"type":"page"})],
+            &[
+                json!({"targetId":"a","type":"page","title":"A"}),
+                json!({"type":"page"}),
+            ],
         );
         assert_eq!(alive, HashSet::from(["a".to_string()]));
         assert_eq!(targets["a"].title, "A");
@@ -1816,8 +1958,14 @@ mod tests {
             }
         }
         let started = Instant::now();
-        m.shared.close_targets(ids, Duration::from_millis(200)).await;
-        assert!(started.elapsed() < Duration::from_millis(1000), "{:?}", started.elapsed());
+        m.shared
+            .close_targets(ids, Duration::from_millis(200))
+            .await;
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "{:?}",
+            started.elapsed()
+        );
         assert!(lock(&m.shared.ownership).all_owned().is_empty());
         let _ = std::fs::remove_dir_all(&data);
     }
@@ -1846,11 +1994,21 @@ mod tests {
             .unwrap();
         sqlx::migrate!("./migrations").run(&db).await.unwrap();
         let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-        let exe = std::env::var("DEVDY_TEST_CHROME_PATH").ok().unwrap_or_else(|| {
-            detect_executables(Path::new("/"), &home).first().expect("a browser").path.clone()
-        });
-        crate::commands::settings::set_setting(&db, "browser_executable", &exe).await.unwrap();
-        crate::commands::settings::set_setting(&db, "browser_headless", "true").await.unwrap();
+        let exe = std::env::var("DEVDY_TEST_CHROME_PATH")
+            .ok()
+            .unwrap_or_else(|| {
+                detect_executables(Path::new("/"), &home)
+                    .first()
+                    .expect("a browser")
+                    .path
+                    .clone()
+            });
+        crate::commands::settings::set_setting(&db, "browser_executable", &exe)
+            .await
+            .unwrap();
+        crate::commands::settings::set_setting(&db, "browser_headless", "true")
+            .await
+            .unwrap();
         let data = std::env::temp_dir().join(format!("devdy-browser-it-{}", std::process::id()));
         let m = Manager::start(data.clone(), Some(db), None);
         let ep = m.ensure().await.expect("launch");
@@ -1870,10 +2028,21 @@ mod tests {
             state: BrowserState::Unavailable,
             reason: Some("x".into()),
             pid: None,
-            executable: Some(BrowserExecutable { family: "chrome-for-testing".into(), path: "/p".into(), version: None }),
+            executable: Some(BrowserExecutable {
+                family: "chrome-for-testing".into(),
+                path: "/p".into(),
+                version: None,
+            }),
             headless: false,
-            restored_tabs: vec![RestoredTab { target_id: "t".into(), title: "".into(), url: "".into() }],
-            runs: vec![RunTabs { run_id: "r".into(), tabs: 2 }],
+            restored_tabs: vec![RestoredTab {
+                target_id: "t".into(),
+                title: "".into(),
+                url: "".into(),
+            }],
+            runs: vec![RunTabs {
+                run_id: "r".into(),
+                tabs: 2,
+            }],
         };
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["state"], "unavailable");

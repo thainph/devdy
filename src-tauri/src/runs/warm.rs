@@ -162,7 +162,13 @@ struct Pool {
 impl Pool {
     /// Park `run_id`; returns its token and the entries evicted to stay within
     /// `cap` (oldest first) — plus a previous entry of the same run, if any.
-    fn park(&mut self, run_id: &str, info: ParkInfo, now: Instant, cap: usize) -> (u64, Vec<Parked>) {
+    fn park(
+        &mut self,
+        run_id: &str,
+        info: ParkInfo,
+        now: Instant,
+        cap: usize,
+    ) -> (u64, Vec<Parked>) {
         let mut out = Vec::new();
         if let Some(old) = self.entries.remove(run_id) {
             out.push(old);
@@ -180,17 +186,31 @@ impl Pool {
         }
         self.next_token += 1;
         let token = self.next_token;
-        self.entries.insert(run_id.to_string(), Parked { info, token, since: now });
+        self.entries.insert(
+            run_id.to_string(),
+            Parked {
+                info,
+                token,
+                since: now,
+            },
+        );
         (token, out)
     }
 
     /// Remove the entries memory pressure `level` lets go of, oldest first.
     fn take_for_pressure(&mut self, level: crate::runs::mem_pressure::Pressure) -> Vec<Parked> {
         let n = crate::runs::mem_pressure::warm_release_count(level, self.entries.len());
-        let mut by_age: Vec<(Instant, String)> =
-            self.entries.iter().map(|(id, p)| (p.since, id.clone())).collect();
+        let mut by_age: Vec<(Instant, String)> = self
+            .entries
+            .iter()
+            .map(|(id, p)| (p.since, id.clone()))
+            .collect();
         by_age.sort();
-        by_age.into_iter().take(n).filter_map(|(_, id)| self.entries.remove(&id)).collect()
+        by_age
+            .into_iter()
+            .take(n)
+            .filter_map(|(_, id)| self.entries.remove(&id))
+            .collect()
     }
 
     /// Remove `run_id`'s entry only while it is still the one parked as `token`.
@@ -321,7 +341,9 @@ pub fn release_using(version_dir: &std::path::Path) -> usize {
             .filter(|(_, p)| p.info.leases.iter().any(|l| l.root == version_dir))
             .map(|(id, _)| id.clone())
             .collect();
-        ids.iter().filter_map(|id| pool.entries.remove(id)).collect()
+        ids.iter()
+            .filter_map(|id| pool.entries.remove(id))
+            .collect()
     };
     let n = removed.len();
     release_entries(removed);
@@ -360,7 +382,12 @@ pub fn is_warm(run_id: &str) -> bool {
 /// the borrower registers the lent handles again before the new turn.
 pub async fn borrow(run_id: &str, key: &WarmKey, session_id: Option<&str>) -> Option<Lent> {
     let parked = lock(&POOL).entries.remove(run_id)?;
-    if !reusable(&parked.info.key, parked.info.session_id.as_deref(), key, session_id) {
+    if !reusable(
+        &parked.info.key,
+        parked.info.session_id.as_deref(),
+        key,
+        session_id,
+    ) {
         tracing::debug!(
             event = "warm_sidecar_mismatch",
             run_id,
@@ -413,7 +440,12 @@ const CONFIG_ENTRIES: &[&str] = &[
     "plugins/known_marketplaces.json",
 ];
 /// Files read from the working directory and every ancestor of it.
-const MEMORY_FILES: &[&str] = &["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md"];
+const MEMORY_FILES: &[&str] = &[
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "AGENTS.md",
+    "AGENTS.override.md",
+];
 const MAX_DEPTH: usize = 5;
 const MAX_ENTRIES: usize = 5000;
 
@@ -470,7 +502,10 @@ fn claude_json_mcp(path: &std::path::Path, cwd: &std::path::Path) -> String {
         stat_into(path, &mut h);
         return format!("unreadable:{:016x}", std::hash::Hasher::finish(&h));
     };
-    let mut parts = vec![v.get("mcpServers").map(|s| s.to_string()).unwrap_or_default()];
+    let mut parts = vec![v
+        .get("mcpServers")
+        .map(|s| s.to_string())
+        .unwrap_or_default()];
     if let Some(projects) = v.get("projects").and_then(|p| p.as_object()) {
         for dir in cwd.ancestors() {
             let servers = projects
@@ -499,7 +534,12 @@ fn stat_into(path: &std::path::Path, h: &mut impl std::hash::Hasher) {
     }
 }
 
-fn walk_into(path: &std::path::Path, depth: usize, budget: &mut usize, h: &mut impl std::hash::Hasher) {
+fn walk_into(
+    path: &std::path::Path,
+    depth: usize,
+    budget: &mut usize,
+    h: &mut impl std::hash::Hasher,
+) {
     if *budget == 0 {
         return;
     }
@@ -511,7 +551,8 @@ fn walk_into(path: &std::path::Path, depth: usize, budget: &mut usize, h: &mut i
     let Ok(rd) = std::fs::read_dir(path) else {
         return;
     };
-    let mut children: Vec<std::path::PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    let mut children: Vec<std::path::PathBuf> =
+        rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
     children.sort();
     for child in children {
         walk_into(&child, depth + 1, budget, h);
@@ -531,7 +572,13 @@ mod tests {
 
     fn info(k: WarmKey) -> (ParkInfo, mpsc::UnboundedReceiver<Ctl>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let info = ParkInfo { key: k, session_id: Some("s".into()), pgid: None, ctl: tx, leases: Vec::new() };
+        let info = ParkInfo {
+            key: k,
+            session_id: Some("s".into()),
+            pgid: None,
+            ctl: tx,
+            leases: Vec::new(),
+        };
         (info, rx)
     }
 
@@ -541,7 +588,10 @@ mod tests {
         assert!(reusable(&a, Some("s"), &key("opus"), Some("s")));
         assert!(!reusable(&a, Some("s"), &key("sonnet"), Some("s")));
         assert!(!reusable(&a, Some("s"), &a, Some("other")));
-        assert!(!reusable(&a, None, &a, None), "a process without a session is never reused");
+        assert!(
+            !reusable(&a, None, &a, None),
+            "a process without a session is never reused"
+        );
         // An unset input is not the same as an empty one, and a missing input
         // is not the same as a present one.
         assert_ne!(
@@ -550,7 +600,10 @@ mod tests {
         );
         assert_ne!(key("opus"), key("opus").with("extra", ""));
         assert_eq!(key("opus").diff(&key("sonnet")), vec!["model"]);
-        assert_eq!(key("opus").diff(&key("opus").with("mcp", "{}")), vec!["mcp"]);
+        assert_eq!(
+            key("opus").diff(&key("opus").with("mcp", "{}")),
+            vec!["mcp"]
+        );
     }
 
     #[test]
@@ -571,7 +624,10 @@ mod tests {
         }
         assert!(!pool.entries.contains_key("a"), "oldest evicted");
         assert!(pool.entries.contains_key("b") && pool.entries.contains_key("c"));
-        assert!(matches!(rxs[0].try_recv(), Ok(Ctl::Release(_))), "evicted drain told to release");
+        assert!(
+            matches!(rxs[0].try_recv(), Ok(Ctl::Release(_))),
+            "evicted drain told to release"
+        );
         assert!(rxs[1].try_recv().is_err());
     }
 
@@ -585,10 +641,21 @@ mod tests {
             pool.park(run, inf, t0 + Duration::from_secs(i as u64), MAX_WARM);
         }
         assert!(pool.take_for_pressure(Pressure::Normal).is_empty());
-        let warn: Vec<_> = pool.take_for_pressure(Pressure::Warn).into_iter().map(|p| p.since).collect();
+        let warn: Vec<_> = pool
+            .take_for_pressure(Pressure::Warn)
+            .into_iter()
+            .map(|p| p.since)
+            .collect();
         assert_eq!(warn.len(), 3, "warn keeps one");
-        assert_eq!(pool.entries.keys().collect::<Vec<_>>(), vec!["d"], "the newest is kept");
-        assert!(pool.take_for_pressure(Pressure::Warn).is_empty(), "warn never drops the last one");
+        assert_eq!(
+            pool.entries.keys().collect::<Vec<_>>(),
+            vec!["d"],
+            "the newest is kept"
+        );
+        assert!(
+            pool.take_for_pressure(Pressure::Warn).is_empty(),
+            "warn never drops the last one"
+        );
         assert_eq!(pool.take_for_pressure(Pressure::Critical).len(), 1);
         assert!(pool.entries.is_empty());
     }
@@ -619,11 +686,15 @@ mod tests {
         park("warm-test-mismatch", inf);
         assert!(is_warm("warm-test-mismatch"));
         let drain = tokio::spawn(async move {
-            let Some(Ctl::Release(Some(done))) = rx.recv().await else { panic!("expected a release") };
+            let Some(Ctl::Release(Some(done))) = rx.recv().await else {
+                panic!("expected a release")
+            };
             done.send(()).unwrap();
         });
         let started = Instant::now();
-        assert!(borrow("warm-test-mismatch", &key("sonnet"), Some("s")).await.is_none());
+        assert!(borrow("warm-test-mismatch", &key("sonnet"), Some("s"))
+            .await
+            .is_none());
         assert!(started.elapsed() < RELEASE_WAIT);
         assert!(!is_warm("warm-test-mismatch"));
         drain.await.unwrap();
@@ -632,10 +703,14 @@ mod tests {
         let (inf, rx) = info(key("opus"));
         park("warm-test-gone", inf);
         drop(rx);
-        assert!(borrow("warm-test-gone", &key("opus"), Some("s")).await.is_none());
+        assert!(borrow("warm-test-gone", &key("opus"), Some("s"))
+            .await
+            .is_none());
 
         // Nothing parked.
-        assert!(borrow("warm-test-none", &key("opus"), Some("s")).await.is_none());
+        assert!(borrow("warm-test-none", &key("opus"), Some("s"))
+            .await
+            .is_none());
 
         // Release by id.
         let (inf, mut rx) = info(key("opus"));
@@ -655,7 +730,13 @@ mod tests {
         std::fs::create_dir_all(home.join("skills/s1")).unwrap();
         std::fs::create_dir_all(home.join("projects")).unwrap();
         let claude_json = root.join(".claude.json");
-        let fp = || context_fingerprint(&cwd, std::slice::from_ref(&home), std::slice::from_ref(&claude_json));
+        let fp = || {
+            context_fingerprint(
+                &cwd,
+                std::slice::from_ref(&home),
+                std::slice::from_ref(&claude_json),
+            )
+        };
         let base = fp();
         assert_eq!(base, fp(), "stable");
         // Transcripts change every turn and are not part of it.
@@ -674,12 +755,19 @@ mod tests {
         // .claude.json: only its MCP sections count (the CLI rewrites the rest
         // on every launch).
         let cwd_key = cwd.to_string_lossy().into_owned();
-        let write_json = |v: serde_json::Value| std::fs::write(&claude_json, v.to_string()).unwrap();
-        write_json(serde_json::json!({ "numStartups": 1, "projects": { cwd_key.clone(): { "history": [] } } }));
+        let write_json =
+            |v: serde_json::Value| std::fs::write(&claude_json, v.to_string()).unwrap();
+        write_json(
+            serde_json::json!({ "numStartups": 1, "projects": { cwd_key.clone(): { "history": [] } } }),
+        );
         let json_base = fp();
-        write_json(serde_json::json!({ "numStartups": 2, "projects": { cwd_key.clone(): { "history": ["x"] } } }));
+        write_json(
+            serde_json::json!({ "numStartups": 2, "projects": { cwd_key.clone(): { "history": ["x"] } } }),
+        );
         assert_eq!(json_base, fp(), "launch bookkeeping is ignored");
-        write_json(serde_json::json!({ "numStartups": 2, "mcpServers": { "u": { "command": "x" } } }));
+        write_json(
+            serde_json::json!({ "numStartups": 2, "mcpServers": { "u": { "command": "x" } } }),
+        );
         let with_user_mcp = fp();
         assert_ne!(json_base, with_user_mcp, "user-scope server");
         write_json(serde_json::json!({
@@ -704,8 +792,13 @@ mod tests {
         park("warm-test-lend", inf);
         // The parked drain's side: lend its handles, then expect the go.
         let drain = tokio::spawn(async move {
-            let Some(Ctl::Lend(reply)) = rx.recv().await else { panic!("expected a lend") };
-            let child = tokio::process::Command::new("true").kill_on_drop(true).spawn().unwrap();
+            let Some(Ctl::Lend(reply)) = rx.recv().await else {
+                panic!("expected a lend")
+            };
+            let child = tokio::process::Command::new("true")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
             let handles = RunHandles {
                 generation: 1,
                 pgid: None,
@@ -722,7 +815,9 @@ mod tests {
             assert!(reply.send(Lent { handles, go }).is_ok());
             go_rx.await.unwrap()
         });
-        let lent = borrow("warm-test-lend", &key("opus"), Some("s")).await.expect("lent");
+        let lent = borrow("warm-test-lend", &key("opus"), Some("s"))
+            .await
+            .expect("lent");
         assert!(!is_warm("warm-test-lend"), "no longer parked while lent");
         assert_eq!(lent.handles.generation, 1);
         lent.go.send(Some(42)).unwrap();
@@ -732,7 +827,10 @@ mod tests {
     #[test]
     fn spawn_leases_are_taken_once() {
         set_spawn_leases(u64::MAX - 9, Vec::new());
-        assert!(take_spawn_leases(u64::MAX - 9).is_empty(), "nothing stored for no leases");
+        assert!(
+            take_spawn_leases(u64::MAX - 9).is_empty(),
+            "nothing stored for no leases"
+        );
         let lease = crate::engines::EngineLease::from_spec(
             crate::engines::Engine::Node,
             crate::engines::manifest::spec(crate::engines::Engine::Node),
@@ -750,7 +848,8 @@ mod tests {
     async fn release_keeps_the_lease_until_the_drain_drops_it() {
         let root = std::env::temp_dir().join(format!("devdy-warm-lease-{}", uuid::Uuid::new_v4()));
         let spec = crate::engines::manifest::spec(crate::engines::Engine::Node);
-        let dir = crate::engines::version_dir_in(&root, crate::engines::Engine::Node, &spec.version);
+        let dir =
+            crate::engines::version_dir_in(&root, crate::engines::Engine::Node, &spec.version);
         let bin = dir.join(spec.bin_rel());
         std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
         std::fs::write(&bin, "").unwrap();
@@ -771,7 +870,10 @@ mod tests {
         park("warm-test-lease", info);
         assert!(release("warm-test-lease"));
         assert!(matches!(rx.try_recv(), Ok(Ctl::Release(_))));
-        assert!(crate::engines::lease::is_leased(&dir), "still pinned: the process may not have exited");
+        assert!(
+            crate::engines::lease::is_leased(&dir),
+            "still pinned: the process may not have exited"
+        );
         let mut child = tokio::process::Command::new("true").spawn().unwrap();
         child.wait().await.unwrap();
         drop(drain_leases);
@@ -795,7 +897,10 @@ mod tests {
         off.leases = vec![lease_at("/engines/codex/1.0.0-test")];
         park("warm-test-using-on", on);
         park("warm-test-using-off", off);
-        assert_eq!(release_using(std::path::Path::new("/engines/codex/9.9.9-test")), 1);
+        assert_eq!(
+            release_using(std::path::Path::new("/engines/codex/9.9.9-test")),
+            1
+        );
         assert!(matches!(on_rx.try_recv(), Ok(Ctl::Release(_))));
         assert!(!is_warm("warm-test-using-on"));
         assert!(off_rx.try_recv().is_err() && is_warm("warm-test-using-off"));

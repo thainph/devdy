@@ -45,7 +45,8 @@ impl Pressure {
 pub fn current() -> Pressure {
     #[cfg(target_os = "macos")]
     {
-        sysctl_i64("kern.memorystatus_vm_pressure_level").map_or(Pressure::Normal, Pressure::from_level)
+        sysctl_i64("kern.memorystatus_vm_pressure_level")
+            .map_or(Pressure::Normal, Pressure::from_level)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -60,7 +61,9 @@ pub fn memory() -> Option<(u64, u64)> {
     #[cfg(target_os = "macos")]
     {
         let total = u64::try_from(sysctl_i64("hw.memsize")?).ok()?;
-        let pct = u64::try_from(sysctl_i64("kern.memorystatus_level")?).ok()?.min(100);
+        let pct = u64::try_from(sysctl_i64("kern.memorystatus_level")?)
+            .ok()?
+            .min(100);
         Some((total, total / 100 * pct))
     }
     #[cfg(not(target_os = "macos"))]
@@ -164,7 +167,10 @@ fn describe(ctx: &SpawnContext) -> String {
         None => String::new(),
     };
     let released = if ctx.released > 0 {
-        format!(" Released {} idle warm process(es) to free memory.", ctx.released)
+        format!(
+            " Released {} idle warm process(es) to free memory.",
+            ctx.released
+        )
     } else {
         String::new()
     };
@@ -189,7 +195,11 @@ mod tests {
         assert_eq!(Pressure::from_level(1), Pressure::Normal);
         assert_eq!(Pressure::from_level(2), Pressure::Warn);
         assert_eq!(Pressure::from_level(4), Pressure::Critical);
-        assert_eq!(Pressure::from_level(0), Pressure::Normal, "unknown is normal");
+        assert_eq!(
+            Pressure::from_level(0),
+            Pressure::Normal,
+            "unknown is normal"
+        );
         assert_eq!(Pressure::from_level(3), Pressure::Normal);
     }
 
@@ -204,30 +214,56 @@ mod tests {
     }
 
     fn ctx(level: Pressure) -> SpawnContext {
-        SpawnContext { level, memory: Some((16 << 30, 3 << 30)), live_runs: 5, warm_runs: 1, released: 2 }
+        SpawnContext {
+            level,
+            memory: Some((16 << 30, 3 << 30)),
+            live_runs: 5,
+            warm_runs: 1,
+            released: 2,
+        }
     }
 
     #[test]
     fn spawn_gate_allows_warns_and_blocks() {
         assert_eq!(spawn_gate(&ctx(Pressure::Normal), false), SpawnGate::Allow);
         assert_eq!(spawn_gate(&ctx(Pressure::Normal), true), SpawnGate::Allow);
-        let SpawnGate::Warn(w) = spawn_gate(&ctx(Pressure::Warn), false) else { panic!() };
+        let SpawnGate::Warn(w) = spawn_gate(&ctx(Pressure::Warn), false) else {
+            panic!()
+        };
         assert!(w.contains("warn memory pressure"), "{w}");
         assert!(w.contains("3.0 GB of 16.0 GB"), "{w}");
         assert!(w.contains("5 live run(s), 1 idle warm"), "{w}");
         assert!(w.contains("Released 2"), "{w}");
         assert!(w.contains("220+ MB"), "{w}");
-        let SpawnGate::Block(b) = spawn_gate(&ctx(Pressure::Critical), false) else { panic!() };
-        assert!(b.contains("critical") && b.contains("force: true") && b.contains("don't retry"), "{b}");
-        let SpawnGate::Warn(f) = spawn_gate(&ctx(Pressure::Critical), true) else { panic!() };
+        let SpawnGate::Block(b) = spawn_gate(&ctx(Pressure::Critical), false) else {
+            panic!()
+        };
+        assert!(
+            b.contains("critical") && b.contains("force: true") && b.contains("don't retry"),
+            "{b}"
+        );
+        let SpawnGate::Warn(f) = spawn_gate(&ctx(Pressure::Critical), true) else {
+            panic!()
+        };
         assert!(f.contains("anyway"), "{f}");
     }
 
     #[test]
     fn describe_without_memory_or_releases() {
-        let c = SpawnContext { level: Pressure::Warn, memory: None, live_runs: 0, warm_runs: 0, released: 0 };
-        let SpawnGate::Warn(w) = spawn_gate(&c, false) else { panic!() };
-        assert!(!w.contains("RAM available") && !w.contains("Released"), "{w}");
+        let c = SpawnContext {
+            level: Pressure::Warn,
+            memory: None,
+            live_runs: 0,
+            warm_runs: 0,
+            released: 0,
+        };
+        let SpawnGate::Warn(w) = spawn_gate(&c, false) else {
+            panic!()
+        };
+        assert!(
+            !w.contains("RAM available") && !w.contains("Released"),
+            "{w}"
+        );
     }
 
     #[cfg(target_os = "macos")]

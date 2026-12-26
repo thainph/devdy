@@ -51,7 +51,9 @@ pub async fn process(
         Some(p) if p != req.project_id => return deny("run does not belong to this project"),
         Some(_) => {}
     }
-    let Some(app) = app else { return deny("app not available") };
+    let Some(app) = app else {
+        return deny("app not available");
+    };
     let refresh = req.argv.iter().any(|a| a == "refresh");
 
     let data = if tool == PRS {
@@ -114,7 +116,11 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_live_run_of_the_claimed_project_may_read() {
-        let db = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         for tool in [PRS, MENTIONS] {
             for json in [
                 format!(r#"{{"project_id":"p2","run_id":"r1","tool":"{tool}","argv":[]}}"#),
@@ -127,7 +133,10 @@ mod tests {
             }
             // A live run but no app (unit tests, headless): nothing to read from.
             let json = format!(r#"{{"project_id":"p1","run_id":"r1","tool":"{tool}","argv":[]}}"#);
-            assert_eq!(process(&req(&json), &db, &Live, None).await.decision, "deny");
+            assert_eq!(
+                process(&req(&json), &db, &Live, None).await.decision,
+                "deny"
+            );
         }
     }
 

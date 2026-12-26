@@ -52,7 +52,11 @@ pub struct McpServer {
     /// Start mode, the lazy-start override (stdio only, see `mcp_lazy`): `Some(None)` =
     /// automatic, `Some(Some(on))` = forced. `None` only for an incoming entry without the field
     /// (a device / backup that predates it): an import keeps this machine's. A row always has it.
-    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub lazy: Option<Option<bool>>,
     /// What "automatic" means for this server's command (for the UI).
     #[serde(default)]
@@ -527,12 +531,20 @@ pub async fn set_mcp_server_enabled_inner(db: &Db, id: &str, enabled: bool) -> R
 /// Set a server's lazy-start override (`None` = automatic). Its cache is
 /// dropped so the next run records afresh.
 #[tauri::command]
-pub async fn set_mcp_server_lazy(db: State<'_, Db>, id: String, lazy: Option<bool>) -> Result<McpServer, String> {
+pub async fn set_mcp_server_lazy(
+    db: State<'_, Db>,
+    id: String,
+    lazy: Option<bool>,
+) -> Result<McpServer, String> {
     let _sync = crate::sync_freeze::shared().await?;
     set_mcp_server_lazy_inner(db.inner(), &id, lazy).await
 }
 
-pub async fn set_mcp_server_lazy_inner(db: &Db, id: &str, lazy: Option<bool>) -> Result<McpServer, String> {
+pub async fn set_mcp_server_lazy_inner(
+    db: &Db,
+    id: &str,
+    lazy: Option<bool>,
+) -> Result<McpServer, String> {
     // Warm sidecars run on the MCP config of their start (see runs::warm).
     crate::runs::warm::release_all();
     let done = sqlx::query("UPDATE mcp_servers SET lazy = ? WHERE id = ?")
@@ -560,7 +572,11 @@ pub async fn delete_mcp_server_inner(db: &Db, id: &str) -> Result<(), String> {
     delete_mcp_server_with(db, id, &KeychainSecrets).await
 }
 
-pub async fn delete_mcp_server_with(db: &Db, id: &str, store: &dyn McpSecretStore) -> Result<(), String> {
+pub async fn delete_mcp_server_with(
+    db: &Db,
+    id: &str,
+    store: &dyn McpSecretStore,
+) -> Result<(), String> {
     // Rows in project_mcp_servers are removed by the FK ON DELETE CASCADE.
     sqlx::query("DELETE FROM mcp_servers WHERE id = ?")
         .bind(id)
@@ -820,13 +836,19 @@ pub(crate) async fn import_backup_mcp(
     if !matches!(server.transport.as_str(), "stdio" | "http" | "sse") {
         return Err(format!("MCP server '{}': unknown transport", server.name));
     }
-    let (command, url) =
-        normalized_fields(&server.transport, server.command.clone(), server.url.clone());
-    let local = sqlx::query(&format!("SELECT {} FROM mcp_servers WHERE name = ?", SELECT_COLS))
-        .bind(&server.name)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let (command, url) = normalized_fields(
+        &server.transport,
+        server.command.clone(),
+        server.url.clone(),
+    );
+    let local = sqlx::query(&format!(
+        "SELECT {} FROM mcp_servers WHERE name = ?",
+        SELECT_COLS
+    ))
+    .bind(&server.name)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
 
     let (id, outcome) = match local {
         Some(row) => {
@@ -862,7 +884,14 @@ pub(crate) async fn import_backup_mcp(
                 .await
                 .map_err(|e| e.to_string())?;
             }
-            (id, if same { Upsert::Unchanged } else { Upsert::Updated })
+            (
+                id,
+                if same {
+                    Upsert::Unchanged
+                } else {
+                    Upsert::Updated
+                },
+            )
         }
         None => {
             let id_taken = sqlx::query("SELECT 1 FROM mcp_servers WHERE id = ?")
@@ -1039,7 +1068,10 @@ async fn test_stdio(
     crate::runs::sidecar::augment_command_path(&mut cmd);
     if !node_bin.is_empty() && program == node_bin {
         let path = crate::runs::sidecar::command_path(&cmd);
-        cmd.env("PATH", crate::commands::mcp_packages::path_with_node(&node_bin, &path));
+        cmd.env(
+            "PATH",
+            crate::commands::mcp_packages::path_with_node(&node_bin, &path),
+        );
     }
     if let Some(l) = &lease {
         crate::runs::sidecar::inherit_lease_fds(&mut cmd, &[l]);
@@ -1158,7 +1190,11 @@ async fn test_stdio(
 /// looks like an error (wrapper stack traces tend to follow it), else the last
 /// non-empty line. Structured JSON logs are condensed to `message (error)`.
 fn stderr_reason(lines: &[String]) -> Option<String> {
-    let non_empty: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    let non_empty: Vec<&str> = lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
     let line = non_empty
         .iter()
         .find(|l| {
@@ -1170,7 +1206,11 @@ fn stderr_reason(lines: &[String]) -> Option<String> {
     let condensed = serde_json::from_str::<serde_json::Value>(line)
         .ok()
         .and_then(|v| {
-            let msg = v.get("message").or_else(|| v.get("msg"))?.as_str()?.to_string();
+            let msg = v
+                .get("message")
+                .or_else(|| v.get("msg"))?
+                .as_str()?
+                .to_string();
             Some(match v.get("error").and_then(|e| e.as_str()) {
                 Some(err) => format!("{} ({})", msg, err),
                 None => msg,
@@ -1317,7 +1357,10 @@ impl McpLaunch {
     /// minimal env, so it is set explicitly rather than inherited. Not secret.
     pub fn broker_env(&self) -> serde_json::Map<String, serde_json::Value> {
         let mut env = serde_json::Map::new();
-        env.insert("DEVDY_BROKER_SOCK".into(), self.broker_sock.to_string_lossy().into());
+        env.insert(
+            "DEVDY_BROKER_SOCK".into(),
+            self.broker_sock.to_string_lossy().into(),
+        );
         env.insert("DEVDY_PROJECT_ID".into(), self.project_id.clone().into());
         env.insert("DEVDY_RUN_ID".into(), self.run_id.clone().into());
         env
@@ -1334,7 +1377,12 @@ impl McpLaunch {
 
     /// Stdio server whose env comes from the broker: the launcher fetches it and
     /// then runs `command args…` with it.
-    pub fn stdio_with_secret_env(&self, server: &str, command: &str, args: &[String]) -> serde_json::Value {
+    pub fn stdio_with_secret_env(
+        &self,
+        server: &str,
+        command: &str,
+        args: &[String],
+    ) -> serde_json::Value {
         let mut argv = self.launcher_argv("env", server);
         argv.push("--".into());
         argv.push(command.to_string());
@@ -1376,7 +1424,8 @@ impl McpLaunch {
         launched_args: &[String],
     ) -> serde_json::Value {
         use crate::commands::mcp_lazy;
-        let (Some(script), Some(root)) = (self.lazy_script.as_deref(), mcp_lazy::cache_root()) else {
+        let (Some(script), Some(root)) = (self.lazy_script.as_deref(), mcp_lazy::cache_root())
+        else {
             return cfg;
         };
         let configured = server.command.as_deref().unwrap_or("");
@@ -1402,7 +1451,12 @@ impl McpLaunch {
             launched_args,
             redact: &redact,
         };
-        mcp_lazy::wrap(cfg, &self.node_bin, script, &mcp_lazy::cache_file(root, &key))
+        mcp_lazy::wrap(
+            cfg,
+            &self.node_bin,
+            script,
+            &mcp_lazy::cache_file(root, &key),
+        )
     }
 
     /// Point an HTTP/SSE server config at the broker for its headers. Claude runs
@@ -1420,7 +1474,10 @@ impl McpLaunch {
                 .broker_env()
                 .into_iter()
                 .map(|(k, v)| format!("{k}={}", sh_quote(v.as_str().unwrap_or_default())));
-            let cmd = env.chain(argv.iter().map(|a| sh_quote(a))).collect::<Vec<_>>().join(" ");
+            let cmd = env
+                .chain(argv.iter().map(|a| sh_quote(a)))
+                .collect::<Vec<_>>()
+                .join(" ");
             cfg["headersHelper"] = serde_json::Value::String(cmd);
         }
     }
@@ -1762,7 +1819,11 @@ pub async fn set_builtin_mcp_enabled(
     set_builtin_mcp_enabled_inner(db.inner(), &name, enabled).await
 }
 
-pub async fn set_builtin_mcp_enabled_inner(db: &Db, name: &str, enabled: bool) -> Result<(), String> {
+pub async fn set_builtin_mcp_enabled_inner(
+    db: &Db,
+    name: &str,
+    enabled: bool,
+) -> Result<(), String> {
     validate_builtin_name(name)?;
     crate::commands::settings::set_setting(
         db,
@@ -1905,15 +1966,14 @@ pub async fn with_builtin_google(
 
     // Collect account ids, then filter by token presence in one spawn_blocking call.
     let account_ids: Vec<String> = rows.iter().map(|r| r.get::<String, _>("id")).collect();
-    let valid_ids: std::collections::HashSet<String> =
-        tokio::task::spawn_blocking(move || {
-            account_ids
-                .into_iter()
-                .filter(|id| secrets::get_google_account_token(id).is_some())
-                .collect()
-        })
-        .await
-        .unwrap_or_default();
+    let valid_ids: std::collections::HashSet<String> = tokio::task::spawn_blocking(move || {
+        account_ids
+            .into_iter()
+            .filter(|id| secrets::get_google_account_token(id).is_some())
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
 
     let mut accounts = Vec::new();
     for row in &rows {
@@ -2008,42 +2068,98 @@ mod tests {
         let script = dir.join("lazy.mjs");
         std::fs::write(&script, "").unwrap();
         crate::commands::mcp_lazy::set_cache_root(dir.join("cache"));
-        let root = crate::commands::mcp_lazy::cache_root().unwrap().to_path_buf();
-        let l = McpLaunch { lazy_script: Some(script.clone()), ..launch() };
+        let root = crate::commands::mcp_lazy::cache_root()
+            .unwrap()
+            .to_path_buf();
+        let l = McpLaunch {
+            lazy_script: Some(script.clone()),
+            ..launch()
+        };
         let mut secret = crate::secrets::McpSecrets::default();
-        secret.env.insert("API_KEY".into(), "sk-very-secret-value".into());
+        secret
+            .env
+            .insert("API_KEY".into(), "sk-very-secret-value".into());
         let args = vec!["pkg".to_string()];
         let cfg = |c: &str| serde_json::json!({"type": "stdio", "command": c, "args": ["pkg"]});
 
-        let wrapped = l.maybe_lazy(cfg("npx"), &stdio_server("npx", None), &secret, "npx", &args);
+        let wrapped = l.maybe_lazy(
+            cfg("npx"),
+            &stdio_server("npx", None),
+            &secret,
+            "npx",
+            &args,
+        );
         assert_eq!(wrapped["command"], "/opt/node");
         assert_eq!(wrapped["args"][0], script.to_string_lossy().as_ref());
         let cache = wrapped["args"][2].as_str().unwrap();
         assert!(cache.starts_with(root.to_string_lossy().as_ref()));
-        assert!(!wrapped.to_string().contains("sk-very-secret-value"), "no secret in the config");
+        assert!(
+            !wrapped.to_string().contains("sk-very-secret-value"),
+            "no secret in the config"
+        );
 
         // Native binary: left alone unless forced on; a runtime forced off too.
-        let native = l.maybe_lazy(cfg("devbox-mcp"), &stdio_server("devbox-mcp", None), &secret, "devbox-mcp", &args);
+        let native = l.maybe_lazy(
+            cfg("devbox-mcp"),
+            &stdio_server("devbox-mcp", None),
+            &secret,
+            "devbox-mcp",
+            &args,
+        );
         assert_eq!(native, cfg("devbox-mcp"));
-        let forced = l.maybe_lazy(cfg("devbox-mcp"), &stdio_server("devbox-mcp", Some(true)), &secret, "devbox-mcp", &args);
+        let forced = l.maybe_lazy(
+            cfg("devbox-mcp"),
+            &stdio_server("devbox-mcp", Some(true)),
+            &secret,
+            "devbox-mcp",
+            &args,
+        );
         assert_eq!(forced["command"], "/opt/node");
-        let off = l.maybe_lazy(cfg("npx"), &stdio_server("npx", Some(false)), &secret, "npx", &args);
+        let off = l.maybe_lazy(
+            cfg("npx"),
+            &stdio_server("npx", Some(false)),
+            &secret,
+            "npx",
+            &args,
+        );
         assert_eq!(off, cfg("npx"));
 
         // No wrapper script (lazy start unavailable) → unchanged.
-        let none = McpLaunch { lazy_script: None, ..launch() };
-        assert_eq!(none.maybe_lazy(cfg("npx"), &stdio_server("npx", None), &secret, "npx", &args), cfg("npx"));
+        let none = McpLaunch {
+            lazy_script: None,
+            ..launch()
+        };
+        assert_eq!(
+            none.maybe_lazy(
+                cfg("npx"),
+                &stdio_server("npx", None),
+                &secret,
+                "npx",
+                &args
+            ),
+            cfg("npx")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_builtin_devdy_server_runs_with_devdys_node_flags() {
         let script = std::env::current_exe().unwrap(); // any existing file
-        let mcp = super::with_builtin_devdy(serde_json::Value::Null, &launch(), &script, std::path::Path::new("/db"), "/p", None);
+        let mcp = super::with_builtin_devdy(
+            serde_json::Value::Null,
+            &launch(),
+            &script,
+            std::path::Path::new("/db"),
+            "/p",
+            None,
+        );
         let args = mcp["devdy"]["args"].as_array().unwrap();
         assert_eq!(args.len(), crate::runs::sidecar::OWN_NODE_FLAGS.len() + 1);
         assert_eq!(args[0], "--max-semi-space-size=1");
-        assert_eq!(args.last().unwrap(), &serde_json::json!(script.to_string_lossy()));
+        assert_eq!(
+            args.last().unwrap(),
+            &serde_json::json!(script.to_string_lossy())
+        );
     }
 
     #[test]
@@ -2055,11 +2171,26 @@ mod tests {
         let script = dir.join("mcp/main.mjs");
         std::fs::write(&script, "// server").unwrap();
         crate::commands::mcp_lazy::set_cache_root(dir.join("cache"));
-        let l = McpLaunch { lazy_script: Some(lazy.clone()), ..launch() };
-        let mcp = super::with_builtin_devdy(serde_json::Value::Null, &l, &script, std::path::Path::new("/db"), "/p", None);
+        let l = McpLaunch {
+            lazy_script: Some(lazy.clone()),
+            ..launch()
+        };
+        let mcp = super::with_builtin_devdy(
+            serde_json::Value::Null,
+            &l,
+            &script,
+            std::path::Path::new("/db"),
+            "/p",
+            None,
+        );
         let d = &mcp["devdy"];
         assert_eq!(d["command"], "/opt/node");
-        let args: Vec<&str> = d["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+        let args: Vec<&str> = d["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
         let n = crate::runs::sidecar::OWN_NODE_FLAGS.len();
         // node <flags> lazy.mjs --cache <file> -- node <flags> main.mjs
         assert_eq!(&args[..n], crate::runs::sidecar::OWN_NODE_FLAGS);
@@ -2068,7 +2199,10 @@ mod tests {
         assert!(args[n + 2].contains("builtin_devdy-"));
         assert_eq!(args[n + 3], "--");
         assert_eq!(args[n + 4], "/opt/node");
-        assert_eq!(&args[n + 5..n + 5 + n], crate::runs::sidecar::OWN_NODE_FLAGS);
+        assert_eq!(
+            &args[n + 5..n + 5 + n],
+            crate::runs::sidecar::OWN_NODE_FLAGS
+        );
         assert_eq!(*args.last().unwrap(), script.to_string_lossy());
         assert_eq!(d["env"]["DEVDY_DB_PATH"], "/db");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2080,7 +2214,15 @@ mod tests {
         assert_eq!(cfg["command"], "/opt/node");
         assert_eq!(
             cfg["args"],
-            serde_json::json!(["/App Support/devdy-mcp-launch.mjs", "env", "srv-1", "--", "npx", "-y", "pkg"])
+            serde_json::json!([
+                "/App Support/devdy-mcp-launch.mjs",
+                "env",
+                "srv-1",
+                "--",
+                "npx",
+                "-y",
+                "pkg"
+            ])
         );
         // Only the broker coordinates — no secret.
         assert_eq!(
@@ -2105,7 +2247,12 @@ mod tests {
         assert!(codex.get("headers").is_none());
         assert_eq!(
             codex["devdy_headers_helper"],
-            serde_json::json!(["/opt/node", "/App Support/devdy-mcp-launch.mjs", "headers", "srv-1"])
+            serde_json::json!([
+                "/opt/node",
+                "/App Support/devdy-mcp-launch.mjs",
+                "headers",
+                "srv-1"
+            ])
         );
     }
 
@@ -2134,7 +2281,10 @@ mod tests {
     #[test]
     fn stderr_reason_falls_back_to_last_line() {
         let input = lines(&["starting", "", "missing DATABASE_URI", "  "]);
-        assert_eq!(stderr_reason(&input).as_deref(), Some("missing DATABASE_URI"));
+        assert_eq!(
+            stderr_reason(&input).as_deref(),
+            Some("missing DATABASE_URI")
+        );
     }
 
     #[test]
@@ -2166,8 +2316,12 @@ mod tests {
         assert!(builtin_mcp_enabled(&db, "google", "p1").await);
 
         // Off for p1 only, idempotently.
-        set_project_builtin_mcp(&db, "p1", "devdy", false).await.unwrap();
-        set_project_builtin_mcp(&db, "p1", "devdy", false).await.unwrap();
+        set_project_builtin_mcp(&db, "p1", "devdy", false)
+            .await
+            .unwrap();
+        set_project_builtin_mcp(&db, "p1", "devdy", false)
+            .await
+            .unwrap();
         assert!(!builtin_mcp_enabled(&db, "devdy", "p1").await);
         assert!(builtin_mcp_enabled(&db, "devdy", "p2").await);
         assert!(builtin_mcp_enabled(&db, "google", "p1").await);
@@ -2178,13 +2332,17 @@ mod tests {
             .unwrap();
         assert!(!builtin_mcp_enabled(&db, "devdy", "p2").await);
 
-        set_project_builtin_mcp(&db, "p1", "devdy", true).await.unwrap();
+        set_project_builtin_mcp(&db, "p1", "devdy", true)
+            .await
+            .unwrap();
         crate::commands::settings::set_setting(&db, "mcp_builtin_devdy_enabled", "true")
             .await
             .unwrap();
         assert!(builtin_mcp_enabled(&db, "devdy", "p1").await);
 
         // Only the known built-ins can be switched.
-        assert!(set_project_builtin_mcp(&db, "p1", "github", false).await.is_err());
+        assert!(set_project_builtin_mcp(&db, "p1", "github", false)
+            .await
+            .is_err());
     }
 }

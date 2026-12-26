@@ -17,7 +17,11 @@ use crate::db::Db;
 
 pub const TOOL: &str = "radar";
 
-pub async fn process(req: &BrokerRequest, db: &Db, resolver: &dyn ApproverResolver) -> BrokerResponse {
+pub async fn process(
+    req: &BrokerRequest,
+    db: &Db,
+    resolver: &dyn ApproverResolver,
+) -> BrokerResponse {
     let run_id = req.run_id.as_deref().unwrap_or("?");
     let deny = |reason: &str| {
         audit::audit_request(run_id, TOOL, &req.argv, "deny", Some(reason));
@@ -36,9 +40,13 @@ pub async fn process(req: &BrokerRequest, db: &Db, resolver: &dyn ApproverResolv
     let ids: Vec<String> = if req.argv.is_empty() {
         covered
     } else {
-        covered.into_iter().filter(|id| req.argv.contains(id)).collect()
+        covered
+            .into_iter()
+            .filter(|id| req.argv.contains(id))
+            .collect()
     };
-    let errors: HashMap<String, String> = radar::refresh_projects(db, ids).await.into_iter().collect();
+    let errors: HashMap<String, String> =
+        radar::refresh_projects(db, ids).await.into_iter().collect();
     audit::audit_request(run_id, TOOL, &req.argv, "allow", None);
     BrokerResponse {
         decision: "allow".into(),
@@ -67,7 +75,11 @@ mod tests {
     }
 
     async fn db() -> Db {
-        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query(
             "CREATE TABLE repos (project_id TEXT, provider TEXT, github_owner TEXT, github_repo TEXT)",
         )
@@ -97,7 +109,12 @@ mod tests {
     async fn nothing_to_refresh_is_allowed() {
         // No GitHub repo anywhere: no project to fetch, no error.
         let db = db().await;
-        let resp = process(&req(r#"{"project_id":"p1","run_id":"r1","tool":"radar","argv":[]}"#), &db, &Live).await;
+        let resp = process(
+            &req(r#"{"project_id":"p1","run_id":"r1","tool":"radar","argv":[]}"#),
+            &db,
+            &Live,
+        )
+        .await;
         assert_eq!(resp.decision, "allow");
         assert!(resp.errors.is_none() && resp.token.is_none());
     }

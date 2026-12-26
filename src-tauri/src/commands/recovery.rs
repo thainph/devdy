@@ -25,7 +25,14 @@ pub async fn resume_interrupted_runs(
     conductor: State<'_, ConductorState>,
     run_ids: Vec<String>,
 ) -> Result<ResumeReport, String> {
-    recovery::resume_interrupted_runs_inner(&app, db.inner(), registry.inner(), conductor.inner(), &run_ids).await
+    recovery::resume_interrupted_runs_inner(
+        &app,
+        db.inner(),
+        registry.inner(),
+        conductor.inner(),
+        &run_ids,
+    )
+    .await
 }
 
 /// Mark the given interrupted runs (and a conductor's interrupted workers)

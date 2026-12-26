@@ -42,7 +42,11 @@ static SERVICE: OnceLock<Arc<BrowserService>> = OnceLock::new();
 
 /// Create the service (once, at startup). Binds nothing and launches nothing.
 pub fn init(app: &tauri::AppHandle, app_data_dir: &Path, db: Db) {
-    let manager = manager::Manager::start(app_data_dir.to_path_buf(), Some(db.clone()), Some(app.clone()));
+    let manager = manager::Manager::start(
+        app_data_dir.to_path_buf(),
+        Some(db.clone()),
+        Some(app.clone()),
+    );
     let gateway = gateway::Gateway::new(manager.clone());
     let _ = SERVICE.set(Arc::new(BrowserService {
         manager,
@@ -146,11 +150,13 @@ pub fn on_setting_changed(key: &str, value: &str) {
         return;
     }
     let svc = service();
-    let enabled = svc.as_ref().and_then(|s| match s.enabled.load(Ordering::SeqCst) {
-        1 => Some(false),
-        2 => Some(true),
-        _ => None,
-    });
+    let enabled = svc
+        .as_ref()
+        .and_then(|s| match s.enabled.load(Ordering::SeqCst) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        });
     let isolation = svc.as_ref().is_none_or(|s| s.gateway.live.isolation());
     let fx = setting_effects(key, value, enabled, isolation);
     if let Some(svc) = &svc {
@@ -189,7 +195,9 @@ pub async fn reload_settings(db: &Db) {
         (KEY_STEAL_FOCUS, "false"),
         (KEY_KEEP_ON_QUIT, "false"),
     ] {
-        let value = manager::get_setting(db, key).await.unwrap_or_else(|| default.to_string());
+        let value = manager::get_setting(db, key)
+            .await
+            .unwrap_or_else(|| default.to_string());
         on_setting_changed(key, &value);
     }
 }
@@ -208,7 +216,9 @@ pub fn shutdown_on_quit() {
     let keep = svc.keep_on_quit.load(Ordering::SeqCst);
     let m = svc.manager.clone();
     let done = tauri::async_runtime::block_on(async move {
-        tokio::time::timeout(QUIT_BUDGET, m.quit(keep)).await.is_ok()
+        tokio::time::timeout(QUIT_BUDGET, m.quit(keep))
+            .await
+            .is_ok()
     });
     if !done && !keep {
         // Read after the timeout: a quit queued behind a launch only learns
@@ -229,10 +239,17 @@ mod tests {
         let fx = setting_effects(KEY_ENABLED, "true", Some(false), true);
         assert_eq!(
             fx,
-            Effects { release_warm: true, install_tested: true, ..Default::default() }
+            Effects {
+                release_warm: true,
+                install_tested: true,
+                ..Default::default()
+            }
         );
         // Unchanged enable (bulk reload): nothing.
-        assert_eq!(setting_effects(KEY_ENABLED, "true", Some(true), true), Effects::default());
+        assert_eq!(
+            setting_effects(KEY_ENABLED, "true", Some(true), true),
+            Effects::default()
+        );
         // Disabling from any path revokes, even when already off.
         for prev in [None, Some(true), Some(false)] {
             assert!(setting_effects(KEY_ENABLED, "false", prev, true).revoke_all);
@@ -240,10 +257,19 @@ mod tests {
         // Isolation switch closes sockets; same value does not.
         let fx = setting_effects(KEY_TAB_ISOLATION, "false", None, true);
         assert!(fx.close_sockets && fx.release_warm);
-        assert_eq!(setting_effects(KEY_TAB_ISOLATION, "true", None, true), Effects::default());
+        assert_eq!(
+            setting_effects(KEY_TAB_ISOLATION, "true", None, true),
+            Effects::default()
+        );
         assert!(setting_effects(KEY_TAB_ISOLATION, "true", None, false).close_sockets);
         // Focus is live: no reconnect, no config change.
-        assert_eq!(setting_effects(KEY_STEAL_FOCUS, "true", None, true), Effects::default());
-        assert_eq!(setting_effects("theme", "dark", None, true), Effects::default());
+        assert_eq!(
+            setting_effects(KEY_STEAL_FOCUS, "true", None, true),
+            Effects::default()
+        );
+        assert_eq!(
+            setting_effects("theme", "dark", None, true),
+            Effects::default()
+        );
     }
 }

@@ -75,22 +75,38 @@ pub fn start_live_lists(ctx: &Arc<HandlerCtx>) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Due>();
     let runs_tx = tx.clone();
     let runs = ctx.app.listen_any(RUNS_CHANGED_EVENT, move |_| {
-        let _ = runs_tx.send(Due { runs: true, ..Due::default() });
+        let _ = runs_tx.send(Due {
+            runs: true,
+            ..Due::default()
+        });
     });
     let projects_tx = tx.clone();
     let projects = ctx.app.listen_any(PROJECTS_CHANGED_EVENT, move |_| {
         // Runs carry their project's name, so a rename re-sends them too.
-        let _ = projects_tx.send(Due { runs: true, projects: true, ..Due::default() });
+        let _ = projects_tx.send(Due {
+            runs: true,
+            projects: true,
+            ..Due::default()
+        });
     });
     // A resume / dismiss (here or on the desktop): re-send the interrupted list
     // to a Controller that can act on it.
     let interrupted_tx = tx.clone();
-    let interrupted = ctx.app.listen_any(crate::runs::recovery::INTERRUPTED_CHANGED_EVENT, move |_| {
-        let _ = interrupted_tx.send(Due { interrupted: true, ..Due::default() });
-    });
+    let interrupted = ctx.app.listen_any(
+        crate::runs::recovery::INTERRUPTED_CHANGED_EVENT,
+        move |_| {
+            let _ = interrupted_tx.send(Due {
+                interrupted: true,
+                ..Due::default()
+            });
+        },
+    );
     // A slider drag saves softness step by step: the debounce sends the last.
     let appearance = ctx.app.listen_any(APPEARANCE_CHANGED_EVENT, move |_| {
-        let _ = tx.send(Due { appearance: true, ..Due::default() });
+        let _ = tx.send(Due {
+            appearance: true,
+            ..Due::default()
+        });
     });
     let weak = Arc::downgrade(ctx);
     let task = tokio::spawn(async move {
@@ -111,7 +127,15 @@ pub fn start_live_lists(ctx: &Arc<HandlerCtx>) {
                 send_appearance(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq).await;
             }
             if due.projects {
-                send_project_list(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq, ctx.data).await;
+                send_project_list(
+                    &ctx.db,
+                    &ctx.session,
+                    &ctx.room_id,
+                    &ctx.out,
+                    &ctx.seq,
+                    ctx.data,
+                )
+                .await;
             }
             if due.runs {
                 send_run_list(

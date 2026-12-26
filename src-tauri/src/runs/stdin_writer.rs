@@ -95,7 +95,10 @@ impl SidecarInput {
             // Every handle dropped: the queue is drained, close the pipe (EOF).
             drop(pipe);
         });
-        Self { tx, prompts: Arc::new(AtomicU64::new(0)) }
+        Self {
+            tx,
+            prompts: Arc::new(AtomicU64::new(0)),
+        }
     }
 
     /// Count a prompt handed to this process. A prompt that arrives while a

@@ -2,7 +2,10 @@
 
 use super::*;
 
-pub(super) fn global_claude_transcript_path(project_path: &str, session_id: &str) -> Option<PathBuf> {
+pub(super) fn global_claude_transcript_path(
+    project_path: &str,
+    session_id: &str,
+) -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(
         PathBuf::from(home)
@@ -92,7 +95,11 @@ pub(super) async fn mirror_claude_transcript_for_account(
 
 /// Copy a transcript (often tens of MB) on the blocking pool, creating the
 /// destination's directory first. `verb` names the operation in the error.
-pub(super) async fn copy_transcript_off_thread(src: PathBuf, dest: PathBuf, verb: &'static str) -> Result<(), String> {
+pub(super) async fn copy_transcript_off_thread(
+    src: PathBuf,
+    dest: PathBuf,
+    verb: &'static str,
+) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -230,13 +237,17 @@ pub(crate) async fn resume_run_with(
     override_budget: Option<bool>,
     stamp_activity: bool,
 ) -> Result<(), String> {
-    let prior = sqlx::query_as::<_, (String, Option<String>)>("SELECT status, finished_at FROM runs WHERE id = ?")
-        .bind(&run_id)
-        .fetch_optional(db.inner())
-        .await
-        .ok()
-        .flatten();
-    let interrupted_at = prior.filter(|(status, _)| status == crate::runs::recovery::INTERRUPTED).map(|(_, at)| at);
+    let prior = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT status, finished_at FROM runs WHERE id = ?",
+    )
+    .bind(&run_id)
+    .fetch_optional(db.inner())
+    .await
+    .ok()
+    .flatten();
+    let interrupted_at = prior
+        .filter(|(status, _)| status == crate::runs::recovery::INTERRUPTED)
+        .map(|(_, at)| at);
     let was_interrupted = interrupted_at.is_some();
     let result = resume_run_body(
         app.clone(),
@@ -352,8 +363,12 @@ pub(super) async fn resume_run_body(
         launch: conductor_launch,
         mut framing,
         seeded: framing_seeded,
-    } = crate::conductor::commands::resume_framing(db.inner(), cst.as_ref().map(|c| c.inner()), &run_id)
-        .await?;
+    } = crate::conductor::commands::resume_framing(
+        db.inner(),
+        cst.as_ref().map(|c| c.inner()),
+        &run_id,
+    )
+    .await?;
 
     // Load engine settings (path, extra_args, default permission mode).
     let settings_rows = sqlx::query("SELECT key, value FROM settings")
@@ -411,7 +426,10 @@ pub(super) async fn resume_run_body(
         )
         .into_iter()
         .collect();
-        (crate::commands::codex_sessions::codex_session_file_in(&roots, &session_id).is_some(), None)
+        (
+            crate::commands::codex_sessions::codex_session_file_in(&roots, &session_id).is_some(),
+            None,
+        )
     } else {
         let mirrored = mirror_claude_transcript_for_account(
             db.inner(),
@@ -515,14 +533,16 @@ pub(super) async fn resume_run_body(
     .await?;
     let (usage_capture_mode, strict_mcp) = if engine == "claude" {
         (
-            claude_usage_capture_mode(db.inner(), claude_account.as_ref().map(|a| a.id.as_str())).await,
+            claude_usage_capture_mode(db.inner(), claude_account.as_ref().map(|a| a.id.as_str()))
+                .await,
             crate::commands::mcp::strict_mcp_config_enabled(db.inner()).await,
         )
     } else {
         ("", false)
     };
     let connectors =
-        crate::commands::claude_connectors::run_connectors(db.inner(), &project_id, strict_mcp).await;
+        crate::commands::claude_connectors::run_connectors(db.inner(), &project_id, strict_mcp)
+            .await;
     if connectors.is_none() {
         crate::commands::claude_connectors::on_run_without(&app, db.inner(), &run_id).await;
     }
@@ -530,7 +550,8 @@ pub(super) async fn resume_run_body(
         crate::commands::claude_connectors::refresh_if_stale(&app, db.inner());
     }
     let account_context =
-        crate::runs::broker::token::build_account_context(db.inner(), &project_id, Some(&run_id)).await;
+        crate::runs::broker::token::build_account_context(db.inner(), &project_id, Some(&run_id))
+            .await;
     let warm_key = warm_key_for(
         &app,
         db.inner(),
@@ -589,24 +610,30 @@ pub(super) async fn resume_run_body(
                 },
             ));
             let mark = async {
-                bind_account(sqlx::query(&mark_running).bind(&model), &engine, &account_id)
-                    .bind(&started_at)
-                    .bind(&started_at)
-                    .bind(&run_id)
-                    .execute(db.inner())
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| {
-                        (r.rows_affected() > 0)
-                            .then_some(())
-                            .ok_or_else(|| "Run is already active".to_string())
-                    })
+                bind_account(
+                    sqlx::query(&mark_running).bind(&model),
+                    &engine,
+                    &account_id,
+                )
+                .bind(&started_at)
+                .bind(&started_at)
+                .bind(&run_id)
+                .execute(db.inner())
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| {
+                    (r.rows_affected() > 0)
+                        .then_some(())
+                        .ok_or_else(|| "Run is already active".to_string())
+                })
             };
             let registered =
                 register_spawned(db.inner(), registry.inner(), claim, &run_id, handles, mark).await;
             // Its drain starts the new turn, or (not registered: the process
             // was killed) just sees it out.
-            let _ = lent.go.send(matches!(registered, Ok(true)).then_some(generation));
+            let _ = lent
+                .go
+                .send(matches!(registered, Ok(true)).then_some(generation));
             if stamp_activity {
                 crate::remote::live_lists::emit_runs_changed(&app);
             }
@@ -624,15 +651,8 @@ pub(super) async fn resume_run_body(
     apply_mcp_tool_timeout(&mut cmd);
     // Wire the broker + shims for both Claude and Codex resumes so resumed
     // sessions get the same per-project credential treatment as fresh runs.
-    let (broker, ssh_access) = wire_broker(
-        &app,
-        db.inner(),
-        &mut cmd,
-        &run_id,
-        &project_id,
-        &run_cwd,
-    )
-    .await?;
+    let (broker, ssh_access) =
+        wire_broker(&app, db.inner(), &mut cmd, &run_id, &project_id, &run_cwd).await?;
     let broker_run: Option<BrokerRunGuard> = Some(broker);
     if engine == "codex" {
         cmd.env("DEVDY_PERMISSION_MODE", &permission_mode);
@@ -640,7 +660,10 @@ pub(super) async fn resume_run_body(
             cmd.env("DEVDY_CODEX_MODEL", m);
         }
         // The thread's own account home (no-op for the global `~/.codex`).
-        apply_codex_home(&mut cmd, codex_account.as_ref().map(|a| a.codex_home.as_path()));
+        apply_codex_home(
+            &mut cmd,
+            codex_account.as_ref().map(|a| a.codex_home.as_path()),
+        );
         // MCP servers re-injected on resume (resolved above).
         if !run_mcp.is_null() {
             cmd.env("DEVDY_CODEX_MCP", run_mcp.to_string());
@@ -687,7 +710,9 @@ pub(super) async fn resume_run_body(
         if let Some(framing) = &framing {
             cmd.env("DEVDY_APPEND_SYSTEM_PROMPT", framing);
         }
-        if conductor_launch.is_some() && sdk_permission_mode(&permission_mode) != "bypassPermissions" {
+        if conductor_launch.is_some()
+            && sdk_permission_mode(&permission_mode) != "bypassPermissions"
+        {
             cmd.env(
                 "DEVDY_ALLOWED_TOOLS",
                 serde_json::json!([crate::conductor::CONDUCTOR_TOOLS_ALLOW]).to_string(),
@@ -695,7 +720,10 @@ pub(super) async fn resume_run_body(
         }
         // Run on the default account's profile (clears inherited auth env
         // overrides). No-op with no managed account → keeps the global profile.
-        apply_claude_config_dir(&mut cmd, claude_account.as_ref().map(|a| a.config_dir.as_str()));
+        apply_claude_config_dir(
+            &mut cmd,
+            claude_account.as_ref().map(|a| a.config_dir.as_str()),
+        );
     }
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -737,18 +765,22 @@ pub(super) async fn resume_run_body(
     let generation = crate::runs::next_generation();
     let (ctl, ctl_rx) = crate::runs::control_channel();
     let mark = async {
-        bind_account(sqlx::query(&mark_running).bind(&model), &engine, &account_id)
-            .bind(&started_at)
-            .bind(&started_at)
-            .bind(&run_id)
-            .execute(db.inner())
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| {
-                (r.rows_affected() > 0)
-                    .then_some(())
-                    .ok_or_else(|| "Run is already active".to_string())
-            })
+        bind_account(
+            sqlx::query(&mark_running).bind(&model),
+            &engine,
+            &account_id,
+        )
+        .bind(&started_at)
+        .bind(&started_at)
+        .bind(&run_id)
+        .execute(db.inner())
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| {
+            (r.rows_affected() > 0)
+                .then_some(())
+                .ok_or_else(|| "Run is already active".to_string())
+        })
     };
     let registered = register_spawned(
         db.inner(),
@@ -764,8 +796,12 @@ pub(super) async fn resume_run_body(
             ),
             pgid: child.id(),
             child,
-            stdin: stdin_handle
-                .map(|w| SidecarInput::spawn(w, input_stall_hook(&app, &run_id, registry.inner(), &log_path))),
+            stdin: stdin_handle.map(|w| {
+                SidecarInput::spawn(
+                    w,
+                    input_stall_hook(&app, &run_id, registry.inner(), &log_path),
+                )
+            }),
             session_id: session_id_state.clone(),
             log_buf: log_buf.clone(),
             broker_run,
@@ -865,19 +901,28 @@ mod claude_account_resume_tests {
             .execute(&db)
             .await
             .unwrap();
-        let acct = crate::commands::claude_accounts::default_runtime_account(&db).await.unwrap();
+        let acct = crate::commands::claude_accounts::default_runtime_account(&db)
+            .await
+            .unwrap();
         assert_eq!(acct.map(|a| a.id).as_deref(), Some("acc-default"));
 
         // Auto-balance moves the default: the next spawn follows it.
         crate::commands::claude_accounts::set_default_claude_account_inner(&db, "acc-old")
             .await
             .unwrap();
-        let acct = crate::commands::claude_accounts::default_runtime_account(&db).await.unwrap();
+        let acct = crate::commands::claude_accounts::default_runtime_account(&db)
+            .await
+            .unwrap();
         assert_eq!(acct.map(|a| a.id).as_deref(), Some("acc-old"));
 
         // No managed account at all → the global ~/.claude.
-        sqlx::query("DELETE FROM claude_accounts").execute(&db).await.unwrap();
-        let acct = crate::commands::claude_accounts::default_runtime_account(&db).await.unwrap();
+        sqlx::query("DELETE FROM claude_accounts")
+            .execute(&db)
+            .await
+            .unwrap();
+        let acct = crate::commands::claude_accounts::default_runtime_account(&db)
+            .await
+            .unwrap();
         assert!(acct.is_none());
         let _ = fs::remove_dir_all(dir);
     }
@@ -912,7 +957,10 @@ mod claude_account_resume_tests {
         mirror_claude_transcript_for_account(&db, project_path, "s1", live.to_str(), dir.to_str())
             .await
             .unwrap();
-        assert_eq!(fs::read_to_string(&dest).unwrap(), "old\nnew turn\nnewest\n");
+        assert_eq!(
+            fs::read_to_string(&dest).unwrap(),
+            "old\nnew turn\nnewest\n"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }
@@ -972,27 +1020,42 @@ mod codex_account_resume_tests {
         add_account(&db, "acc-b", &home_b, true).await;
 
         // Origin A while B is default → A's home.
-        let acct = resume_codex_account(&db, Some("acc-a"), Some("t1")).await.unwrap().unwrap();
+        let acct = resume_codex_account(&db, Some("acc-a"), Some("t1"))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(acct.id, "acc-a");
         assert_eq!(acct.codex_home, home_a);
 
         // No origin, rollout nowhere managed → the global ~/.codex (None).
-        let none = resume_codex_account(&db, None, Some("00000000-0000-4000-8000-00000000dead")).await.unwrap();
+        let none = resume_codex_account(&db, None, Some("00000000-0000-4000-8000-00000000dead"))
+            .await
+            .unwrap();
         assert!(none.is_none());
 
         // No origin, but the rollout sits in B's store (imported) → B.
         let thread = "11111111-2222-4333-8444-555555555555";
         let day = home_b.join("sessions").join("2026").join("12").join("14");
         fs::create_dir_all(&day).unwrap();
-        fs::write(day.join(format!("rollout-2026-12-14T10-00-00-{thread}.jsonl")), "{}\n").unwrap();
-        let imported = resume_codex_account(&db, None, Some(thread)).await.unwrap().unwrap();
+        fs::write(
+            day.join(format!("rollout-2026-12-14T10-00-00-{thread}.jsonl")),
+            "{}\n",
+        )
+        .unwrap();
+        let imported = resume_codex_account(&db, None, Some(thread))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(imported.id, "acc-b");
         // …and only B's store counts as the thread's transcript for that resume.
-        let roots: Vec<PathBuf> =
-            crate::commands::codex_sessions::sessions_root_of(Some(&home_b)).into_iter().collect();
+        let roots: Vec<PathBuf> = crate::commands::codex_sessions::sessions_root_of(Some(&home_b))
+            .into_iter()
+            .collect();
         assert!(crate::commands::codex_sessions::codex_session_file_in(&roots, thread).is_some());
         let roots_a: Vec<PathBuf> =
-            crate::commands::codex_sessions::sessions_root_of(Some(&home_a)).into_iter().collect();
+            crate::commands::codex_sessions::sessions_root_of(Some(&home_a))
+                .into_iter()
+                .collect();
         assert!(crate::commands::codex_sessions::codex_session_file_in(&roots_a, thread).is_none());
 
         // Origin A removed (runs.codex_account_id is SET NULL; the origin stays).
@@ -1003,15 +1066,23 @@ mod codex_account_resume_tests {
         .execute(&db)
         .await
         .unwrap();
-        accounts::delete_codex_account_inner(&db, "acc-a").await.unwrap();
-        let (id, origin): (Option<String>, Option<String>) =
-            sqlx::query_as("SELECT codex_account_id, codex_account_origin FROM runs WHERE id = 'r'")
-                .fetch_one(&db)
-                .await
-                .unwrap();
+        accounts::delete_codex_account_inner(&db, "acc-a")
+            .await
+            .unwrap();
+        let (id, origin): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT codex_account_id, codex_account_origin FROM runs WHERE id = 'r'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
         assert_eq!((id, origin.as_deref()), (None, Some("acc-a")));
-        let err = resume_codex_account(&db, origin.as_deref(), Some("t1")).await.unwrap_err();
-        assert_eq!(accounts::account_error_code(&err).as_deref(), Some(accounts::ERR_ACCOUNT_MISSING));
+        let err = resume_codex_account(&db, origin.as_deref(), Some("t1"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            accounts::account_error_code(&err).as_deref(),
+            Some(accounts::ERR_ACCOUNT_MISSING)
+        );
         // Structured like an engine error, so the Conductor/Remote key on `code`.
         assert_eq!(
             crate::runs::sidecar::parse_engine_error(&err).unwrap()["code"],
@@ -1050,7 +1121,9 @@ mod codex_account_resume_tests {
         assert_eq!(turn("legacy").await, None);
         assert_eq!(turn("fresh").await.as_deref(), Some("acc-b"));
         assert_eq!(
-            crate::commands::stats::turn_account_id(&db, "codex", None).await.as_deref(),
+            crate::commands::stats::turn_account_id(&db, "codex", None)
+                .await
+                .as_deref(),
             Some("acc-b")
         );
         let _ = fs::remove_dir_all(&root);
@@ -1064,13 +1137,22 @@ mod codex_account_resume_tests {
         let root = temp_root("login");
         let home = root.join("acc-a");
         add_account(&db, "acc-a", &home, true).await;
-        let acct = accounts::default_runtime_account(&db).await.unwrap().unwrap();
-        let err = accounts::ensure_runtime_login(&db, &acct).await.unwrap_err();
-        assert_eq!(accounts::account_error_code(&err).as_deref(), Some(accounts::ERR_NOT_LOGGED_IN));
-        let status: String = sqlx::query_scalar("SELECT status FROM codex_accounts WHERE id = 'acc-a'")
-            .fetch_one(&db)
+        let acct = accounts::default_runtime_account(&db)
             .await
+            .unwrap()
             .unwrap();
+        let err = accounts::ensure_runtime_login(&db, &acct)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            accounts::account_error_code(&err).as_deref(),
+            Some(accounts::ERR_NOT_LOGGED_IN)
+        );
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM codex_accounts WHERE id = 'acc-a'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(status, "needs_login");
 
         fs::write(home.join("auth.json"), "{}").unwrap();
@@ -1081,7 +1163,10 @@ mod codex_account_resume_tests {
     #[test]
     fn resume_records_the_engines_account_columns() {
         assert_eq!(resume_account_columns("claude"), ", claude_account_id = ?");
-        assert_eq!(resume_account_columns("codex"), ", codex_account_id = ?, codex_account_origin = ?");
+        assert_eq!(
+            resume_account_columns("codex"),
+            ", codex_account_id = ?, codex_account_origin = ?"
+        );
         assert_eq!(resume_account_columns("other"), "");
     }
 }

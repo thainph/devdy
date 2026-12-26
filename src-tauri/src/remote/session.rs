@@ -229,12 +229,19 @@ mod tests {
     fn rotation_invalidates_the_old_token_but_keeps_the_session() {
         let mut s = generate("run-a").unwrap();
         let old_token = s.session_secret.clone();
-        let (link, code, fp) = (s.link_secret.clone(), s.rendezvous_code.clone(), s.host_fingerprint.clone());
+        let (link, code, fp) = (
+            s.link_secret.clone(),
+            s.rendezvous_code.clone(),
+            s.host_fingerprint.clone(),
+        );
         s.rotate_session_secret();
         assert_ne!(s.session_secret, old_token);
         assert_eq!(s.session_secret.len(), SESSION_SECRET_BYTES * 2);
         // The old token no longer derives the host's reconnect key.
-        assert_ne!(reconnect_psk(&link, &old_token), reconnect_psk(&link, &s.session_secret));
+        assert_ne!(
+            reconnect_psk(&link, &old_token),
+            reconnect_psk(&link, &s.session_secret)
+        );
         // Same link: a new sign-in lands on the same session and gets the new token.
         assert_eq!(s.link_secret, link);
         assert_eq!(s.rendezvous_code, code);
@@ -252,7 +259,10 @@ mod tests {
         assert_eq!(rotated.link_secret, s.link_secret);
         assert_eq!(rotated.idle_expires_at, 42);
         // A restart rehydrates the rotated secret, not the old one.
-        assert_eq!(rehydrate(&rotated).unwrap().session_secret, s.session_secret);
+        assert_eq!(
+            rehydrate(&rotated).unwrap().session_secret,
+            s.session_secret
+        );
     }
 
     #[test]

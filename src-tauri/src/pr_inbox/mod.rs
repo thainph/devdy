@@ -39,7 +39,8 @@ pub const DEFAULT_POLL_MINUTES: u64 = 5;
 pub const REVIEW_PROMPT_KEY: &str = "pr_inbox.review_prompt";
 pub const REVIEW_PROMPT_ID_KEY: &str = "pr_inbox.review_prompt_id";
 /// Used while the user hasn't set their own review prompt.
-const DEFAULT_REVIEW_PROMPT: &str = "Hãy review pull request này theo các skill đã được cấu hình. Viết kết quả bằng tiếng Việt.";
+const DEFAULT_REVIEW_PROMPT: &str =
+    "Hãy review pull request này theo các skill đã được cấu hình. Viết kết quả bằng tiếng Việt.";
 pub const REREVIEW_PROMPT_KEY: &str = "pr_inbox.rereview_prompt";
 /// Id of a Settings → Saved prompts entry to use as the re-review prompt. Takes
 /// precedence over [`REREVIEW_PROMPT_KEY`] while that entry still exists.
@@ -119,9 +120,15 @@ pub async fn refresh(app: &AppHandle, db: &Db, notify: bool) -> Result<PrInboxRe
     let result = tokio::time::timeout(FETCH_TIMEOUT, fetch_review_requested_prs(db))
         .await
         .map_err(|_| "Timed out fetching review requests from GitHub".to_string())??;
-    let inbox = CachedPrInbox { result: result.clone(), fetched_at: chrono::Utc::now().to_rfc3339() };
+    let inbox = CachedPrInbox {
+        result: result.clone(),
+        fetched_at: chrono::Utc::now().to_rfc3339(),
+    };
     if let Ok(mut cache) = st.cache.lock() {
-        *cache = Some(Cached { inbox: inbox.clone(), at: Instant::now() });
+        *cache = Some(Cached {
+            inbox: inbox.clone(),
+            at: Instant::now(),
+        });
     }
     let _ = app.emit(UPDATED_EVENT, &inbox);
 
@@ -135,13 +142,22 @@ pub async fn refresh(app: &AppHandle, db: &Db, notify: bool) -> Result<PrInboxRe
 
 /// `owner/repo#number`, lowercased: one PR across accounts and fetches.
 pub fn pr_key(item: &PrInboxItem) -> String {
-    format!("{}/{}#{}", item.owner.to_lowercase(), item.repo.to_lowercase(), item.number)
+    format!(
+        "{}/{}#{}",
+        item.owner.to_lowercase(),
+        item.repo.to_lowercase(),
+        item.number
+    )
 }
 
 /// The cached PR with this `pr_key` (case-insensitive), if the inbox lists it.
 pub fn cached_item(key: &str) -> Option<PrInboxItem> {
     let key = key.trim().to_lowercase();
-    cached()?.result.items.into_iter().find(|i| pr_key(i) == key)
+    cached()?
+        .result
+        .items
+        .into_iter()
+        .find(|i| pr_key(i) == key)
 }
 
 /// Whether a fetch is running right now (the user's, a window's or the poller's).
@@ -160,7 +176,9 @@ pub fn cache_age() -> Option<Duration> {
 pub fn link_run(app: &AppHandle, key: &str, run_id: &str) {
     let key = key.trim().to_lowercase();
     let inbox = {
-        let Ok(mut cache) = state().cache.lock() else { return };
+        let Ok(mut cache) = state().cache.lock() else {
+            return;
+        };
         let Some(c) = cache.as_mut() else { return };
         let Some(item) = c.inbox.result.items.iter_mut().find(|i| pr_key(i) == key) else {
             return;
@@ -191,7 +209,11 @@ fn diff_seen(prev: Option<Seen>, result: &PrInboxResult) -> (Vec<PrInboxItem>, S
             .items
             .iter()
             .filter(|i| !seen.prs.contains(&pr_key(i)))
-            .filter(|i| i.reviewer_accounts.iter().any(|a| seen.accounts.contains(&a.account_id)))
+            .filter(|i| {
+                i.reviewer_accounts
+                    .iter()
+                    .any(|a| seen.accounts.contains(&a.account_id))
+            })
             // Already reviewed with another of the user's accounts: nothing to do.
             .filter(|i| i.stats.reviewed_elsewhere_by.is_none())
             .cloned()
@@ -239,9 +261,16 @@ fn compose(new: &[PrInboxItem], lang: &str) -> (String, String) {
     let vi = lang == "vi";
     let line = |i: &PrInboxItem| format!("{}/{}#{}: {}", i.owner, i.repo, i.number, i.title);
     if let [only] = new {
-        let title = if vi { "PR mới cần review" } else { "New PR to review" };
+        let title = if vi {
+            "PR mới cần review"
+        } else {
+            "New PR to review"
+        };
         let by = if vi { "Tác giả" } else { "By" };
-        return (title.to_string(), format!("{}\n{by} {}", line(only), only.author_login));
+        return (
+            title.to_string(),
+            format!("{}\n{by} {}", line(only), only.author_login),
+        );
     }
     const SHOWN: usize = 3;
     let title = if vi {
@@ -252,7 +281,11 @@ fn compose(new: &[PrInboxItem], lang: &str) -> (String, String) {
     let mut lines: Vec<String> = new.iter().take(SHOWN).map(line).collect();
     if new.len() > SHOWN {
         let more = new.len() - SHOWN;
-        lines.push(if vi { format!("+{more} PR khác") } else { format!("+{more} more") });
+        lines.push(if vi {
+            format!("+{more} PR khác")
+        } else {
+            format!("+{more} more")
+        });
     }
     (title, lines.join("\n"))
 }
@@ -271,7 +304,15 @@ async fn notify_new(app: &AppHandle, db: &Db, new: Vec<PrInboxItem>) {
         body,
         "PR inbox notification",
         false,
-        |app| target::open_at(app, InboxTarget { tab: InboxTab::Asked, key: None }),
+        |app| {
+            target::open_at(
+                app,
+                InboxTarget {
+                    tab: InboxTab::Asked,
+                    key: None,
+                },
+            )
+        },
     );
 }
 
@@ -337,7 +378,9 @@ async fn poll_list<I, F>(
 }
 
 async fn poll_interval(db: &Db) -> Option<Duration> {
-    Some(poll_minutes(db).await).filter(|m| *m > 0).map(|m| Duration::from_secs(m * 60))
+    Some(poll_minutes(db).await)
+        .filter(|m| *m > 0)
+        .map(|m| Duration::from_secs(m * 60))
 }
 
 /// Start the pollers (app setup) of the inbox and of the user's own PRs. They
@@ -348,20 +391,30 @@ pub fn start(app: AppHandle, db: Db) {
     let (inbox_app, inbox_db) = (app.clone(), db.clone());
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_TICK).await;
-        poll_list(&state().wake, || poll_interval(&inbox_db), cache_age, || async {
-            if let Err(e) = refresh(&inbox_app, &inbox_db, true).await {
-                tracing::warn!(event = "pr_inbox_poll_failed", error = %e);
-            }
-        })
+        poll_list(
+            &state().wake,
+            || poll_interval(&inbox_db),
+            cache_age,
+            || async {
+                if let Err(e) = refresh(&inbox_app, &inbox_db, true).await {
+                    tracing::warn!(event = "pr_inbox_poll_failed", error = %e);
+                }
+            },
+        )
         .await
     });
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_TICK).await;
-        poll_list(&state().wake_my_prs, || poll_interval(&db), crate::my_prs::cache_age, || async {
-            if let Err(e) = crate::my_prs::refresh(&app, &db, true).await {
-                tracing::warn!(event = "my_prs_poll_failed", error = %e);
-            }
-        })
+        poll_list(
+            &state().wake_my_prs,
+            || poll_interval(&db),
+            crate::my_prs::cache_age,
+            || async {
+                if let Err(e) = crate::my_prs::refresh(&app, &db, true).await {
+                    tracing::warn!(event = "my_prs_poll_failed", error = %e);
+                }
+            },
+        )
         .await
     });
 }
@@ -413,8 +466,16 @@ impl PromptKind {
     /// (custom text key, saved prompt id key, built-in default)
     fn keys(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            PromptKind::Review => (REVIEW_PROMPT_KEY, REVIEW_PROMPT_ID_KEY, DEFAULT_REVIEW_PROMPT),
-            PromptKind::Rereview => (REREVIEW_PROMPT_KEY, REREVIEW_PROMPT_ID_KEY, DEFAULT_REREVIEW_PROMPT),
+            PromptKind::Review => (
+                REVIEW_PROMPT_KEY,
+                REVIEW_PROMPT_ID_KEY,
+                DEFAULT_REVIEW_PROMPT,
+            ),
+            PromptKind::Rereview => (
+                REREVIEW_PROMPT_KEY,
+                REREVIEW_PROMPT_ID_KEY,
+                DEFAULT_REREVIEW_PROMPT,
+            ),
         }
     }
 }
@@ -428,7 +489,12 @@ async fn resolve_prompt(db: &Db, kind: PromptKind) -> Result<String, String> {
 /// or a saved prompt id under `id_key`): the linked saved prompt (if it still
 /// exists and isn't blank), else the custom text, else `default`. Shared with
 /// other screens' prompts (GitHub Mentions).
-pub async fn resolve_configured_prompt(db: &Db, text_key: &str, id_key: &str, default: &str) -> Result<String, String> {
+pub async fn resolve_configured_prompt(
+    db: &Db,
+    text_key: &str,
+    id_key: &str,
+    default: &str,
+) -> Result<String, String> {
     if let Some(id) = setting(db, id_key).await? {
         let library = setting(db, "saved_prompts").await?.unwrap_or_default();
         let body = crate::remote::forwarder::parse_saved_prompts(&library)
@@ -474,18 +540,29 @@ pub struct PrPromptConfig {
 }
 
 #[tauri::command]
-pub async fn get_pr_inbox_prompt_config(db: tauri::State<'_, Db>, kind: PromptKind) -> Result<PrPromptConfig, String> {
+pub async fn get_pr_inbox_prompt_config(
+    db: tauri::State<'_, Db>,
+    kind: PromptKind,
+) -> Result<PrPromptConfig, String> {
     let (text_key, id_key, default) = kind.keys();
     prompt_config(db.inner(), text_key, id_key, default).await
 }
 
 /// [`get_pr_inbox_prompt_config`] for a prompt stored under other keys.
-pub async fn prompt_config(db: &Db, text_key: &str, id_key: &str, default: &str) -> Result<PrPromptConfig, String> {
+pub async fn prompt_config(
+    db: &Db,
+    text_key: &str,
+    id_key: &str,
+    default: &str,
+) -> Result<PrPromptConfig, String> {
     let prompt = match setting(db, text_key).await? {
         Some(text) => text,
         None => crate::commands::translate::localize_default_prompt(db, default).await,
     };
-    Ok(PrPromptConfig { saved_prompt_id: setting(db, id_key).await?, prompt })
+    Ok(PrPromptConfig {
+        saved_prompt_id: setting(db, id_key).await?,
+        prompt,
+    })
 }
 
 /// Link a prompt to a saved prompt (Settings → Prompt Templates), or unlink it
@@ -501,7 +578,11 @@ pub async fn set_pr_inbox_prompt_id(
 }
 
 /// [`set_pr_inbox_prompt_id`] for a prompt stored under another key.
-pub async fn save_prompt_id(db: &Db, id_key: &str, saved_prompt_id: Option<String>) -> Result<(), String> {
+pub async fn save_prompt_id(
+    db: &Db,
+    id_key: &str,
+    saved_prompt_id: Option<String>,
+) -> Result<(), String> {
     match saved_prompt_id.filter(|id| !id.trim().is_empty()) {
         Some(id) => crate::commands::settings::set_setting(db, id_key, &id).await,
         None => delete_setting(db, id_key).await,
@@ -511,23 +592,39 @@ pub async fn save_prompt_id(db: &Db, id_key: &str, saved_prompt_id: Option<Strin
 /// Save a prompt's custom text. A blank one (or the default itself) clears the
 /// setting, so the built-in default applies again.
 #[tauri::command]
-pub async fn set_pr_inbox_prompt(db: tauri::State<'_, Db>, kind: PromptKind, prompt: String) -> Result<(), String> {
+pub async fn set_pr_inbox_prompt(
+    db: tauri::State<'_, Db>,
+    kind: PromptKind,
+    prompt: String,
+) -> Result<(), String> {
     let (text_key, _, default) = kind.keys();
     save_prompt_text(db.inner(), text_key, default, &prompt).await
 }
 
 /// [`set_pr_inbox_prompt`] for a prompt stored under another key.
-pub async fn save_prompt_text(db: &Db, text_key: &str, default: &str, prompt: &str) -> Result<(), String> {
+pub async fn save_prompt_text(
+    db: &Db,
+    text_key: &str,
+    default: &str,
+    prompt: &str,
+) -> Result<(), String> {
     let prompt = prompt.trim();
-    if prompt.is_empty() || prompt == default || prompt == crate::commands::translate::localize_default_prompt(db, default).await {
+    if prompt.is_empty()
+        || prompt == default
+        || prompt == crate::commands::translate::localize_default_prompt(db, default).await
+    {
         return delete_setting(db, text_key).await;
     }
     crate::commands::settings::set_setting(db, text_key, prompt).await
 }
 
 #[tauri::command]
-pub async fn set_pr_inbox_poll_minutes(db: tauri::State<'_, Db>, minutes: u64) -> Result<(), String> {
-    crate::commands::settings::set_setting(db.inner(), POLL_MINUTES_KEY, &minutes.to_string()).await?;
+pub async fn set_pr_inbox_poll_minutes(
+    db: tauri::State<'_, Db>,
+    minutes: u64,
+) -> Result<(), String> {
+    crate::commands::settings::set_setting(db.inner(), POLL_MINUTES_KEY, &minutes.to_string())
+        .await?;
     wake_pollers(state());
     Ok(())
 }
@@ -622,7 +719,10 @@ mod tests {
 
     #[test]
     fn an_account_just_added_stays_quiet() {
-        let seen = Seen { accounts: BTreeSet::new(), prs: BTreeSet::new() };
+        let seen = Seen {
+            accounts: BTreeSet::new(),
+            prs: BTreeSet::new(),
+        };
         let (new, next) = diff_seen(Some(seen), &result(vec![item(1, "x")], false));
         assert!(new.is_empty());
         assert!(next.accounts.contains("a"));
@@ -675,7 +775,13 @@ mod tests {
     #[tokio::test]
     async fn a_slow_list_does_not_hold_back_the_other() {
         let every = || Some(Duration::from_millis(20));
-        let (inbox, mine) = polled(every, Duration::from_secs(60), async {}, &InboxState::default()).await;
+        let (inbox, mine) = polled(
+            every,
+            Duration::from_secs(60),
+            async {},
+            &InboxState::default(),
+        )
+        .await;
         assert!(inbox >= 3, "{inbox}");
         assert_eq!(mine, 1);
     }

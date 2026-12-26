@@ -162,7 +162,8 @@ pub(super) async fn assemble_run_mcp(
             &crate::runs::sidecar::resolve_mcp_sidecar_script(app),
             &crate::runs::sidecar::resolve_db_path(app),
             project_path,
-            ssh.as_ref().map(|(_, config, sock)| (config.as_path(), sock.as_path())),
+            ssh.as_ref()
+                .map(|(_, config, sock)| (config.as_path(), sock.as_path())),
         )
     } else {
         map
@@ -175,7 +176,10 @@ pub(super) async fn assemble_run_mcp(
         project_id,
     )
     .await;
-    let map = match (is_conductor, app.try_state::<crate::conductor::ConductorState>()) {
+    let map = match (
+        is_conductor,
+        app.try_state::<crate::conductor::ConductorState>(),
+    ) {
         (true, Some(cst)) if engine == "codex" => {
             crate::conductor::with_conductor_codex(map, &cst.base_url(), &launch)
         }
@@ -253,7 +257,17 @@ pub(super) async fn wire_broker_env(
 ) -> Result<(), String> {
     let shim_dir = resolve_shim_dir(app)?;
     let sandboxes = CliSandboxes::resolve(app);
-    apply_run_env(cmd, &ProcessEnv { shim_dir: &shim_dir, sock_path, project_id, run_id, sandboxes: &sandboxes }, project_path);
+    apply_run_env(
+        cmd,
+        &ProcessEnv {
+            shim_dir: &shim_dir,
+            sock_path,
+            project_id,
+            run_id,
+            sandboxes: &sandboxes,
+        },
+        project_path,
+    );
 
     // GĐ4: the commit identity from the linked account.
     wire_commit_identity(cmd, db, project_id).await;
@@ -366,7 +380,16 @@ pub(super) async fn broker_env_fingerprint(
     let mut cmd = Command::new("devdy-warm-key");
     augment_command_path(&mut cmd);
     apply_mcp_tool_timeout(&mut cmd);
-    wire_broker_env(app, db, &mut cmd, &sock_path, run_id, project_id, project_path).await?;
+    wire_broker_env(
+        app,
+        db,
+        &mut cmd,
+        &sock_path,
+        run_id,
+        project_id,
+        project_path,
+    )
+    .await?;
     Ok(env_fingerprint(&cmd))
 }
 
@@ -414,25 +437,41 @@ pub(super) struct WarmInputs<'a> {
     pub(super) usage_capture_mode: &'a str,
 }
 
-pub(super) fn warm_key_of(i: &WarmInputs<'_>, broker_env: String, context: String) -> crate::runs::warm::WarmKey {
+pub(super) fn warm_key_of(
+    i: &WarmInputs<'_>,
+    broker_env: String,
+    context: String,
+) -> crate::runs::warm::WarmKey {
     crate::runs::warm::WarmKey::new()
         .with("engine", i.engine)
         .with_opt("model", i.model)
         .with("permission_mode", i.permission_mode)
         .with_opt("claude_account", i.claude_account.map(|a| a.id.as_str()))
-        .with_opt("claude_config_dir", i.claude_account.map(|a| a.config_dir.as_str()))
+        .with_opt(
+            "claude_config_dir",
+            i.claude_account.map(|a| a.config_dir.as_str()),
+        )
         .with_opt("codex_account", i.codex_account.map(|a| a.id.as_str()))
-        .with_opt("codex_home", i.codex_account.and_then(|a| a.codex_home.to_str()))
+        .with_opt(
+            "codex_home",
+            i.codex_account.and_then(|a| a.codex_home.to_str()),
+        )
         .with("cwd", i.run_cwd)
         .with("node", i.node_bin)
         .with("sidecar", i.sidecar_script.to_string_lossy())
-        .with("node_flags", crate::runs::sidecar::sidecar_node_flags(i.engine).join(" "))
+        .with(
+            "node_flags",
+            crate::runs::sidecar::sidecar_node_flags(i.engine).join(" "),
+        )
         .with("engine_path", i.engine_path)
         .with("mcp", i.mcp.to_string())
         .with_opt("framing", i.framing)
         .with_opt("account_context", i.account_context)
         .with("conductor", i.conductor.to_string())
-        .with("conductor_tools_allowed", i.conductor_tools_allowed.to_string())
+        .with(
+            "conductor_tools_allowed",
+            i.conductor_tools_allowed.to_string(),
+        )
         .with("strict_mcp", i.strict_mcp.to_string())
         .with_opt("connectors", i.connectors)
         .with("usage_capture_mode", i.usage_capture_mode)
@@ -482,7 +521,9 @@ pub(super) async fn warm_key_for(
 /// uncommitted work are gone); refuse before the run is marked running.
 pub(super) fn require_worktree(project_path: &str, run_cwd: &str) -> Result<(), String> {
     if run_cwd != project_path && !Path::new(run_cwd).is_dir() {
-        return Err(format!("worktree_gone: this session's worktree no longer exists ({run_cwd})"));
+        return Err(format!(
+            "worktree_gone: this session's worktree no longer exists ({run_cwd})"
+        ));
     }
     Ok(())
 }
@@ -522,12 +563,21 @@ pub(crate) async fn wire_backend_command(
     // Cloudflare / gh / glab credentials reach a setup command or a git hook.
     apply_backend_env(
         cmd,
-        &ProcessEnv { shim_dir: &shim_dir, sock_path: &sock_path, project_id, run_id: call_id, sandboxes: &sandboxes },
+        &ProcessEnv {
+            shim_dir: &shim_dir,
+            sock_path: &sock_path,
+            project_id,
+            run_id: call_id,
+            sandboxes: &sandboxes,
+        },
     );
     wire_commit_identity(cmd, db, project_id).await;
     wire_aws_config(app, db, cmd, project_id).await;
     apply_node_env(cmd, &node);
-    Ok(BackendCommandGuard { _broker: guard, _node: node })
+    Ok(BackendCommandGuard {
+        _broker: guard,
+        _node: node,
+    })
 }
 
 /// Held until a [`wire_backend_command`] command has finished: its broker
@@ -578,9 +628,15 @@ pub(super) fn git_config_entries(shim_dir: &Path) -> Vec<(&'static str, std::ffi
         // 3-6: strip AI traces from commit messages; refuse to push commits that
         // still carry one (see sidecar-proxy/devdy-git-hook.mjs).
         ("hook.devdy-ai-trace-msg.event", "commit-msg".into()),
-        ("hook.devdy-ai-trace-msg.command", format!("{hook} commit-msg").into()),
+        (
+            "hook.devdy-ai-trace-msg.command",
+            format!("{hook} commit-msg").into(),
+        ),
         ("hook.devdy-ai-trace-push.event", "pre-push".into()),
-        ("hook.devdy-ai-trace-push.command", format!("{hook} pre-push").into()),
+        (
+            "hook.devdy-ai-trace-push.command",
+            format!("{hook} pre-push").into(),
+        ),
     ]
 }
 
@@ -640,7 +696,10 @@ pub(super) async fn wire_aws_config(app: &AppHandle, db: &Db, cmd: &mut Command,
     // sandbox only pins a region; AWS_PROFILE is never set on the sidecar parent.
     let project_dir = crate::aws_sandbox::project_aws_dir(&app_data_dir, project_id);
     cmd.env("AWS_CONFIG_FILE", project_dir.join("config"));
-    cmd.env("AWS_SHARED_CREDENTIALS_FILE", project_dir.join("credentials"));
+    cmd.env(
+        "AWS_SHARED_CREDENTIALS_FILE",
+        project_dir.join("credentials"),
+    );
     cmd.env("AWS_SDK_LOAD_CONFIG", "1");
 }
 
@@ -800,7 +859,10 @@ mod model_resolution_tests {
 
     #[test]
     fn empty_pin_and_empty_settings_is_none() {
-        assert_eq!(resolve_model_for_engine("claude", Some("  ".into()), "".into()), None);
+        assert_eq!(
+            resolve_model_for_engine("claude", Some("  ".into()), "".into()),
+            None
+        );
         assert_eq!(resolve_model_for_engine("codex", None, "   ".into()), None);
     }
 
@@ -818,7 +880,11 @@ mod warm_key_tests {
     use crate::commands::claude_accounts::ClaudeRuntimeAccount;
 
     fn account(id: &str, dir: &str) -> ClaudeRuntimeAccount {
-        ClaudeRuntimeAccount { id: id.into(), label: id.into(), config_dir: dir.into() }
+        ClaudeRuntimeAccount {
+            id: id.into(),
+            label: id.into(),
+            config_dir: dir.into(),
+        }
     }
 
     fn codex(id: &str, home: &str) -> crate::commands::codex_accounts::CodexRuntimeAccount {
@@ -868,36 +934,188 @@ mod warm_key_tests {
         assert_eq!(reference, key(&base()));
 
         let variants: Vec<(&str, WarmInputs<'_>)> = vec![
-            ("engine", WarmInputs { engine: "codex", ..base() }),
-            ("model", WarmInputs { model: Some("claude-sonnet"), ..base() }),
-            ("model unset", WarmInputs { model: None, ..base() }),
-            ("permission", WarmInputs { permission_mode: "acceptEdits", ..base() }),
-            ("account", WarmInputs { claude_account: Some(&other_acct), ..base() }),
-            ("account dir", WarmInputs { claude_account: Some(&same_id_other_dir), ..base() }),
-            ("no account", WarmInputs { claude_account: None, ..base() }),
-            ("codex account", WarmInputs { codex_account: Some(&other_cx), ..base() }),
-            ("codex home", WarmInputs { codex_account: Some(&same_id_other_home), ..base() }),
-            ("no codex account", WarmInputs { codex_account: None, ..base() }),
-            ("cwd", WarmInputs { run_cwd: "/p/worktree", ..base() }),
-            ("node", WarmInputs { node_bin: "/opt/node", ..base() }),
-            ("sidecar", WarmInputs { sidecar_script: &other_script, ..base() }),
-            ("engine path", WarmInputs { engine_path: "/opt/claude", ..base() }),
-            ("mcp", WarmInputs { mcp: &other_mcp, ..base() }),
-            ("framing", WarmInputs { framing: Some("other"), ..base() }),
-            ("no framing", WarmInputs { framing: None, ..base() }),
-            ("account context", WarmInputs { account_context: Some("git: x"), ..base() }),
-            ("conductor", WarmInputs { conductor: false, ..base() }),
-            ("conductor tools", WarmInputs { conductor_tools_allowed: false, ..base() }),
-            ("strict mcp", WarmInputs { strict_mcp: true, ..base() }),
-            ("connector level", WarmInputs { connectors: Some(r#"[{"id":"a","access":"full"}]"#), ..base() }),
-            ("no connectors", WarmInputs { connectors: None, ..base() }),
-            ("usage mode", WarmInputs { usage_capture_mode: "warning", ..base() }),
+            (
+                "engine",
+                WarmInputs {
+                    engine: "codex",
+                    ..base()
+                },
+            ),
+            (
+                "model",
+                WarmInputs {
+                    model: Some("claude-sonnet"),
+                    ..base()
+                },
+            ),
+            (
+                "model unset",
+                WarmInputs {
+                    model: None,
+                    ..base()
+                },
+            ),
+            (
+                "permission",
+                WarmInputs {
+                    permission_mode: "acceptEdits",
+                    ..base()
+                },
+            ),
+            (
+                "account",
+                WarmInputs {
+                    claude_account: Some(&other_acct),
+                    ..base()
+                },
+            ),
+            (
+                "account dir",
+                WarmInputs {
+                    claude_account: Some(&same_id_other_dir),
+                    ..base()
+                },
+            ),
+            (
+                "no account",
+                WarmInputs {
+                    claude_account: None,
+                    ..base()
+                },
+            ),
+            (
+                "codex account",
+                WarmInputs {
+                    codex_account: Some(&other_cx),
+                    ..base()
+                },
+            ),
+            (
+                "codex home",
+                WarmInputs {
+                    codex_account: Some(&same_id_other_home),
+                    ..base()
+                },
+            ),
+            (
+                "no codex account",
+                WarmInputs {
+                    codex_account: None,
+                    ..base()
+                },
+            ),
+            (
+                "cwd",
+                WarmInputs {
+                    run_cwd: "/p/worktree",
+                    ..base()
+                },
+            ),
+            (
+                "node",
+                WarmInputs {
+                    node_bin: "/opt/node",
+                    ..base()
+                },
+            ),
+            (
+                "sidecar",
+                WarmInputs {
+                    sidecar_script: &other_script,
+                    ..base()
+                },
+            ),
+            (
+                "engine path",
+                WarmInputs {
+                    engine_path: "/opt/claude",
+                    ..base()
+                },
+            ),
+            (
+                "mcp",
+                WarmInputs {
+                    mcp: &other_mcp,
+                    ..base()
+                },
+            ),
+            (
+                "framing",
+                WarmInputs {
+                    framing: Some("other"),
+                    ..base()
+                },
+            ),
+            (
+                "no framing",
+                WarmInputs {
+                    framing: None,
+                    ..base()
+                },
+            ),
+            (
+                "account context",
+                WarmInputs {
+                    account_context: Some("git: x"),
+                    ..base()
+                },
+            ),
+            (
+                "conductor",
+                WarmInputs {
+                    conductor: false,
+                    ..base()
+                },
+            ),
+            (
+                "conductor tools",
+                WarmInputs {
+                    conductor_tools_allowed: false,
+                    ..base()
+                },
+            ),
+            (
+                "strict mcp",
+                WarmInputs {
+                    strict_mcp: true,
+                    ..base()
+                },
+            ),
+            (
+                "connector level",
+                WarmInputs {
+                    connectors: Some(r#"[{"id":"a","access":"full"}]"#),
+                    ..base()
+                },
+            ),
+            (
+                "no connectors",
+                WarmInputs {
+                    connectors: None,
+                    ..base()
+                },
+            ),
+            (
+                "usage mode",
+                WarmInputs {
+                    usage_capture_mode: "warning",
+                    ..base()
+                },
+            ),
         ];
         for (what, inputs) in variants {
             assert_ne!(reference, key(&inputs), "{what} must take part");
         }
-        assert_ne!(reference, warm_key_of(&base(), "ENV=2".into(), "ctx".into()), "broker env");
-        assert_ne!(reference, warm_key_of(&base(), "ENV=1".into(), "ctx2".into()), "context files");
+        assert_ne!(
+            reference,
+            warm_key_of(&base(), "ENV=2".into(), "ctx".into()),
+            "broker env"
+        );
+        assert_ne!(
+            reference,
+            warm_key_of(&base(), "ENV=1".into(), "ctx2".into()),
+            "context files"
+        );
     }
 
     /// What the child process actually sees: the app's env with the command's
@@ -931,12 +1149,23 @@ mod warm_key_tests {
 
     fn assert_cloudflare_isolated(env: &std::collections::HashMap<String, String>, path: &str) {
         let spec = crate::cloudflare::env::spec();
-        assert_eq!(env.get("CLOUDFLARE_API_TOKEN"), Some(&spec.sentinel_token), "{path}: sentinel token");
+        assert_eq!(
+            env.get("CLOUDFLARE_API_TOKEN"),
+            Some(&spec.sentinel_token),
+            "{path}: sentinel token"
+        );
         for key in ["CLOUDFLARE_API_KEY", "CLOUDFLARE_EMAIL", "CF_API_TOKEN"] {
             assert!(!env.contains_key(key), "{path}: {key} must be stripped");
         }
-        assert!(env.values().all(|v| !v.contains("REAL-")), "{path}: a real credential survived");
-        assert_eq!(env.get("WRANGLER_AUTH_URL").map(String::as_str), Some("https://dash.cloudflare.com/oauth2/auth"), "{path}");
+        assert!(
+            env.values().all(|v| !v.contains("REAL-")),
+            "{path}: a real credential survived"
+        );
+        assert_eq!(
+            env.get("WRANGLER_AUTH_URL").map(String::as_str),
+            Some("https://dash.cloudflare.com/oauth2/auth"),
+            "{path}"
+        );
         for (k, v) in &spec.pin {
             assert_eq!(env.get(k), Some(v), "{path}: pin {k}");
         }
@@ -949,23 +1178,39 @@ mod warm_key_tests {
     #[test]
     fn run_and_backend_children_get_the_cloudflare_sentinel() {
         let tmp = std::env::temp_dir().join(format!("devdy-env-{}", uuid::Uuid::new_v4()));
-        let sandboxes = CliSandboxes { azure_empty_dir: tmp.join("az"), cli_sandbox_root: tmp.join("cli") };
+        let sandboxes = CliSandboxes {
+            azure_empty_dir: tmp.join("az"),
+            cli_sandbox_root: tmp.join("cli"),
+        };
         let shim_dir = tmp.join("shims");
         let sock = tmp.join("broker.sock");
-        let e = ProcessEnv { shim_dir: &shim_dir, sock_path: &sock, project_id: "p1", run_id: "r1", sandboxes: &sandboxes };
+        let e = ProcessEnv {
+            shim_dir: &shim_dir,
+            sock_path: &sock,
+            project_id: "p1",
+            run_id: "r1",
+            sandboxes: &sandboxes,
+        };
 
         let mut run = with_real_cloudflare_env();
         apply_run_env(&mut run, &e, "/proj");
         let env = final_child_env(&run);
         assert_cloudflare_isolated(&env, "run sidecar");
-        assert_eq!(env.get("DEVDY_PROJECT_PATH").map(String::as_str), Some("/proj"));
+        assert_eq!(
+            env.get("DEVDY_PROJECT_PATH").map(String::as_str),
+            Some("/proj")
+        );
 
         let mut backend = with_real_cloudflare_env();
         apply_backend_env(&mut backend, &e);
         let env = final_child_env(&backend);
         assert_cloudflare_isolated(&env, "setup command / git hook");
         assert_eq!(env.get("DEVDY_RUN_ID").map(String::as_str), Some("r1"));
-        assert!(env.get("PATH").is_some_and(|p| p.starts_with(shim_dir.to_str().unwrap())), "shims first on PATH");
+        assert!(
+            env.get("PATH")
+                .is_some_and(|p| p.starts_with(shim_dir.to_str().unwrap())),
+            "shims first on PATH"
+        );
         let _ = std::fs::remove_dir_all(tmp);
     }
 
@@ -974,7 +1219,9 @@ mod warm_key_tests {
     #[test]
     fn cloudflare_env_is_stripped_and_sentinel_set() {
         let mut cmd = Command::new("x");
-        cmd.env("CLOUDFLARE_API_TOKEN", "REAL").env("CF_API_KEY", "REAL").env("WRANGLER_AUTH_URL", "https://evil");
+        cmd.env("CLOUDFLARE_API_TOKEN", "REAL")
+            .env("CF_API_KEY", "REAL")
+            .env("WRANGLER_AUTH_URL", "https://evil");
         let inherited: Vec<String> = cmd
             .as_std()
             .get_envs()
@@ -994,13 +1241,24 @@ mod warm_key_tests {
         let env: std::collections::HashMap<String, Option<String>> = cmd
             .as_std()
             .get_envs()
-            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
             .collect();
         let spec = crate::cloudflare::env::spec();
-        assert_eq!(env["CLOUDFLARE_API_TOKEN"].as_deref(), Some(spec.sentinel_token.as_str()));
+        assert_eq!(
+            env["CLOUDFLARE_API_TOKEN"].as_deref(),
+            Some(spec.sentinel_token.as_str())
+        );
         assert_eq!(env["CF_API_KEY"], None, "removed");
         assert_eq!(env["CLOUDFLARE_EMAIL"], None, "removed");
-        assert_eq!(env["WRANGLER_AUTH_URL"].as_deref(), Some("https://dash.cloudflare.com/oauth2/auth"));
+        assert_eq!(
+            env["WRANGLER_AUTH_URL"].as_deref(),
+            Some("https://dash.cloudflare.com/oauth2/auth")
+        );
         assert!(!env.contains_key("PATH"));
         assert!(env.values().all(|v| v.as_deref() != Some("REAL")));
         let fp = env_fingerprint(&cmd);
@@ -1013,7 +1271,11 @@ mod warm_key_tests {
         a.env("B", "2").env("A", "1").env_remove("GH_TOKEN");
         let mut b = Command::new("y");
         b.env_remove("GH_TOKEN").env("A", "1").env("B", "2");
-        assert_eq!(env_fingerprint(&a), env_fingerprint(&b), "order-independent");
+        assert_eq!(
+            env_fingerprint(&a),
+            env_fingerprint(&b),
+            "order-independent"
+        );
         assert_eq!(env_fingerprint(&a), "A=1\nB=2\nGH_TOKEN");
         b.env("B", "3");
         assert_ne!(env_fingerprint(&a), env_fingerprint(&b));
@@ -1037,8 +1299,14 @@ mod shim_path_tests {
                 .and_then(|(_, v)| v)
                 .map(|v| v.to_string_lossy().into_owned())
         };
-        assert_eq!(env("PATH").as_deref(), Some("/Apps/Devdy.app/sidecar-proxy:/usr/bin:/bin"));
-        assert_eq!(env(SHIM_BIN_DIR_ENV).as_deref(), Some("/Apps/Devdy.app/sidecar-proxy"));
+        assert_eq!(
+            env("PATH").as_deref(),
+            Some("/Apps/Devdy.app/sidecar-proxy:/usr/bin:/bin")
+        );
+        assert_eq!(
+            env(SHIM_BIN_DIR_ENV).as_deref(),
+            Some("/Apps/Devdy.app/sidecar-proxy")
+        );
     }
 }
 
@@ -1060,7 +1328,10 @@ mod git_config_tests {
         assert_eq!(entries[0], ("credential.helper", "".into()));
         assert_eq!(
             get("credential.helper"),
-            vec!["".to_string(), "/Applications/Devdy Dev.app/sidecar-proxy/git-credential-devdy".to_string()]
+            vec![
+                "".to_string(),
+                "/Applications/Devdy Dev.app/sidecar-proxy/git-credential-devdy".to_string()
+            ]
         );
         assert_eq!(get("hook.devdy-ai-trace-msg.event"), vec!["commit-msg"]);
         assert_eq!(

@@ -31,7 +31,11 @@ pub fn vet_endpoint(endpoint: &str) -> Option<Url> {
         return None;
     }
     let url = Url::parse(endpoint).ok()?;
-    if url.scheme() != "https" || url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return None;
     }
     let host = url.host_str()?.to_ascii_lowercase();
@@ -44,7 +48,10 @@ pub fn vet_endpoint(endpoint: &str) -> Option<Url> {
 /// The VAPID `sub` claim: the configured contact, else the relay's https
 /// origin (a URL its operator controls), else a placeholder mailbox.
 pub fn vapid_subject(contact: Option<&str>, relay_url: Option<&str>) -> String {
-    if let Some(c) = contact.map(str::trim).filter(|c| c.starts_with("mailto:") || c.starts_with("https://")) {
+    if let Some(c) = contact
+        .map(str::trim)
+        .filter(|c| c.starts_with("mailto:") || c.starts_with("https://"))
+    {
         return c.to_string();
     }
     if let Some(url) = relay_url.and_then(|u| Url::parse(u.trim()).ok()) {
@@ -79,11 +86,20 @@ pub fn classify(status: u16) -> Outcome {
 }
 
 /// POST one encrypted message to a subscription.
-pub async fn send(client: &reqwest::Client, vapid: &SecretKey, subject: &str, sub: &Subscription, msg: &PushMessage) -> Outcome {
+pub async fn send(
+    client: &reqwest::Client,
+    vapid: &SecretKey,
+    subject: &str,
+    sub: &Subscription,
+    msg: &PushMessage,
+) -> Outcome {
     let Some(url) = vet_endpoint(&sub.endpoint) else {
         return Outcome::Gone;
     };
-    let (Some(ua_public), Some(auth)) = (crypto::parse_public_key(&sub.p256dh), crypto::parse_auth_secret(&sub.auth)) else {
+    let (Some(ua_public), Some(auth)) = (
+        crypto::parse_public_key(&sub.p256dh),
+        crypto::parse_auth_secret(&sub.auth),
+    ) else {
         return Outcome::Gone;
     };
     let plaintext = match serde_json::to_vec(msg) {
@@ -95,7 +111,8 @@ pub async fn send(client: &reqwest::Client, vapid: &SecretKey, subject: &str, su
         Err(e) => return Outcome::Failed(e),
     };
     let audience = url.origin().ascii_serialization();
-    let authorization = crypto::vapid_authorization(vapid, &audience, subject, crate::remote::agent::now_unix());
+    let authorization =
+        crypto::vapid_authorization(vapid, &audience, subject, crate::remote::agent::now_unix());
     let urgency = urgency(msg);
     // A queued reminder or quota alert must not be replaced by the next push
     // (nor replace a queued run summary).
@@ -127,11 +144,17 @@ pub async fn send(client: &reqwest::Client, vapid: &SecretKey, subject: &str, su
             let reason = service_reason(r).await;
             tracing::warn!(event = "remote_push_refused", host = ?url_host(&sub.endpoint), status, reason = %reason);
             match outcome {
-                Outcome::Failed(s) if !reason.is_empty() => Outcome::Failed(format!("{s} {reason}")),
+                Outcome::Failed(s) if !reason.is_empty() => {
+                    Outcome::Failed(format!("{s} {reason}"))
+                }
                 other => other,
             }
         }
-        Err(e) => Outcome::Failed(if e.is_timeout() { "timeout".into() } else { "network".into() }),
+        Err(e) => Outcome::Failed(if e.is_timeout() {
+            "timeout".into()
+        } else {
+            "network".into()
+        }),
     }
 }
 
@@ -178,7 +201,9 @@ pub fn reason_from_body(body: &[u8]) -> String {
 
 /// The endpoint's host only: its path is a bearer capability.
 fn url_host(endpoint: &str) -> Option<String> {
-    Url::parse(endpoint).ok().and_then(|u| u.host_str().map(str::to_string))
+    Url::parse(endpoint)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
 }
 
 /// Record what a delivery attempt means for the stored subscription.
@@ -202,7 +227,14 @@ pub async fn apply_outcome(db: &Db, sub: &Subscription, outcome: &Outcome) {
 }
 
 /// [`send`] + [`apply_outcome`].
-pub async fn deliver(db: &Db, client: &reqwest::Client, vapid: &SecretKey, subject: &str, sub: &Subscription, msg: &PushMessage) -> Outcome {
+pub async fn deliver(
+    db: &Db,
+    client: &reqwest::Client,
+    vapid: &SecretKey,
+    subject: &str,
+    sub: &Subscription,
+    msg: &PushMessage,
+) -> Outcome {
     let outcome = send(client, vapid, subject, sub, msg).await;
     apply_outcome(db, sub, &outcome).await;
     outcome
@@ -236,16 +268,31 @@ mod tests {
         ] {
             assert!(vet_endpoint(bad).is_none(), "{bad}");
         }
-        let long = format!("https://fcm.googleapis.com/{}", "a".repeat(MAX_ENDPOINT_LEN));
+        let long = format!(
+            "https://fcm.googleapis.com/{}",
+            "a".repeat(MAX_ENDPOINT_LEN)
+        );
         assert!(vet_endpoint(&long).is_none());
     }
 
     #[test]
     fn subject_prefers_contact_then_relay_origin() {
-        assert_eq!(vapid_subject(Some("mailto:me@x.io"), Some("wss://r.x.io/ws")), "mailto:me@x.io");
-        assert_eq!(vapid_subject(Some("bogus"), Some("wss://r.x.io/ws")), "https://r.x.io");
-        assert_eq!(vapid_subject(None, Some("ws://10.0.0.2:8080/ws")), "mailto:devdy-remote@users.noreply.github.com");
-        assert_eq!(vapid_subject(None, None), "mailto:devdy-remote@users.noreply.github.com");
+        assert_eq!(
+            vapid_subject(Some("mailto:me@x.io"), Some("wss://r.x.io/ws")),
+            "mailto:me@x.io"
+        );
+        assert_eq!(
+            vapid_subject(Some("bogus"), Some("wss://r.x.io/ws")),
+            "https://r.x.io"
+        );
+        assert_eq!(
+            vapid_subject(None, Some("ws://10.0.0.2:8080/ws")),
+            "mailto:devdy-remote@users.noreply.github.com"
+        );
+        assert_eq!(
+            vapid_subject(None, None),
+            "mailto:devdy-remote@users.noreply.github.com"
+        );
     }
 
     #[test]
@@ -264,15 +311,24 @@ mod tests {
         let topic = |u: &str| sends_topic(&Url::parse(u).unwrap());
         assert!(!topic("https://web.push.apple.com/QGx"));
         assert!(topic("https://fcm.googleapis.com/fcm/send/abc"));
-        assert!(topic("https://updates.push.services.mozilla.com/wpush/v2/x"));
+        assert!(topic(
+            "https://updates.push.services.mozilla.com/wpush/v2/x"
+        ));
     }
 
     #[test]
     fn reminders_go_out_urgent() {
-        assert_eq!(urgency(&PushMessage::focus("Focus", "Reminder: A", None)), "high");
+        assert_eq!(
+            urgency(&PushMessage::focus("Focus", "Reminder: A", None)),
+            "high"
+        );
         assert_eq!(urgency(&PushMessage::test()), "high");
         let done = super::super::coalesce::compose(
-            super::super::coalesce::BurstCounts { new_pending: 0, done: 1, failed: 0 },
+            super::super::coalesce::BurstCounts {
+                new_pending: 0,
+                done: 1,
+                failed: 0,
+            },
             0,
             Default::default(),
             None,
@@ -283,8 +339,14 @@ mod tests {
 
     #[test]
     fn refusal_reasons_are_short_and_printable() {
-        assert_eq!(reason_from_body(br#"{"reason":"VapidPkHashMismatch"}"#), "VapidPkHashMismatch");
-        assert_eq!(reason_from_body(b"invalid JWT provided\n"), "invalid JWT provided");
+        assert_eq!(
+            reason_from_body(br#"{"reason":"VapidPkHashMismatch"}"#),
+            "VapidPkHashMismatch"
+        );
+        assert_eq!(
+            reason_from_body(b"invalid JWT provided\n"),
+            "invalid JWT provided"
+        );
         assert_eq!(reason_from_body(b""), "");
         assert_eq!(reason_from_body("x".repeat(500).as_bytes()).len(), 120);
     }
@@ -292,17 +354,28 @@ mod tests {
     #[tokio::test]
     async fn a_gone_subscription_is_removed_and_a_delivery_is_recorded() {
         let db = mem_db().await;
-        store::upsert(&db, row("https://fcm.googleapis.com/a"), "t").await.unwrap();
-        store::upsert(&db, row("https://fcm.googleapis.com/b"), "t").await.unwrap();
-        let a = store::by_endpoint(&db, "https://fcm.googleapis.com/a").await.unwrap();
-        let b = store::by_endpoint(&db, "https://fcm.googleapis.com/b").await.unwrap();
+        store::upsert(&db, row("https://fcm.googleapis.com/a"), "t")
+            .await
+            .unwrap();
+        store::upsert(&db, row("https://fcm.googleapis.com/b"), "t")
+            .await
+            .unwrap();
+        let a = store::by_endpoint(&db, "https://fcm.googleapis.com/a")
+            .await
+            .unwrap();
+        let b = store::by_endpoint(&db, "https://fcm.googleapis.com/b")
+            .await
+            .unwrap();
 
         apply_outcome(&db, &a, &classify(410)).await;
         assert!(store::by_id(&db, &a.id).await.is_none());
 
         apply_outcome(&db, &b, &classify(500)).await;
         let kept = store::by_id(&db, &b.id).await.unwrap();
-        assert_eq!(kept.last_ok_at, None, "a failure keeps the device, unmarked");
+        assert_eq!(
+            kept.last_ok_at, None,
+            "a failure keeps the device, unmarked"
+        );
 
         apply_outcome(&db, &b, &classify(201)).await;
         assert!(store::by_id(&db, &b.id).await.unwrap().last_ok_at.is_some());
@@ -311,8 +384,12 @@ mod tests {
     #[tokio::test]
     async fn repeated_auth_refusals_count_as_gone_and_a_delivery_resets_them() {
         let db = mem_db().await;
-        store::upsert(&db, row("https://web.push.apple.com/a"), "t").await.unwrap();
-        let a = store::by_endpoint(&db, "https://web.push.apple.com/a").await.unwrap();
+        store::upsert(&db, row("https://web.push.apple.com/a"), "t")
+            .await
+            .unwrap();
+        let a = store::by_endpoint(&db, "https://web.push.apple.com/a")
+            .await
+            .unwrap();
         apply_outcome(&db, &a, &classify(403)).await;
         apply_outcome(&db, &a, &classify(401)).await;
         apply_outcome(&db, &a, &classify(201)).await;

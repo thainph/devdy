@@ -1,10 +1,9 @@
-pub mod sync_freeze;
 mod aws_sandbox;
 mod azure_sandbox;
-mod cloudflare;
-mod cloudflare_sandbox;
 mod blocking;
 mod browser;
+mod cloudflare;
+mod cloudflare_sandbox;
 mod commands;
 mod conductor;
 mod db;
@@ -20,8 +19,8 @@ mod inbox_api;
 mod item_links;
 mod local_auth;
 mod maintenance;
-mod plan_probe;
 mod my_prs;
+mod plan_probe;
 mod pr_inbox;
 mod preview_server;
 mod procs;
@@ -31,95 +30,107 @@ mod secret_vault;
 mod secrets;
 mod slack_threads;
 mod ssh_keys;
+pub mod sync_freeze;
 mod worktrees;
 
 use commands::app_menu::{set_app_menu, update_app_menu_items};
-use commands::tray::set_tray_menu;
 use commands::aws_accounts::{
     aws_sso_login, create_aws_account, delete_aws_account, list_aws_accounts,
     set_project_aws_account, update_aws_account, validate_aws_account,
 };
 use commands::aws_sso::{aws_sso_login_profile, list_aws_profiles};
-use commands::cloudflare_accounts::{
-    cloudflare_login, cloudflare_logout, create_cloudflare_account, delete_cloudflare_account,
-    install_managed_wrangler, list_cloudflare_accounts, managed_wrangler_status,
-    set_project_cloudflare_account, update_cloudflare_account, validate_cloudflare_account,
-};
 use commands::azure_accounts::{
     azure_login, create_azure_account, delete_azure_account, list_azure_accounts,
     list_azure_subscriptions, set_project_azure_account, update_azure_account,
     validate_azure_account,
 };
 use commands::claude_accounts::{
-    create_claude_account, delete_claude_account, get_claude_balance, list_claude_accounts,
-    cancel_claude_account_login, login_claude_account, rename_claude_account,
-    submit_claude_login_code, set_default_claude_account,
-    validate_claude_account, BalanceGuard,
-};
-use commands::codex_accounts::{
-    cancel_codex_account_login, create_codex_account, delete_codex_account, get_codex_account_budget,
-    get_codex_balance, list_codex_accounts, login_codex_account, rename_codex_account,
-    set_default_codex_account, validate_codex_account, CodexBalanceGuard,
-};
-use commands::codex_sessions::reconcile_codex_sessions;
-use commands::file_tree_watcher::{
-    set_file_tree_watch, stop_file_tree_watch, FileTreeWatchers,
-};
-use commands::files::{
-    copy_entry, create_dir, create_file, delete_entry, import_external_entries, list_dir,
-    list_project_files, move_entry, start_file_drag,
-    read_file_base64, read_project_file, rename_entry, write_project_file,
-};
-use commands::github::{
-    fetch_issue, fetch_pr, list_milestone_board,
-    list_review_requested_prs, list_runs, refetch_run, resolve_github_board,
-};
-use commands::github_boards::{
-    delete_github_board, list_github_boards, save_github_board, set_project_github_board,
-};
-use commands::github_accounts::{
-    create_github_account, delete_github_account, list_github_accounts, set_project_github_account,
-    get_run_github_accounts, update_github_account, validate_github_account,
-};
-use commands::project_git_accounts::{set_project_cloud_account_enabled, set_project_git_account_enabled};
-use commands::gitlab_accounts::{
-    create_gitlab_account, delete_gitlab_account, list_gitlab_accounts, set_project_gitlab_account,
-    update_gitlab_account, validate_gitlab_account,
+    cancel_claude_account_login, create_claude_account, delete_claude_account, get_claude_balance,
+    list_claude_accounts, login_claude_account, rename_claude_account, set_default_claude_account,
+    submit_claude_login_code, validate_claude_account, BalanceGuard,
 };
 use commands::claude_connectors::{
     list_claude_connectors, list_project_claude_connectors, refresh_claude_connectors,
     set_all_claude_connectors_access, set_claude_connector_access, set_project_claude_connector,
 };
-use commands::mcp::{
-    create_mcp_server, delete_mcp_server, export_mcp_server, get_mcp_server, import_mcp_server,
-    list_mcp_servers, list_project_builtin_mcp, list_project_mcp_servers, set_builtin_mcp_enabled,
-    set_mcp_server_lazy, set_project_builtin_mcp_enabled, set_project_mcp_servers, test_mcp_connection,
-    update_mcp_server,
+use commands::cloudflare_accounts::{
+    cloudflare_login, cloudflare_logout, create_cloudflare_account, delete_cloudflare_account,
+    install_managed_wrangler, list_cloudflare_accounts, managed_wrangler_status,
+    set_project_cloudflare_account, update_cloudflare_account, validate_cloudflare_account,
 };
+use commands::codex_accounts::{
+    cancel_codex_account_login, create_codex_account, delete_codex_account,
+    get_codex_account_budget, get_codex_balance, list_codex_accounts, login_codex_account,
+    rename_codex_account, set_default_codex_account, validate_codex_account, CodexBalanceGuard,
+};
+use commands::codex_sessions::reconcile_codex_sessions;
+use commands::engines::{
+    engines_cancel_install, engines_disk_usage, engines_gc, engines_install, engines_open_dir,
+    engines_status, engines_uninstall,
+};
+use commands::file_tree_watcher::{set_file_tree_watch, stop_file_tree_watch, FileTreeWatchers};
+use commands::files::{
+    copy_entry, create_dir, create_file, delete_entry, import_external_entries, list_dir,
+    list_project_files, move_entry, read_file_base64, read_project_file, rename_entry,
+    start_file_drag, write_project_file,
+};
+use commands::focus::{focus_board, focus_settings_get, focus_settings_set, focus_take_open_todo};
+use commands::focus_ai::{focus_ai_cancel, focus_ai_suggest, focus_start_with_ai};
 use commands::gcalendar::{
     create_google_calendar_event, delete_google_calendar_event, list_google_calendar_events,
     list_google_calendars, update_google_calendar_event,
 };
+use commands::github::{
+    fetch_issue, fetch_pr, list_milestone_board, list_review_requested_prs, list_runs, refetch_run,
+    resolve_github_board,
+};
+use commands::github_accounts::{
+    create_github_account, delete_github_account, get_run_github_accounts, list_github_accounts,
+    set_project_github_account, update_github_account, validate_github_account,
+};
+use commands::github_boards::{
+    delete_github_board, list_github_boards, save_github_board, set_project_github_board,
+};
+use commands::gitlab_accounts::{
+    create_gitlab_account, delete_gitlab_account, list_gitlab_accounts, set_project_gitlab_account,
+    update_gitlab_account, validate_gitlab_account,
+};
 use commands::google::{
     add_google_account, delete_google_account, google_client_status, google_forget_client,
-    list_google_accounts, reauth_google_account, rename_google_account,
-    set_default_google_account, validate_google_account,
+    list_google_accounts, reauth_google_account, rename_google_account, set_default_google_account,
+    validate_google_account,
 };
 use commands::groups::{
     apply_group_to_all_projects, create_group, delete_group, disable_group_for_project,
     enable_group_for_project, get_group_members, get_item_groups, get_project_groups, list_groups,
     reorder_groups, set_group_members, update_group,
 };
+use commands::inbox_api::{get_inbox_api_info, regenerate_inbox_api_token, set_inbox_api_enabled};
+use commands::instruction_checks::get_instruction_warnings;
+use commands::item_links::{link_item_run, list_item_runs, list_run_items, unlink_item_run};
+use commands::mcp::{
+    create_mcp_server, delete_mcp_server, export_mcp_server, get_mcp_server, import_mcp_server,
+    list_mcp_servers, list_project_builtin_mcp, list_project_mcp_servers, set_builtin_mcp_enabled,
+    set_mcp_server_lazy, set_project_builtin_mcp_enabled, set_project_mcp_servers,
+    test_mcp_connection, update_mcp_server,
+};
+use commands::models::{get_model_caches, refresh_codex_models, validate_claude_models};
+use commands::notes::{
+    add_note, delete_note, delete_notes, list_notes, reorder_notes, set_note_project, update_note,
+};
 use commands::notifications::{
     set_notifications_paused_until, show_calendar_reminder, show_permission_notification,
     show_run_finished_notification,
 };
+use commands::project_git_accounts::{
+    set_project_cloud_account_enabled, set_project_git_account_enabled,
+};
 use commands::projects::{
     add_project, add_repo, apply_skill, apply_skill_to_all_projects, detect_project_info,
     get_applied_skills, list_projects, list_repos, list_sync_conflicts, open_in_chrome,
-    open_in_folder, open_in_terminal, open_in_vscode, remove_project, remove_repo,
-    reapply_skills, remove_skill_from_project, reorder_projects,
-    resolve_sync_conflict, update_project, update_repo,
+    open_in_folder, open_in_terminal, open_in_vscode, reapply_skills, remove_project, remove_repo,
+    remove_skill_from_project, reorder_projects, resolve_sync_conflict, update_project,
+    update_repo,
 };
 use commands::rules::{
     apply_rule, apply_rule_to_all_projects, create_rule, delete_rule, export_rule,
@@ -128,9 +139,20 @@ use commands::rules::{
     update_rule,
 };
 use commands::runs::{
-    cancel_run, mark_run_seen, create_handoff_run, create_session_run, delete_all_runs, delete_run, end_run_input,
-    append_run_log_line, attach_run_log, get_run_log, get_run_log_forward, get_run_log_page, get_run_log_path, get_run_log_revision, get_run_bash_records, get_run_tool_result, get_run_tool_records, get_run_user_records, list_active_runs, list_live_runs, list_pending_permissions, read_run_input, rename_run, rerun_run, respond_permission,
-    resume_run, send_user_message, set_run_engine, set_run_model_pin, set_run_pinned, reorder_pinned_runs, set_run_protected, start_run,
+    append_run_log_line, attach_run_log, cancel_run, create_handoff_run, create_session_run,
+    delete_all_runs, delete_run, end_run_input, get_run_bash_records, get_run_log,
+    get_run_log_forward, get_run_log_page, get_run_log_path, get_run_log_revision,
+    get_run_tool_records, get_run_tool_result, get_run_user_records, list_active_runs,
+    list_live_runs, list_pending_permissions, mark_run_seen, read_run_input, rename_run,
+    reorder_pinned_runs, rerun_run, respond_permission, resume_run, send_user_message,
+    set_run_engine, set_run_model_pin, set_run_pinned, set_run_protected, start_run,
+};
+use commands::secret_vault::{
+    secret_note_copy, secret_note_create, secret_note_delete, secret_note_from_note,
+    secret_note_reveal, secret_note_set_project, secret_note_update, secret_notes_list,
+    secret_notes_reorder, secret_vault_change_password, secret_vault_lock, secret_vault_merge_old,
+    secret_vault_setup, secret_vault_status, secret_vault_touch, secret_vault_unlock,
+    secret_vault_unlock_recovery,
 };
 use commands::sessions::reconcile_claude_sessions;
 use commands::settings::{get_settings, update_setting};
@@ -141,53 +163,34 @@ use commands::skills::{
     create_skill, delete_skill, export_skill_zip, get_skill, import_skill_zip, list_skills,
     open_skill_folder, update_skill,
 };
+use commands::slack_threads::{
+    add_slack_thread, delete_slack_threads, get_slack_thread, get_slack_thread_prompt_text,
+    get_slack_token_status, link_slack_thread_run, list_run_slack_threads, list_slack_customers,
+    list_slack_thread_activity, list_slack_thread_runs, list_slack_threads, mark_slack_thread_seen,
+    post_slack_thread_reply, refresh_slack_thread, remove_slack_customer, rename_slack_thread,
+    reorder_slack_threads, retranslate_slack_thread, set_slack_customer, set_slack_thread_project,
+    translate_slack_reply, unlink_slack_thread_run,
+};
 use commands::stats::{
     backfill_usage, get_budget_status, get_claude_account_budget, get_codex_budget_status,
     get_plan_usage, get_plan_usage_codex, get_plan_usage_overview, get_run_budget, get_usage_stats,
     refresh_codex_plan_usage, refresh_plan_usage, refresh_plan_usage_overview, reset_usage_stats,
 };
 use commands::storage::get_storage_stats;
-use commands::instruction_checks::get_instruction_warnings;
-use commands::inbox_api::{get_inbox_api_info, regenerate_inbox_api_token, set_inbox_api_enabled};
-use commands::slack_threads::{
-    add_slack_thread, delete_slack_threads, get_slack_thread, get_slack_thread_prompt_text,
-    get_slack_token_status, link_slack_thread_run, list_run_slack_threads, list_slack_thread_runs,
-    list_slack_threads, mark_slack_thread_seen, post_slack_thread_reply, refresh_slack_thread,
-    rename_slack_thread, reorder_slack_threads, retranslate_slack_thread, set_slack_thread_project,
-    translate_slack_reply, unlink_slack_thread_run, list_slack_customers, set_slack_customer,
-    remove_slack_customer, list_slack_thread_activity,
-};
-use commands::focus::{
-    focus_board, focus_settings_get, focus_settings_set, focus_take_open_todo,
-};
-use commands::focus_ai::{focus_ai_cancel, focus_ai_suggest, focus_start_with_ai};
-use commands::worktrees::{
-    get_project_worktree_settings, set_project_worktree_settings, worktree_remove, worktrees_list,
-};
-use commands::item_links::{link_item_run, list_item_runs, list_run_items, unlink_item_run};
-use commands::notes::{
-    add_note, delete_note, delete_notes, list_notes, reorder_notes, set_note_project, update_note,
-};
-use commands::secret_vault::{
-    secret_note_copy, secret_note_create, secret_note_delete, secret_note_from_note, secret_note_reveal, secret_note_set_project,
-    secret_note_update, secret_notes_list, secret_notes_reorder, secret_vault_change_password, secret_vault_lock,
-    secret_vault_merge_old, secret_vault_setup, secret_vault_status, secret_vault_touch, secret_vault_unlock, secret_vault_unlock_recovery,
-};
 use commands::todos::{
     add_todo, clear_completed_todos, delete_todo, delete_todos, list_todos, reorder_todos,
     set_todo_due_date, set_todo_project, toggle_todo, update_todo, update_todo_fields,
 };
+use commands::translate::{cancel_translate, prewarm_translate, translate_text, TranslateState};
+use commands::tray::set_tray_menu;
 use commands::vps_servers::{
     create_vps_server, delete_vps_server, export_vps_server_key, import_vps_server_key,
     list_project_servers, list_vps_servers, map_server_to_project, test_vps_connection,
     unmap_server, update_vps_server,
 };
-use commands::engines::{
-    engines_cancel_install, engines_disk_usage, engines_gc, engines_install,
-    engines_open_dir, engines_status, engines_uninstall,
+use commands::worktrees::{
+    get_project_worktree_settings, set_project_worktree_settings, worktree_remove, worktrees_list,
 };
-use commands::models::{get_model_caches, refresh_codex_models, validate_claude_models};
-use commands::translate::{cancel_translate, prewarm_translate, translate_text, TranslateState};
 use remote::commands::{
     remote_clear_audit, remote_create_session_link, remote_disable, remote_enable,
     remote_end_session, remote_get_audit, remote_kick_controller, remote_regenerate_device_id,
@@ -246,14 +249,15 @@ pub fn run() {
             std::thread::spawn(commands::file_preview::quicklook::cleanup_cache);
             use tauri::Manager;
             let handle = app.handle().clone();
-            let app_data_dir = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|e| fatal_startup_error(&handle, &format!("Failed to get app data dir: {e}")));
-            std::fs::create_dir_all(app_data_dir.join("skills"))
-                .unwrap_or_else(|e| fatal_startup_error(&handle, &format!("Failed to create skills dir: {e}")));
-            std::fs::create_dir_all(app_data_dir.join("rules"))
-                .unwrap_or_else(|e| fatal_startup_error(&handle, &format!("Failed to create rules dir: {e}")));
+            let app_data_dir = app.path().app_data_dir().unwrap_or_else(|e| {
+                fatal_startup_error(&handle, &format!("Failed to get app data dir: {e}"))
+            });
+            std::fs::create_dir_all(app_data_dir.join("skills")).unwrap_or_else(|e| {
+                fatal_startup_error(&handle, &format!("Failed to create skills dir: {e}"))
+            });
+            std::fs::create_dir_all(app_data_dir.join("rules")).unwrap_or_else(|e| {
+                fatal_startup_error(&handle, &format!("Failed to create rules dir: {e}"))
+            });
             commands::project_links::set_backup_root(app_data_dir.join("legacy-backups"));
             commands::mcp_packages::set_root(app_data_dir.join("mcp-packages"));
             commands::mcp_lazy::set_cache_root(app_data_dir.join("mcp-lazy-cache"));
@@ -292,13 +296,16 @@ pub fn run() {
             tauri::async_runtime::spawn_blocking(secrets::preload);
 
             let db_path = app_data_dir.join("data.db");
-            let db = tauri::async_runtime::block_on(db::init_db(&db_path))
-                .unwrap_or_else(|e| fatal_startup_error(&handle, &format!("Failed to initialize database: {e}")));
+            let db = tauri::async_runtime::block_on(db::init_db(&db_path)).unwrap_or_else(|e| {
+                fatal_startup_error(&handle, &format!("Failed to initialize database: {e}"))
+            });
             // Paint the main window in the stored theme's neutral before its
             // page loads, so launch never flashes white (index.html takes over).
             if let Some(w) = app.get_webview_window("main") {
                 let os_dark = matches!(w.theme(), Ok(tauri::Theme::Dark));
-                let (r, g, b) = tauri::async_runtime::block_on(commands::settings::startup_window_rgb(&db, os_dark));
+                let (r, g, b) = tauri::async_runtime::block_on(
+                    commands::settings::startup_window_rgb(&db, os_dark),
+                );
                 let _ = w.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
             }
             // One-time, off the startup path: repair / re-price the usage
@@ -387,12 +394,19 @@ pub fn run() {
                     // giành chung /tmp/devdy-broker/app.sock (start_broker xoá
                     // socket cũ khi khởi động; nếu trùng label sẽ kill broker
                     // của bản kia khi chạy song song).
-                    socket_label: if cfg!(debug_assertions) { "app-dev" } else { "app" }.to_string(),
+                    socket_label: if cfg!(debug_assertions) {
+                        "app-dev"
+                    } else {
+                        "app"
+                    }
+                    .to_string(),
                     resolver,
                     app: Some(app.handle().clone()),
                 },
             ))
-            .unwrap_or_else(|e| fatal_startup_error(&handle, &format!("Failed to start credential broker: {e}")));
+            .unwrap_or_else(|e| {
+                fatal_startup_error(&handle, &format!("Failed to start credential broker: {e}"))
+            });
 
             app.manage(db);
             app.manage(FileTreeWatchers::default());
@@ -470,9 +484,7 @@ pub fn run() {
                     }
                     conductor::commands::reconnect_running(&db_for_conductor, &conductor_state)
                         .await;
-                    if let Err(e) =
-                        conductor::mcp_http::start(app_handle, conductor_state).await
-                    {
+                    if let Err(e) = conductor::mcp_http::start(app_handle, conductor_state).await {
                         tracing::error!(event = "conductor_mcp_start_failed", error = %e);
                     }
                 });
@@ -487,9 +499,8 @@ pub fn run() {
             {
                 let db_for_inbox = app.state::<db::Db>().inner().clone();
                 let inbox_state = inbox_api::InboxApiState::default();
-                match tauri::async_runtime::block_on(inbox_api::load_or_create_token(
-                    &db_for_inbox,
-                )) {
+                match tauri::async_runtime::block_on(inbox_api::load_or_create_token(&db_for_inbox))
+                {
                     Ok(token) => inbox_state.set_token(token),
                     Err(e) => tracing::error!(event = "inbox_api_token_load_failed", error = %e),
                 }
@@ -534,10 +545,7 @@ pub fn run() {
                 let app_handle = app.handle().clone();
                 let db_for_remote = app_handle.state::<db::Db>().inner().clone();
                 let registry = app_handle.state::<RunRegistry>().inner().clone();
-                let approvals = app_handle
-                    .state::<runs::BrokerApprovals>()
-                    .inner()
-                    .clone();
+                let approvals = app_handle.state::<runs::BrokerApprovals>().inner().clone();
                 tauri::async_runtime::spawn(async move {
                     let enabled = remote::get_setting(&db_for_remote, remote::KEY_ENABLED)
                         .await
@@ -1099,7 +1107,9 @@ pub fn run() {
                     // stopped by now, so the WAL can be folded back in whole.
                     if let Some(db) = app_handle.try_state::<db::Db>() {
                         let db = db.inner().clone();
-                        tauri::async_runtime::block_on(async move { db::checkpoint_on_quit(&db).await });
+                        tauri::async_runtime::block_on(
+                            async move { db::checkpoint_on_quit(&db).await },
+                        );
                     }
                 }
                 _ => {}

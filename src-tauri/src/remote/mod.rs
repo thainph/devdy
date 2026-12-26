@@ -23,40 +23,40 @@ pub mod audit;
 pub mod bus;
 pub mod command;
 pub mod commands;
+pub mod conductor_workers;
 pub mod data;
 pub mod file_ops;
 pub mod files;
 pub mod focus;
 pub mod forwarder;
-pub mod handoff;
 pub mod handler;
+pub mod handoff;
 pub mod keep_awake;
+pub mod library;
 pub mod links;
-pub mod conductor_workers;
 pub mod live_lists;
 pub mod login;
+pub mod mcp_admin;
+pub mod mentions;
 pub mod meta;
 pub mod outbound;
-pub mod mentions;
 pub mod pr;
-pub mod prompt_index;
 pub mod processes;
-pub mod mcp_admin;
 pub mod projects_admin;
-pub mod library;
+pub mod prompt_index;
 pub mod protocol;
-pub mod quota;
-pub mod slack;
 pub mod push;
+pub mod quota;
 pub mod radar;
 pub mod recovery;
 pub mod run_fetch;
 pub mod run_menu;
 pub mod session;
+pub mod settings_mirror;
+pub mod slack;
+pub mod tool_perms;
 pub mod tool_result;
 pub mod uploads;
-pub mod settings_mirror;
-pub mod tool_perms;
 
 pub use bus::{RemoteBus, RemoteRunEvent};
 pub use meta::{apply_run_meta, publish_allowed_tools, publish_model_pin, RunMetaStore};
@@ -84,17 +84,33 @@ pub const MAX_WS_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 pub fn is_model_id(v: &str) -> bool {
     v.len() <= 64
         && !v.starts_with('-')
-        && v.chars().all(|c| c.is_ascii_alphanumeric() || "._-[]:/".contains(c))
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-[]:/".contains(c))
 }
 
 #[cfg(test)]
 mod model_id_tests {
     #[test]
     fn model_ids() {
-        for ok in ["", "claude-sonnet-5-5", "gpt-5-codex", "opus[1m]", "us.anthropic.claude:0", "openai/gpt-5"] {
+        for ok in [
+            "",
+            "claude-sonnet-5-5",
+            "gpt-5-codex",
+            "opus[1m]",
+            "us.anthropic.claude:0",
+            "openai/gpt-5",
+        ] {
             assert!(super::is_model_id(ok), "{ok}");
         }
-        for bad in ["-x", "--dangerously-skip-permissions", "--model=x", "model;rm -rf", "model&evil", "a b", &"x".repeat(65)] {
+        for bad in [
+            "-x",
+            "--dangerously-skip-permissions",
+            "--model=x",
+            "model;rm -rf",
+            "model&evil",
+            "a b",
+            &"x".repeat(65),
+        ] {
             assert!(!super::is_model_id(bad), "{bad}");
         }
     }
@@ -498,10 +514,22 @@ mod tests {
 
     #[test]
     fn relay_errors_map_to_stable_codes() {
-        assert_eq!(last_error::for_relay_error(Some("auth_failed")), Some("relay_auth_failed"));
-        assert_eq!(last_error::for_relay_error(Some("forbidden")), Some("relay_auth_failed"));
-        assert_eq!(last_error::for_relay_error(Some("bad_request")), Some("relay_unsupported"));
-        assert_eq!(last_error::for_relay_error(Some("rate_limited")), Some("relay_rate_limited"));
+        assert_eq!(
+            last_error::for_relay_error(Some("auth_failed")),
+            Some("relay_auth_failed")
+        );
+        assert_eq!(
+            last_error::for_relay_error(Some("forbidden")),
+            Some("relay_auth_failed")
+        );
+        assert_eq!(
+            last_error::for_relay_error(Some("bad_request")),
+            Some("relay_unsupported")
+        );
+        assert_eq!(
+            last_error::for_relay_error(Some("rate_limited")),
+            Some("relay_rate_limited")
+        );
         assert_eq!(
             last_error::for_relay_error(Some("device_id_conflict")),
             Some("device_id_conflict")
@@ -515,14 +543,23 @@ mod tests {
     #[test]
     fn dial_errors_tell_a_bad_url_from_an_unreachable_relay() {
         use tokio_tungstenite::tungstenite::error::{Error, UrlError};
-        assert_eq!(last_error::for_dial_error(&Error::Url(UrlError::NoHostName)), "relay_bad_url");
+        assert_eq!(
+            last_error::for_dial_error(&Error::Url(UrlError::NoHostName)),
+            "relay_bad_url"
+        );
         let not_ws = tokio_tungstenite::tungstenite::http::Response::builder()
             .status(404)
             .body(None)
             .unwrap();
-        assert_eq!(last_error::for_dial_error(&Error::Http(not_ws)), "relay_bad_url");
+        assert_eq!(
+            last_error::for_dial_error(&Error::Http(not_ws)),
+            "relay_bad_url"
+        );
         let io = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused");
-        assert_eq!(last_error::for_dial_error(&Error::Io(io)), "relay_unreachable");
+        assert_eq!(
+            last_error::for_dial_error(&Error::Io(io)),
+            "relay_unreachable"
+        );
     }
 
     #[test]
@@ -540,10 +577,18 @@ mod tests {
     #[test]
     fn register_host_carries_this_launch_instance_id() {
         let a = protocol::Envelope::register_host_listed("dev", "tok", None);
-        let b = protocol::Envelope::register_host_listed("dev", "tok", Some(("air".into(), "1".into())));
+        let b = protocol::Envelope::register_host_listed(
+            "dev",
+            "tok",
+            Some(("air".into(), "1".into())),
+        );
         let id = a.instance_id.clone().expect("instance id sent");
         assert_eq!(uuid::Uuid::parse_str(&id).map(|_| ()), Ok(()));
-        assert_eq!(b.instance_id.as_deref(), Some(id.as_str()), "stable for the launch");
+        assert_eq!(
+            b.instance_id.as_deref(),
+            Some(id.as_str()),
+            "stable for the launch"
+        );
         assert_eq!(id, instance_id());
     }
 

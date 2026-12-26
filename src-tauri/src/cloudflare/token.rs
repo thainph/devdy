@@ -69,7 +69,10 @@ fn cache() -> &'static Mutex<HashMap<String, Cached>> {
 /// Drop the cached token of one account (logout, re-login, delete, change of
 /// `cf_account_id`, import / device sync).
 pub fn invalidate(account_id: &str) {
-    cache().lock().unwrap_or_else(|e| e.into_inner()).remove(account_id);
+    cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(account_id);
 }
 
 #[cfg(test)]
@@ -98,14 +101,19 @@ fn put(account_id: &str, token: &str, expires: DateTime<Utc>) {
 pub fn read_expiration(dir: &Path) -> Option<DateTime<Utc>> {
     let t = read_auth_config(dir)?;
     let s = t.get("expiration_time")?.as_str()?;
-    DateTime::parse_from_rfc3339(s.trim()).ok().map(|d| d.with_timezone(&Utc))
+    DateTime::parse_from_rfc3339(s.trim())
+        .ok()
+        .map(|d| d.with_timezone(&Utc))
 }
 
 /// Rewrite `expiration_time` (atomically, keeping 0600). The file is Devdy's.
 fn write_expiration(dir: &Path, value: &str) -> Result<(), String> {
     let path = auth_config_path(dir);
     let mut t = read_auth_config(dir).ok_or("unreadable auth config")?;
-    t.insert("expiration_time".into(), toml::Value::String(value.to_string()));
+    t.insert(
+        "expiration_time".into(),
+        toml::Value::String(value.to_string()),
+    );
     let text = toml::to_string(&t).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("toml.devdy-{}", uuid::Uuid::new_v4()));
     {
@@ -129,7 +137,11 @@ fn write_expiration(dir: &Path, value: &str) -> Result<(), String> {
 
 fn has_key(dir: &Path, key: &str) -> bool {
     read_auth_config(dir)
-        .and_then(|t| t.get(key).and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()))
+        .and_then(|t| {
+            t.get(key)
+                .and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty())
+        })
         .unwrap_or(false)
 }
 
@@ -209,14 +221,19 @@ pub async fn access_token(
     }
 
     // Close to expiring: force wrangler to refresh.
-    let original_exp = read_auth_config(dir)
-        .and_then(|t| t.get("expiration_time").and_then(|v| v.as_str()).map(str::to_string));
+    let original_exp = read_auth_config(dir).and_then(|t| {
+        t.get("expiration_time")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    });
     write_expiration(dir, PAST).map_err(|_| CfTokenError::WranglerError)?;
     let out = run_auth_token(runner, dir).await?;
     if !out.success {
         // wrangler leaves the file untouched on a failed refresh: put the real
         // expiry back so the state stays truthful.
-        let past = DateTime::parse_from_rfc3339(PAST).ok().map(|d| d.with_timezone(&Utc));
+        let past = DateTime::parse_from_rfc3339(PAST)
+            .ok()
+            .map(|d| d.with_timezone(&Utc));
         if let Some(e) = original_exp.as_deref() {
             if read_expiration(dir) == past {
                 let _ = write_expiration(dir, e);
@@ -260,13 +277,17 @@ pub fn runner_for(dir: &Path) -> Arc<dyn WranglerRunner> {
 
 #[cfg(test)]
 fn test_runners() -> &'static Mutex<HashMap<std::path::PathBuf, Arc<dyn WranglerRunner>>> {
-    static R: OnceLock<Mutex<HashMap<std::path::PathBuf, Arc<dyn WranglerRunner>>>> = OnceLock::new();
+    static R: OnceLock<Mutex<HashMap<std::path::PathBuf, Arc<dyn WranglerRunner>>>> =
+        OnceLock::new();
     R.get_or_init(Default::default)
 }
 
 #[cfg(test)]
 pub fn set_test_runner(dir: &Path, runner: Arc<dyn WranglerRunner>) {
-    test_runners().lock().unwrap().insert(dir.to_path_buf(), runner);
+    test_runners()
+        .lock()
+        .unwrap()
+        .insert(dir.to_path_buf(), runner);
 }
 
 #[cfg(test)]
@@ -339,50 +360,95 @@ pub(crate) mod test_support {
                     let ok = crate::cloudflare_sandbox::is_logged_in(dir);
                     return Ok(E1Output {
                         success: ok,
-                        stdout: if ok { self.whoami.lock().unwrap().clone().into_bytes() } else { br#"{"loggedIn":false}"#.to_vec() },
+                        stdout: if ok {
+                            self.whoami.lock().unwrap().clone().into_bytes()
+                        } else {
+                            br#"{"loggedIn":false}"#.to_vec()
+                        },
                         stderr: String::new(),
                     });
                 }
                 E1Command::Logout => {
                     self.other.lock().unwrap().push(cmd.clone());
                     if self.logout_fails.load(Ordering::SeqCst) {
-                        return Ok(E1Output { success: false, stderr: "revoke failed".into(), ..Default::default() });
+                        return Ok(E1Output {
+                            success: false,
+                            stderr: "revoke failed".into(),
+                            ..Default::default()
+                        });
                     }
                     let _ = std::fs::remove_file(auth_config_path(dir));
-                    return Ok(E1Output { success: true, ..Default::default() });
+                    return Ok(E1Output {
+                        success: true,
+                        ..Default::default()
+                    });
                 }
                 E1Command::Login { .. } => {
                     self.other.lock().unwrap().push(cmd.clone());
-                    write_state(dir, "LOGIN-TOKEN", Utc::now() + chrono::Duration::hours(1), Some("R0"));
-                    return Ok(E1Output { success: true, ..Default::default() });
+                    write_state(
+                        dir,
+                        "LOGIN-TOKEN",
+                        Utc::now() + chrono::Duration::hours(1),
+                        Some("R0"),
+                    );
+                    return Ok(E1Output {
+                        success: true,
+                        ..Default::default()
+                    });
                 }
                 E1Command::Version => {
-                    return Ok(E1Output { success: true, stdout: b"4.177.0\n".to_vec(), ..Default::default() });
+                    return Ok(E1Output {
+                        success: true,
+                        stdout: b"4.177.0\n".to_vec(),
+                        ..Default::default()
+                    });
                 }
             }
             self.calls.fetch_add(1, Ordering::SeqCst);
             let not_logged_in = E1Output {
                 success: false,
                 stdout: Vec::new(),
-                stderr: "✘ [ERROR] Not logged in. Please run `wrangler login` to authenticate.".into(),
+                stderr: "✘ [ERROR] Not logged in. Please run `wrangler login` to authenticate."
+                    .into(),
             };
-            let Some(t) = read_auth_config(dir) else { return Ok(not_logged_in) };
-            let Some(token) = t.get("oauth_token").and_then(|v| v.as_str()).map(str::to_string) else {
+            let Some(t) = read_auth_config(dir) else {
+                return Ok(not_logged_in);
+            };
+            let Some(token) = t
+                .get("oauth_token")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+            else {
                 return Ok(not_logged_in);
             };
             let exp = read_expiration(dir).unwrap_or_else(Utc::now);
             let token = if Utc::now() >= exp {
-                let refresh = t.get("refresh_token").and_then(|v| v.as_str()).map(str::to_string);
-                let Some(refresh) = refresh else { return Ok(not_logged_in) };
+                let refresh = t
+                    .get("refresh_token")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let Some(refresh) = refresh else {
+                    return Ok(not_logged_in);
+                };
                 match *self.refresh.lock().unwrap() {
                     Refresh::Fail => return Ok(not_logged_in),
                     Refresh::Ok { ttl_secs } => {
                         let n = format!("{token}+r");
-                        write_state(dir, &n, Utc::now() + chrono::Duration::seconds(ttl_secs), Some(&format!("{refresh}+")));
+                        write_state(
+                            dir,
+                            &n,
+                            Utc::now() + chrono::Duration::seconds(ttl_secs),
+                            Some(&format!("{refresh}+")),
+                        );
                         n
                     }
                     Refresh::SameToken { ttl_secs } => {
-                        write_state(dir, &token, Utc::now() + chrono::Duration::seconds(ttl_secs), Some(&refresh));
+                        write_state(
+                            dir,
+                            &token,
+                            Utc::now() + chrono::Duration::seconds(ttl_secs),
+                            Some(&refresh),
+                        );
                         token
                     }
                 }
@@ -392,7 +458,8 @@ pub(crate) mod test_support {
             let ty = *self.json_type.lock().unwrap();
             Ok(E1Output {
                 success: true,
-                stdout: format!("{{\n    \"type\": \"{ty}\",\n    \"token\": \"{token}\"\n}}\n").into_bytes(),
+                stdout: format!("{{\n    \"type\": \"{ty}\",\n    \"token\": \"{token}\"\n}}\n")
+                    .into_bytes(),
                 stderr: String::new(),
             })
         }
@@ -420,8 +487,14 @@ mod tests {
         let (id, dir) = acct();
         write_state(&dir, "T1", hours(1), Some("R"));
         let w = FakeWrangler::new(Refresh::Fail);
-        assert_eq!(access_token(&id, &dir, w.as_ref(), Utc::now).await.unwrap(), "T1");
-        assert_eq!(access_token(&id, &dir, w.as_ref(), Utc::now).await.unwrap(), "T1");
+        assert_eq!(
+            access_token(&id, &dir, w.as_ref(), Utc::now).await.unwrap(),
+            "T1"
+        );
+        assert_eq!(
+            access_token(&id, &dir, w.as_ref(), Utc::now).await.unwrap(),
+            "T1"
+        );
         assert_eq!(w.auth_calls(), 1, "second call served from cache");
         invalidate(&id);
         assert!(!is_cached(&id));
@@ -433,7 +506,12 @@ mod tests {
     #[tokio::test]
     async fn near_expiry_forces_a_refresh() {
         let (id, dir) = acct();
-        write_state(&dir, "T1", Utc::now() + chrono::Duration::minutes(2), Some("R"));
+        write_state(
+            &dir,
+            "T1",
+            Utc::now() + chrono::Duration::minutes(2),
+            Some("R"),
+        );
         let w = FakeWrangler::new(Refresh::Ok { ttl_secs: 3600 });
         let t = access_token(&id, &dir, w.as_ref(), Utc::now).await.unwrap();
         assert_eq!(t, "T1+r");
@@ -442,7 +520,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let m = std::fs::metadata(auth_config_path(&dir)).unwrap().permissions().mode() & 0o777;
+            let m = std::fs::metadata(auth_config_path(&dir))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(m, 0o600);
         }
         let _ = std::fs::remove_dir_all(dir);
@@ -451,9 +533,17 @@ mod tests {
     #[tokio::test]
     async fn unchanged_token_with_new_expiry_is_valid() {
         let (id, dir) = acct();
-        write_state(&dir, "SAME", Utc::now() + chrono::Duration::minutes(1), Some("R"));
+        write_state(
+            &dir,
+            "SAME",
+            Utc::now() + chrono::Duration::minutes(1),
+            Some("R"),
+        );
         let w = FakeWrangler::new(Refresh::SameToken { ttl_secs: 3600 });
-        assert_eq!(access_token(&id, &dir, w.as_ref(), Utc::now).await.unwrap(), "SAME");
+        assert_eq!(
+            access_token(&id, &dir, w.as_ref(), Utc::now).await.unwrap(),
+            "SAME"
+        );
         assert!(is_cached(&id));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -462,12 +552,25 @@ mod tests {
     async fn short_ttl_after_refresh() {
         // Server hands out 3 minutes: returned (≥ 60s), cached until expiry - 60s.
         let (id, dir) = acct();
-        write_state(&dir, "T", Utc::now() + chrono::Duration::minutes(1), Some("R"));
+        write_state(
+            &dir,
+            "T",
+            Utc::now() + chrono::Duration::minutes(1),
+            Some("R"),
+        );
         let w = FakeWrangler::new(Refresh::Ok { ttl_secs: 180 });
-        assert_eq!(access_token(&id, &dir, w.as_ref(), Utc::now).await.unwrap(), "T+r");
+        assert_eq!(
+            access_token(&id, &dir, w.as_ref(), Utc::now).await.unwrap(),
+            "T+r"
+        );
         // 30s: refused.
         let (id2, dir2) = acct();
-        write_state(&dir2, "T", Utc::now() + chrono::Duration::minutes(1), Some("R"));
+        write_state(
+            &dir2,
+            "T",
+            Utc::now() + chrono::Duration::minutes(1),
+            Some("R"),
+        );
         let w2 = FakeWrangler::new(Refresh::Ok { ttl_secs: 30 });
         assert_eq!(
             access_token(&id2, &dir2, w2.as_ref(), Utc::now).await,
@@ -493,7 +596,12 @@ mod tests {
         let back = read_expiration(&dir).unwrap();
         assert!((back - exp).num_seconds().abs() <= 1, "{back} vs {exp}");
         // Already expired + refresh rejected on the first call.
-        write_state(&dir, "T", Utc::now() - chrono::Duration::minutes(1), Some("R"));
+        write_state(
+            &dir,
+            "T",
+            Utc::now() - chrono::Duration::minutes(1),
+            Some("R"),
+        );
         assert_eq!(
             access_token(&id, &dir, w.as_ref(), Utc::now).await,
             Err(CfTokenError::RefreshFailed)
@@ -518,7 +626,11 @@ mod tests {
         );
         // Unreadable expiry → wrangler error, not cached.
         *w.json_type.lock().unwrap() = "oauth";
-        std::fs::write(auth_config_path(&dir), "oauth_token = \"T\"\nrefresh_token = \"R\"\n").unwrap();
+        std::fs::write(
+            auth_config_path(&dir),
+            "oauth_token = \"T\"\nrefresh_token = \"R\"\n",
+        )
+        .unwrap();
         assert_eq!(
             access_token(&id, &dir, w.as_ref(), Utc::now).await,
             Err(CfTokenError::WranglerError)
@@ -529,11 +641,26 @@ mod tests {
 
     #[test]
     fn parse_is_strict() {
-        assert_eq!(parse_auth_token(br#"{"type":"oauth","token":"x"}"#), Ok("x".into()));
-        assert_eq!(parse_auth_token(br#"{"type":"api_token","token":"x"}"#), Err(CfTokenError::EnvCredentialLeak));
-        assert_eq!(parse_auth_token(br#"{"type":"api_key","key":"k","email":"e"}"#), Err(CfTokenError::EnvCredentialLeak));
-        assert_eq!(parse_auth_token(b"debug line\n{\"type\":\"oauth\",\"token\":\"x\"}"), Err(CfTokenError::WranglerError));
-        assert_eq!(parse_auth_token(br#"{"type":"oauth","token":""}"#), Err(CfTokenError::WranglerError));
+        assert_eq!(
+            parse_auth_token(br#"{"type":"oauth","token":"x"}"#),
+            Ok("x".into())
+        );
+        assert_eq!(
+            parse_auth_token(br#"{"type":"api_token","token":"x"}"#),
+            Err(CfTokenError::EnvCredentialLeak)
+        );
+        assert_eq!(
+            parse_auth_token(br#"{"type":"api_key","key":"k","email":"e"}"#),
+            Err(CfTokenError::EnvCredentialLeak)
+        );
+        assert_eq!(
+            parse_auth_token(b"debug line\n{\"type\":\"oauth\",\"token\":\"x\"}"),
+            Err(CfTokenError::WranglerError)
+        );
+        assert_eq!(
+            parse_auth_token(br#"{"type":"oauth","token":""}"#),
+            Err(CfTokenError::WranglerError)
+        );
         assert_eq!(parse_auth_token(b""), Err(CfTokenError::WranglerError));
     }
 
@@ -541,14 +668,29 @@ mod tests {
     fn classifies_by_file_state() {
         let (_, dir) = acct();
         let now = Utc::now();
-        assert_eq!(classify_failure(&dir, "Not logged in", now), CfTokenError::LoginRequired);
-        assert_eq!(classify_failure(&dir, "✘ Unknown arguments: json, auth, token", now), CfTokenError::Unsupported);
+        assert_eq!(
+            classify_failure(&dir, "Not logged in", now),
+            CfTokenError::LoginRequired
+        );
+        assert_eq!(
+            classify_failure(&dir, "✘ Unknown arguments: json, auth, token", now),
+            CfTokenError::Unsupported
+        );
         write_state(&dir, "T", now - chrono::Duration::minutes(1), Some("R"));
-        assert_eq!(classify_failure(&dir, "Not logged in", now), CfTokenError::RefreshFailed);
+        assert_eq!(
+            classify_failure(&dir, "Not logged in", now),
+            CfTokenError::RefreshFailed
+        );
         write_state(&dir, "T", now + chrono::Duration::hours(1), Some("R"));
-        assert_eq!(classify_failure(&dir, "boom", now), CfTokenError::WranglerError);
+        assert_eq!(
+            classify_failure(&dir, "boom", now),
+            CfTokenError::WranglerError
+        );
         write_state(&dir, "T", now - chrono::Duration::minutes(1), None);
-        assert_eq!(classify_failure(&dir, "Not logged in", now), CfTokenError::LoginRequired);
+        assert_eq!(
+            classify_failure(&dir, "Not logged in", now),
+            CfTokenError::LoginRequired
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -557,14 +699,23 @@ mod tests {
     #[tokio::test]
     async fn concurrent_resolves_are_serialized() {
         let (id, dir) = acct();
-        write_state(&dir, "T", Utc::now() + chrono::Duration::minutes(1), Some("R"));
+        write_state(
+            &dir,
+            "T",
+            Utc::now() + chrono::Duration::minutes(1),
+            Some("R"),
+        );
         let w = FakeWrangler::new(Refresh::Ok { ttl_secs: 3600 });
         let (a, b) = tokio::join!(
             access_token(&id, &dir, w.as_ref(), Utc::now),
             access_token(&id, &dir, w.as_ref(), Utc::now)
         );
         assert_eq!(a.unwrap(), b.unwrap());
-        assert_eq!(w.auth_calls(), 2, "one forced refresh (2 auth token calls), then cache");
+        assert_eq!(
+            w.auth_calls(),
+            2,
+            "one forced refresh (2 auth token calls), then cache"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

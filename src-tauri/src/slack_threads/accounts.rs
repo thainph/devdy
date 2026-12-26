@@ -101,7 +101,11 @@ impl AccountState {
         self.vault(|v| v.tokens()).await
     }
 
-    async fn change(&self, set: Vec<(String, String)>, remove: Vec<String>) -> Result<(), CodedError> {
+    async fn change(
+        &self,
+        set: Vec<(String, String)>,
+        remove: Vec<String>,
+    ) -> Result<(), CodedError> {
         self.vault(move |v| v.change(&set, &remove)).await
     }
 
@@ -160,15 +164,17 @@ pub async fn list_rows(db: &Db) -> Result<Vec<SlackAccount>, sqlx::Error> {
     let rows: Vec<AccountRow> = sqlx::query_as(ROWS_SQL).fetch_all(db).await?;
     Ok(rows
         .into_iter()
-        .map(|(id, team_id, team_name, host, user_name, is_bot)| SlackAccount {
-            id,
-            team_name,
-            host,
-            user_name,
-            is_bot,
-            verified: team_id.is_some(),
-            missing_scopes: None,
-        })
+        .map(
+            |(id, team_id, team_name, host, user_name, is_bot)| SlackAccount {
+                id,
+                team_name,
+                host,
+                user_name,
+                is_bot,
+                verified: team_id.is_some(),
+                missing_scopes: None,
+            },
+        )
         .collect())
 }
 
@@ -214,7 +220,11 @@ async fn delete_row(db: impl sqlx::SqliteExecutor<'_>, id: &str) -> Result<u64, 
 
 impl SlackCtx {
     pub(super) fn client_for(&self, token: &str) -> SlackClient {
-        SlackClient::new(self.http.clone(), self.token_http.clone(), token.to_string())
+        SlackClient::new(
+            self.http.clone(),
+            self.token_http.clone(),
+            token.to_string(),
+        )
     }
 
     // ---- one-time import from the MCP servers ---------------------------------
@@ -383,7 +393,8 @@ impl SlackCtx {
             return Ok(info);
         }
         let info = self.client_for(&src.token).auth_test().await?;
-        self.auth_cache.put(&src.account_id, &src.token, info.clone());
+        self.auth_cache
+            .put(&src.account_id, &src.token, info.clone());
         // The token works whether or not its row could be updated.
         if let Err(e) = self.record_auth(&src.account_id, &src.token, &info).await {
             tracing::info!(event = "slack_account_not_updated", code = %e.code);
@@ -513,9 +524,16 @@ impl SlackCtx {
                 "invalid Slack token format",
             ));
         }
-        let info = self.client_for(token).auth_test().await.map_err(auth_error)?;
+        let info = self
+            .client_for(token)
+            .auth_test()
+            .await
+            .map_err(auth_error)?;
         if info.team_id.is_empty() {
-            return Err(CodedError::new("slack_error", "auth.test named no workspace"));
+            return Err(CodedError::new(
+                "slack_error",
+                "auth.test named no workspace",
+            ));
         }
         // One copied from MCP may turn out to be this workspace.
         self.verify_pending().await;

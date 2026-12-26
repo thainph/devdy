@@ -69,7 +69,11 @@ fn is_jsonl(p: &Path) -> bool {
 fn scan<P: Fn(&Path) -> bool>(root: &Path, pred: &P) -> (u64, u64) {
     let mut bytes = 0u64;
     let mut count = 0u64;
-    for entry in WalkDir::new(root).follow_links(false).into_iter().filter_map(|e| e.ok()) {
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
         if entry.file_type().is_file() && pred(entry.path()) {
             if let Ok(meta) = entry.metadata() {
                 bytes += meta.len();
@@ -110,7 +114,11 @@ fn dedupe_roots(mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
 
 /// Every regular file under `root`, summed per top-level entry.
 fn scan_parts(root: &Path, into: &mut std::collections::BTreeMap<String, (u64, u64)>) {
-    for entry in WalkDir::new(root).follow_links(false).into_iter().filter_map(|e| e.ok()) {
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
         if !entry.file_type().is_file() {
             continue;
         }
@@ -145,9 +153,17 @@ pub async fn get_storage_stats(db: State<'_, Db>) -> Result<StorageStats, String
     .map_err(|e| e.to_string())?;
     let mut parts: Vec<StoragePart> = by_part
         .into_iter()
-        .map(|(name, (size_bytes, file_count))| StoragePart { name, size_bytes, file_count })
+        .map(|(name, (size_bytes, file_count))| StoragePart {
+            name,
+            size_bytes,
+            file_count,
+        })
         .collect();
-    parts.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.name.cmp(&b.name)));
+    parts.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.name.cmp(&b.name))
+    });
     let devdy_bytes = parts.iter().map(|p| p.size_bytes).sum();
     let devdy_files = parts.iter().map(|p| p.file_count).sum();
 
@@ -237,7 +253,10 @@ mod tests {
             PathBuf::from("/b/.devdy"),
             PathBuf::from("/a/.devdy"),
         ]);
-        assert_eq!(roots, vec![PathBuf::from("/a/.devdy"), PathBuf::from("/b/.devdy")]);
+        assert_eq!(
+            roots,
+            vec![PathBuf::from("/a/.devdy"), PathBuf::from("/b/.devdy")]
+        );
     }
 
     #[test]

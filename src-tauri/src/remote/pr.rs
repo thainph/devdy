@@ -19,7 +19,9 @@ use crate::pr_inbox::{self, CachedPrInbox};
 use crate::remote::audit;
 use crate::remote::command::RejectReason;
 use crate::remote::focus::error_code;
-use crate::remote::handler::{accept, command_ack, command_ack_for, reject, send_payload, HandlerCtx};
+use crate::remote::handler::{
+    accept, command_ack, command_ack_for, reject, send_payload, HandlerCtx,
+};
 use crate::remote::protocol::{CmdPayload, GithubAccountWire, PrInboxInfo, StreamPayload};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -106,12 +108,19 @@ pub fn inbox_payload(
             // Reviewed with another of the user's accounts: never in `items`
             // (the phone hides them); their own list lets the web desktop
             // layout show them on request, as the desktop inbox does.
-            let (elsewhere, items): (Vec<_>, Vec<_>) =
-                c.result.items.iter().partition(|i| i.stats.reviewed_elsewhere_by.is_some());
+            let (elsewhere, items): (Vec<_>, Vec<_>) = c
+                .result
+                .items
+                .iter()
+                .partition(|i| i.stats.reviewed_elsewhere_by.is_some());
             (
                 items.into_iter().map(to_wire).collect(),
                 elsewhere.into_iter().map(to_wire).collect(),
-                c.result.errors.iter().map(|e| e.account_label.clone()).collect(),
+                c.result
+                    .errors
+                    .iter()
+                    .map(|e| e.account_label.clone())
+                    .collect(),
                 Some(c.fetched_at),
             )
         }
@@ -140,7 +149,8 @@ pub async fn github_accounts(db: &crate::db::Db) -> Vec<GithubAccountWire> {
             .unwrap_or_default();
     rows.into_iter()
         .map(|(id, label, username)| GithubAccountWire {
-            usable: username.is_some_and(|u| !u.trim().is_empty()) && crate::secrets::has_account_pat(&id),
+            usable: username.is_some_and(|u| !u.trim().is_empty())
+                && crate::secrets::has_account_pat(&id),
             label,
         })
         .collect()
@@ -151,7 +161,12 @@ async fn send_inbox(ctx: &HandlerCtx, refreshing: bool, error: Option<&str>) {
         accounts: github_accounts(&ctx.db).await,
         poll_minutes: Some(pr_inbox::poll_minutes(&ctx.db).await),
     };
-    let payload = inbox_payload(pr_inbox::get_cached_pr_inbox(), refreshing, error.map(str::to_string), extras);
+    let payload = inbox_payload(
+        pr_inbox::get_cached_pr_inbox(),
+        refreshing,
+        error.map(str::to_string),
+        extras,
+    );
     send_payload(ctx, payload).await;
 }
 
@@ -199,7 +214,11 @@ pub fn start_live_pr_inbox(ctx: &Arc<HandlerCtx>) {
             send_inbox(&ctx, false, None).await;
         }
     });
-    let _ = ctx.live_pr.set(LivePrInbox { app: ctx.app.clone(), listener, task: task.abort_handle() });
+    let _ = ctx.live_pr.set(LivePrInbox {
+        app: ctx.app.clone(),
+        listener,
+        task: task.abort_handle(),
+    });
 }
 
 // ---- Dispatch ------------------------------------------------------------------
@@ -268,8 +287,16 @@ async fn finish(ctx: &HandlerCtx, cmd: &CmdPayload, result: PrResult) {
             command_ack(ctx, cmd, false, Some(reason.as_str())).await;
         }
         Err(Failure::Failed(code)) => {
-            audit::audit(&ctx.db, None, Some(&ctx.room_id), None, action, audit::RESULT_REJECTED, Some(&code))
-                .await;
+            audit::audit(
+                &ctx.db,
+                None,
+                Some(&ctx.room_id),
+                None,
+                action,
+                audit::RESULT_REJECTED,
+                Some(&code),
+            )
+            .await;
             command_ack(ctx, cmd, false, Some(&code)).await;
         }
     }
@@ -300,20 +327,26 @@ async fn list(ctx: &Arc<HandlerCtx>, force: bool) -> PrResult {
 
 /// `pr_inbox_set_poll`'s interval: one the desktop offers.
 fn parse_poll(cmd: &CmdPayload) -> Result<u64, RejectReason> {
-    cmd.minutes.filter(|m| POLL_MINUTES_CHOICES.contains(m)).ok_or(RejectReason::Malformed)
+    cmd.minutes
+        .filter(|m| POLL_MINUTES_CHOICES.contains(m))
+        .ok_or(RejectReason::Malformed)
 }
 
 /// Desktop Filter & display → Background check. The poller wakes on the new
 /// interval; the inbox frame carrying it follows.
 async fn set_poll(ctx: &HandlerCtx, cmd: &CmdPayload) -> PrResult {
     let minutes = parse_poll(cmd)?;
-    pr_inbox::set_pr_inbox_poll_minutes(ctx.app.state::<crate::db::Db>(), minutes).await.map_err(failed)?;
+    pr_inbox::set_pr_inbox_poll_minutes(ctx.app.state::<crate::db::Db>(), minutes)
+        .await
+        .map_err(failed)?;
     send_inbox(ctx, pr_inbox::is_refreshing(), None).await;
     Ok(None)
 }
 
 /// `pr_prompt_*`'s prompt: `review` | `rereview`.
-fn parse_prompt_kind(cmd: &CmdPayload) -> Result<(&'static str, pr_inbox::PromptKind), RejectReason> {
+fn parse_prompt_kind(
+    cmd: &CmdPayload,
+) -> Result<(&'static str, pr_inbox::PromptKind), RejectReason> {
     match cmd.prompt_kind.as_deref().map(str::trim) {
         Some("review") => Ok(("review", pr_inbox::PromptKind::Review)),
         Some("rereview") => Ok(("rereview", pr_inbox::PromptKind::Rereview)),
@@ -332,26 +365,36 @@ pub enum PromptChoice {
 /// A `*_prompt_set`'s choice: a non-blank `saved_prompt_id`, else `text`
 /// (required, at most [`MAX_PROMPT_CHARS`]).
 pub fn parse_prompt_choice(cmd: &CmdPayload) -> Result<PromptChoice, RejectReason> {
-    if let Some(id) = cmd.saved_prompt_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+    if let Some(id) = cmd
+        .saved_prompt_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
         if id.len() > crate::remote::data::MAX_ID_LEN {
             return Err(RejectReason::Malformed);
         }
         return Ok(PromptChoice::Saved(id.to_string()));
     }
     match cmd.text.as_deref() {
-        Some(text) if text.chars().count() <= MAX_PROMPT_CHARS => Ok(PromptChoice::Text(text.to_string())),
+        Some(text) if text.chars().count() <= MAX_PROMPT_CHARS => {
+            Ok(PromptChoice::Text(text.to_string()))
+        }
         _ => Err(RejectReason::Malformed),
     }
 }
 
 /// Whether the prompt library (Settings → Prompt Templates) holds `id`.
 pub async fn saved_prompt_exists(db: &crate::db::Db, id: &str) -> bool {
-    let library: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'saved_prompts'")
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten();
-    crate::remote::forwarder::parse_saved_prompts(&library.unwrap_or_default()).iter().any(|p| p.id == id)
+    let library: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = 'saved_prompts'")
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
+    crate::remote::forwarder::parse_saved_prompts(&library.unwrap_or_default())
+        .iter()
+        .any(|p| p.id == id)
 }
 
 /// The `inbox_prompt` frame for an editor.
@@ -364,7 +407,9 @@ pub fn prompt_payload(prompt_kind: &str, config: pr_inbox::PrPromptConfig) -> St
 }
 
 async fn send_prompt(ctx: &HandlerCtx, name: &'static str, kind: pr_inbox::PromptKind) -> PrResult {
-    let config = pr_inbox::get_pr_inbox_prompt_config(ctx.app.state::<crate::db::Db>(), kind).await.map_err(failed)?;
+    let config = pr_inbox::get_pr_inbox_prompt_config(ctx.app.state::<crate::db::Db>(), kind)
+        .await
+        .map_err(failed)?;
     send_payload(ctx, prompt_payload(name, config)).await;
     Ok(None)
 }
@@ -387,11 +432,17 @@ async fn prompt_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> PrResult {
             if !saved_prompt_exists(&ctx.db, &id).await {
                 return Err(RejectReason::NotFound.into());
             }
-            pr_inbox::set_pr_inbox_prompt_id(db(), kind, Some(id)).await.map_err(failed)?;
+            pr_inbox::set_pr_inbox_prompt_id(db(), kind, Some(id))
+                .await
+                .map_err(failed)?;
         }
         PromptChoice::Text(text) => {
-            pr_inbox::set_pr_inbox_prompt_id(db(), kind, None).await.map_err(failed)?;
-            pr_inbox::set_pr_inbox_prompt(db(), kind, text).await.map_err(failed)?;
+            pr_inbox::set_pr_inbox_prompt_id(db(), kind, None)
+                .await
+                .map_err(failed)?;
+            pr_inbox::set_pr_inbox_prompt(db(), kind, text)
+                .await
+                .map_err(failed)?;
         }
     }
     send_prompt(ctx, name, kind).await
@@ -399,7 +450,12 @@ async fn prompt_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> PrResult {
 
 /// The PR a review action names, from the inbox cache.
 fn cached_pr(cmd: &CmdPayload) -> Result<(String, PrInboxItem), Failure> {
-    let key = cmd.item_id.as_deref().map(str::trim).filter(|k| !k.is_empty()).ok_or(RejectReason::Malformed)?;
+    let key = cmd
+        .item_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .ok_or(RejectReason::Malformed)?;
     let item = pr_inbox::cached_item(key).ok_or(RejectReason::NotFound)?;
     Ok((pr_inbox::pr_key(&item), item))
 }
@@ -416,7 +472,9 @@ struct Claim(String);
 
 impl Claim {
     fn take(key: &str) -> Result<Claim, Failure> {
-        let mut set = in_flight().lock().map_err(|_| Failure::Failed("failed".into()))?;
+        let mut set = in_flight()
+            .lock()
+            .map_err(|_| Failure::Failed("failed".into()))?;
         if !set.insert(key.to_string()) {
             return Err(Failure::Failed("busy".into()));
         }
@@ -443,12 +501,16 @@ async fn run_status(ctx: &HandlerCtx, run_id: &str) -> Result<Option<String>, Fa
 /// The session title the desktop gives an inbox review: `PR #N · @author · title`.
 pub fn review_title(item: &PrInboxItem) -> String {
     let author = (!item.author_login.is_empty()).then(|| format!("@{}", item.author_login));
-    [Some(format!("PR #{}", item.number)), author, Some(item.title.trim().to_string())]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ")
+    [
+        Some(format!("PR #{}", item.number)),
+        author,
+        Some(item.title.trim().to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ")
 }
 
 /// Desktop "Review": fetch the PR into a review run and launch it as a
@@ -540,7 +602,14 @@ async fn review_again(ctx: &HandlerCtx, cmd: &CmdPayload) -> PrResult {
         resume_permission_mode: None,
     };
     crate::remote::handler::send_delivered(
-        crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await,
+        crate::commands::runs::send_user_message_inner(
+            &ctx.app,
+            &ctx.db,
+            &ctx.registry,
+            payload,
+            true,
+        )
+        .await,
     )
     .map_err(failed)?;
     pr_inbox::link_run(&ctx.app, &key, &run_id);
@@ -594,7 +663,13 @@ pub fn my_prs_payload(
         ),
         None => (Vec::new(), Vec::new(), None),
     };
-    StreamPayload::MyPrs { items, fetched_at, refreshing, failed_accounts, error }
+    StreamPayload::MyPrs {
+        items,
+        fetched_at,
+        refreshing,
+        failed_accounts,
+        error,
+    }
 }
 
 async fn send_my_prs(ctx: &HandlerCtx, refreshing: bool, error: Option<&str>) {
@@ -636,7 +711,11 @@ fn make_live_my_prs(ctx: &Arc<HandlerCtx>) -> LiveMyPrs {
             send_my_prs(&ctx, false, None).await;
         }
     });
-    LiveMyPrs { app: ctx.app.clone(), listener, task: task.abort_handle() }
+    LiveMyPrs {
+        app: ctx.app.clone(),
+        listener,
+        task: task.abort_handle(),
+    }
 }
 
 /// Start the live-push listener the first time `my_prs_list` or
@@ -718,15 +797,25 @@ mod tests {
         for hidden in ["account_id", "repo_id"] {
             assert!(v.get(hidden).is_none(), "{hidden} must stay on the Host");
         }
-        assert!(v["reviewer_accounts"].is_array(), "reviewer_accounts sent as G12 field");
-        assert!(v["requested_reviewers"].is_array(), "requested_reviewers sent as G12 field");
+        assert!(
+            v["reviewer_accounts"].is_array(),
+            "reviewer_accounts sent as G12 field"
+        );
+        assert!(
+            v["requested_reviewers"].is_array(),
+            "requested_reviewers sent as G12 field"
+        );
         assert!(v.get("existing_run_id").is_none(), "None is left out");
     }
 
     #[test]
     fn inbox_payload_shapes() {
-        let v = serde_json::to_value(inbox_payload(None, true, None, InboxExtras::default())).unwrap();
-        assert_eq!(v, json!({ "kind": "pr_inbox", "items": [], "refreshing": true }));
+        let v =
+            serde_json::to_value(inbox_payload(None, true, None, InboxExtras::default())).unwrap();
+        assert_eq!(
+            v,
+            json!({ "kind": "pr_inbox", "items": [], "refreshing": true })
+        );
 
         let cached = CachedPrInbox {
             result: PrInboxResult {
@@ -741,10 +830,19 @@ mod tests {
             fetched_at: "2026-11-16T01:00:00Z".into(),
         };
         let extras = InboxExtras {
-            accounts: vec![GithubAccountWire { label: "work".into(), usable: true }],
+            accounts: vec![GithubAccountWire {
+                label: "work".into(),
+                usable: true,
+            }],
             poll_minutes: Some(5),
         };
-        let v = serde_json::to_value(inbox_payload(Some(cached), false, Some("refresh_failed".into()), extras)).unwrap();
+        let v = serde_json::to_value(inbox_payload(
+            Some(cached),
+            false,
+            Some("refresh_failed".into()),
+            extras,
+        ))
+        .unwrap();
         assert_eq!(v["accounts"], json!([{ "label": "work", "usable": true }]));
         assert_eq!(v["poll_minutes"], 5);
         assert_eq!(v["items"][0]["number"], 42);
@@ -762,18 +860,34 @@ mod tests {
         elsewhere.number = 43;
         elsewhere.stats.reviewed_elsewhere_by = Some("personal".into());
         let cached = CachedPrInbox {
-            result: PrInboxResult { items: vec![item(), elsewhere], errors: Vec::new(), fetched_accounts: Vec::new() },
+            result: PrInboxResult {
+                items: vec![item(), elsewhere],
+                errors: Vec::new(),
+                fetched_accounts: Vec::new(),
+            },
             fetched_at: "2026-11-16T01:00:00Z".into(),
         };
-        let v = serde_json::to_value(inbox_payload(Some(cached), false, None, InboxExtras::default())).unwrap();
+        let v = serde_json::to_value(inbox_payload(
+            Some(cached),
+            false,
+            None,
+            InboxExtras::default(),
+        ))
+        .unwrap();
         // The phone's list is unchanged: only the PR still waiting on this account.
         assert_eq!(v["items"].as_array().unwrap().len(), 1);
         assert_eq!(v["items"][0]["number"], 42);
         assert_eq!(v["reviewed_elsewhere"].as_array().unwrap().len(), 1);
         assert_eq!(v["reviewed_elsewhere"][0]["number"], 43);
-        assert_eq!(v["reviewed_elsewhere"][0]["reviewed_elsewhere_by"], "personal");
+        assert_eq!(
+            v["reviewed_elsewhere"][0]["reviewed_elsewhere_by"],
+            "personal"
+        );
         for hidden in ["account_id", "repo_id"] {
-            assert!(v["reviewed_elsewhere"][0].get(hidden).is_none(), "{hidden} must stay on the Host");
+            assert!(
+                v["reviewed_elsewhere"][0].get(hidden).is_none(),
+                "{hidden} must stay on the Host"
+            );
         }
     }
 
@@ -811,7 +925,10 @@ mod tests {
 
     #[test]
     fn prompt_kind_is_review_or_rereview() {
-        let k = |v| parse_prompt_kind(&cmd(json!({ "action": "pr_prompt_get", "prompt_kind": v }))).map(|(n, _)| n);
+        let k = |v| {
+            parse_prompt_kind(&cmd(json!({ "action": "pr_prompt_get", "prompt_kind": v })))
+                .map(|(n, _)| n)
+        };
         assert_eq!(k(json!("review")).ok(), Some("review"));
         assert_eq!(k(json!("rereview")).ok(), Some("rereview"));
         for bad in [json!("check"), json!("Review"), json!(""), json!(null)] {
@@ -822,16 +939,29 @@ mod tests {
     #[test]
     fn prompt_choice_is_a_saved_id_or_bounded_text() {
         let c = |v| parse_prompt_choice(&cmd(v));
-        assert_eq!(c(json!({ "action": "pr_prompt_set", "saved_prompt_id": " p1 " })).ok(), Some(PromptChoice::Saved("p1".into())));
+        assert_eq!(
+            c(json!({ "action": "pr_prompt_set", "saved_prompt_id": " p1 " })).ok(),
+            Some(PromptChoice::Saved("p1".into()))
+        );
         // A blank id means the custom text; blank text resets to the default.
         assert_eq!(
-            c(json!({ "action": "pr_prompt_set", "saved_prompt_id": " ", "text": "Review it" })).ok(),
+            c(json!({ "action": "pr_prompt_set", "saved_prompt_id": " ", "text": "Review it" }))
+                .ok(),
             Some(PromptChoice::Text("Review it".into()))
         );
-        assert_eq!(c(json!({ "action": "pr_prompt_set", "text": "" })).ok(), Some(PromptChoice::Text(String::new())));
-        assert!(c(json!({ "action": "pr_prompt_set" })).is_err(), "nothing to save");
+        assert_eq!(
+            c(json!({ "action": "pr_prompt_set", "text": "" })).ok(),
+            Some(PromptChoice::Text(String::new()))
+        );
+        assert!(
+            c(json!({ "action": "pr_prompt_set" })).is_err(),
+            "nothing to save"
+        );
         let long = "x".repeat(MAX_PROMPT_CHARS + 1);
-        assert!(c(json!({ "action": "pr_prompt_set", "text": long })).is_err(), "too long");
+        assert!(
+            c(json!({ "action": "pr_prompt_set", "text": long })).is_err(),
+            "too long"
+        );
         let long_id = "x".repeat(crate::remote::data::MAX_ID_LEN + 1);
         assert!(c(json!({ "action": "pr_prompt_set", "saved_prompt_id": long_id })).is_err());
     }
@@ -840,17 +970,26 @@ mod tests {
     fn prompt_payload_shape() {
         let v = serde_json::to_value(prompt_payload(
             "rereview",
-            pr_inbox::PrPromptConfig { saved_prompt_id: None, prompt: "Again".into() },
+            pr_inbox::PrPromptConfig {
+                saved_prompt_id: None,
+                prompt: "Again".into(),
+            },
         ))
         .unwrap();
-        assert_eq!(v, json!({ "kind": "inbox_prompt", "prompt_kind": "rereview", "prompt": "Again" }));
+        assert_eq!(
+            v,
+            json!({ "kind": "inbox_prompt", "prompt_kind": "rereview", "prompt": "Again" })
+        );
     }
 
     #[test]
     fn one_start_per_pr_at_a_time() {
         let first = Claim::take("acme/web#7").ok().expect("free");
         assert!(matches!(Claim::take("acme/web#7"), Err(Failure::Failed(c)) if c == "busy"));
-        assert!(Claim::take("acme/web#8").is_ok(), "another PR is independent");
+        assert!(
+            Claim::take("acme/web#8").is_ok(),
+            "another PR is independent"
+        );
         drop(first);
         assert!(Claim::take("acme/web#7").is_ok(), "released on drop");
     }
@@ -910,7 +1049,12 @@ mod tests {
             }],
             fetched_at: "2026-11-16T01:00:00Z".into(),
         };
-        let v = serde_json::to_value(my_prs_payload(Some(cached), false, Some("refresh_failed".into()))).unwrap();
+        let v = serde_json::to_value(my_prs_payload(
+            Some(cached),
+            false,
+            Some("refresh_failed".into()),
+        ))
+        .unwrap();
         assert_eq!(v["kind"], "my_prs");
         assert_eq!(v["items"][0]["key"], "acme/web#1");
         assert_eq!(v["items"][0]["number"], 1);
@@ -920,8 +1064,14 @@ mod tests {
         assert_eq!(v["error"], "refresh_failed");
         assert!(!v["refreshing"].as_bool().unwrap_or(true));
         // Provider error text must never leave the Host.
-        assert!(!v.to_string().contains("Bad credentials"), "provider error text must not leak");
-        assert!(!v.to_string().contains("secret token"), "secret text must not leak");
+        assert!(
+            !v.to_string().contains("Bad credentials"),
+            "provider error text must not leak"
+        );
+        assert!(
+            !v.to_string().contains("secret token"),
+            "secret text must not leak"
+        );
     }
 
     #[test]
@@ -949,9 +1099,15 @@ mod tests {
         let items: Vec<_> = (0..count).map(|_| item_with_threads.clone()).collect();
         let capped = cap_my_prs_items(items);
         let bytes = serde_json::to_vec(&capped).unwrap().len();
-        assert!(bytes <= MY_PRS_PAYLOAD_WARN_BYTES, "capped items must fit: {bytes} > {MY_PRS_PAYLOAD_WARN_BYTES}");
+        assert!(
+            bytes <= MY_PRS_PAYLOAD_WARN_BYTES,
+            "capped items must fit: {bytes} > {MY_PRS_PAYLOAD_WARN_BYTES}"
+        );
         // Threads are stripped on overflow.
-        assert!(capped.iter().any(|i| i.threads.is_empty()), "some threads should be stripped");
+        assert!(
+            capped.iter().any(|i| i.threads.is_empty()),
+            "some threads should be stripped"
+        );
     }
 
     /// Even after clearing every thread the payload may still exceed the soft
@@ -979,12 +1135,18 @@ mod tests {
         // cap_my_prs_items finds nothing to strip (no threads) but must still
         // return all items without panicking.
         let capped = cap_my_prs_items(items);
-        assert_eq!(capped.len(), count, "no PRs lost: soft-target cap never drops items");
+        assert_eq!(
+            capped.len(),
+            count,
+            "no PRs lost: soft-target cap never drops items"
+        );
     }
 
     #[test]
     fn my_prs_actions_in_allow_list_and_pr_gated() {
-        use crate::remote::command::{is_allowed_action, is_pr_action, pr_action_permitted, is_read_only_action};
+        use crate::remote::command::{
+            is_allowed_action, is_pr_action, is_read_only_action, pr_action_permitted,
+        };
         for a in ["my_prs_list", "my_prs_refresh"] {
             assert!(is_allowed_action(a), "{a} must be allow-listed");
             assert!(is_pr_action(a), "{a} must be a PR action");
@@ -992,7 +1154,13 @@ mod tests {
             assert!(pr_action_permitted(a, true));
         }
         // my_prs_list is a read; my_prs_refresh is a command.
-        assert!(is_read_only_action("my_prs_list"), "my_prs_list only reads the cache");
-        assert!(!is_read_only_action("my_prs_refresh"), "my_prs_refresh triggers a fetch");
+        assert!(
+            is_read_only_action("my_prs_list"),
+            "my_prs_list only reads the cache"
+        );
+        assert!(
+            !is_read_only_action("my_prs_refresh"),
+            "my_prs_refresh triggers a fetch"
+        );
     }
 }

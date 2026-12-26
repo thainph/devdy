@@ -151,7 +151,9 @@ const BLOCKED_EXTS: [&str; 11] = [
 ];
 
 /// Config formats a `credentials.<ext>` file is refused in.
-const CREDENTIAL_EXTS: [&str; 9] = ["json", "yml", "yaml", "toml", "ini", "xml", "txt", "cfg", "conf"];
+const CREDENTIAL_EXTS: [&str; 9] = [
+    "json", "yml", "yaml", "toml", "ini", "xml", "txt", "cfg", "conf",
+];
 
 /// Private SSH key names (`id_rsa`, `id_ed25519.pub` is harmless but the
 /// pattern is kept simple and strict).
@@ -177,14 +179,18 @@ pub fn is_blocked_name(name: &str) -> bool {
             return true;
         }
     }
-    if BLOCKED_PREFIXES.iter().any(|p| n.starts_with(p)) || BLOCKED_SUFFIXES.iter().any(|s| n.ends_with(s)) {
+    if BLOCKED_PREFIXES.iter().any(|p| n.starts_with(p))
+        || BLOCKED_SUFFIXES.iter().any(|s| n.ends_with(s))
+    {
         return true;
     }
     // App Store Connect API keys, cloud service-account keys, OAuth client /
     // token files (`credentials-prod.json`).
     if (n.starts_with("authkey_") && n.ends_with(".p8"))
         || (n.ends_with(".json")
-            && (n.starts_with("credentials") || n.contains("service-account") || n.contains("service_account")))
+            && (n.starts_with("credentials")
+                || n.contains("service-account")
+                || n.contains("service_account")))
     {
         return true;
     }
@@ -318,7 +324,10 @@ fn open_real(path: &Path) -> Result<(std::fs::File, PathBuf), ReadError> {
 /// its last component is not a (dangling) link. Otherwise `Outside`, so a
 /// link inside the project can't be used to probe what exists beyond it.
 fn missing_or_outside(path: &Path, roots: &[PathBuf]) -> ReadError {
-    if path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+    if path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
         return ReadError::Outside;
     }
     let inside = path
@@ -365,7 +374,10 @@ pub fn resolve_confined(roots: &[PathBuf], requested: &str) -> Result<Resolved, 
         .iter()
         .filter_map(|r| r.canonicalize().ok().map(|c| (r, c)))
         .collect();
-    let lexical: Vec<&Path> = pairs.iter().flat_map(|(r, c)| [r.as_path(), c.as_path()]).collect();
+    let lexical: Vec<&Path> = pairs
+        .iter()
+        .flat_map(|(r, c)| [r.as_path(), c.as_path()])
+        .collect();
     let roots: Vec<PathBuf> = pairs.iter().map(|(_, c)| c.clone()).collect();
     let base = roots.first().ok_or(ReadError::NotFound)?;
 
@@ -564,7 +576,10 @@ async fn run_roots(ctx: &HandlerCtx, run_id: &str) -> Vec<PathBuf> {
 /// Controller that browses everything (`multi_run`) and has the data screens
 /// (notes / todos are where such links live): a session pinned to one run must
 /// not read another project's files.
-async fn project_scope_roots(ctx: &HandlerCtx, project_id: &str) -> Result<Vec<PathBuf>, RejectReason> {
+async fn project_scope_roots(
+    ctx: &HandlerCtx,
+    project_id: &str,
+) -> Result<Vec<PathBuf>, RejectReason> {
     if !ctx.multi_run || !ctx.data {
         return Err(RejectReason::NotAllowed);
     }
@@ -575,7 +590,9 @@ async fn project_scope_roots(ctx: &HandlerCtx, project_id: &str) -> Result<Vec<P
         .await
         .ok()
         .flatten();
-    let path = path.filter(|p| !p.trim().is_empty()).ok_or(RejectReason::NotFound)?;
+    let path = path
+        .filter(|p| !p.trim().is_empty())
+        .ok_or(RejectReason::NotFound)?;
     let home = crate::remote::projects_admin::home_dir().map_err(|_| RejectReason::NotAllowed)?;
     project_scope_root(Path::new(&path), &home).map(|root| vec![root])
 }
@@ -585,12 +602,16 @@ async fn project_scope_roots(ctx: &HandlerCtx, project_id: &str) -> Result<Vec<P
 /// — inside home, holding a git repository (itself or a direct subfolder), not hidden, not under `~/Library` or a
 /// tool's config folder ([`crate::remote::projects_admin::check_project_folder`]).
 pub fn project_scope_root(path: &Path, home: &Path) -> Result<PathBuf, RejectReason> {
-    crate::remote::projects_admin::check_project_folder(path, home).map_err(|_| RejectReason::NotAllowed)
+    crate::remote::projects_admin::check_project_folder(path, home)
+        .map_err(|_| RejectReason::NotAllowed)
 }
 
 /// Open and confine `requested`, refuse it if git-ignored, then read the same
 /// handle. Returns the relative path, the body and the file size.
-async fn read_confined(roots: Vec<PathBuf>, requested: String) -> Result<(String, Body, u64), ReadError> {
+async fn read_confined(
+    roots: Vec<PathBuf>,
+    requested: String,
+) -> Result<(String, Body, u64), ReadError> {
     let r = tokio::task::spawn_blocking(move || resolve_confined(&roots, &requested))
         .await
         .unwrap_or(Err(ReadError::Failed))?;
@@ -617,7 +638,10 @@ pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
     // A note / todo's relative link (host feature `items_v2`): no run, the
     // item's project root.
     let project_scope = cmd.run_id.as_deref().is_none_or(|r| r.trim().is_empty())
-        && cmd.project_id.as_deref().is_some_and(|p| !p.trim().is_empty());
+        && cmd
+            .project_id
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
     let (run_id, roots) = if project_scope {
         match project_scope_roots(ctx, cmd.project_id.as_deref().unwrap_or("")).await {
             Ok(roots) => (String::new(), roots),
@@ -680,7 +704,15 @@ pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
     };
     send_payload(ctx, payload).await;
     match failed {
-        None => accept(ctx, action, Some(run_id.as_str()).filter(|r| !r.is_empty()), None).await,
+        None => {
+            accept(
+                ctx,
+                action,
+                Some(run_id.as_str()).filter(|r| !r.is_empty()),
+                None,
+            )
+            .await
+        }
         Some(code) => {
             audit::audit(
                 &ctx.db,
@@ -1072,13 +1104,25 @@ mod tests {
                 p.display()
             );
         }
-        assert_eq!(resolve_confined(&t.roots(), "/no/such/dir/file"), Err(ReadError::Outside));
+        assert_eq!(
+            resolve_confined(&t.roots(), "/no/such/dir/file"),
+            Err(ReadError::Outside)
+        );
         // A secret-looking name outside is just as outside.
-        assert_eq!(resolve_confined(&t.roots(), "/no/such/.ssh/id_rsa"), Err(ReadError::Outside));
+        assert_eq!(
+            resolve_confined(&t.roots(), "/no/such/.ssh/id_rsa"),
+            Err(ReadError::Outside)
+        );
         // Missing inside the project, by relative or absolute path (as given
         // or canonical): still `not_found`.
-        assert_eq!(resolve_confined(&t.roots(), "src/missing.rs"), Err(ReadError::NotFound));
-        assert_eq!(resolve_confined(&t.roots(), "nodir/missing.rs"), Err(ReadError::NotFound));
+        assert_eq!(
+            resolve_confined(&t.roots(), "src/missing.rs"),
+            Err(ReadError::NotFound)
+        );
+        assert_eq!(
+            resolve_confined(&t.roots(), "nodir/missing.rs"),
+            Err(ReadError::NotFound)
+        );
         for root in [t.root(), t.root().canonicalize().unwrap()] {
             let abs = root.join("src/missing.rs");
             assert_eq!(
@@ -1098,9 +1142,22 @@ mod tests {
         use std::os::unix::fs::symlink;
         let t = Tree::new("probe-link");
         symlink(t.base.join("outside"), t.root().join("outdir")).unwrap();
-        symlink(t.base.join("outside/gone.txt"), t.root().join("dangling.txt")).unwrap();
-        for p in ["outdir/secret.txt", "outdir/nothing.txt", "outdir/a/b.txt", "dangling.txt"] {
-            assert_eq!(resolve_confined(&t.roots(), p), Err(ReadError::Outside), "{p}");
+        symlink(
+            t.base.join("outside/gone.txt"),
+            t.root().join("dangling.txt"),
+        )
+        .unwrap();
+        for p in [
+            "outdir/secret.txt",
+            "outdir/nothing.txt",
+            "outdir/a/b.txt",
+            "dangling.txt",
+        ] {
+            assert_eq!(
+                resolve_confined(&t.roots(), p),
+                Err(ReadError::Outside),
+                "{p}"
+            );
         }
     }
 
@@ -1108,8 +1165,15 @@ mod tests {
     #[test]
     fn hard_linked_files_are_refused() {
         let t = Tree::new("hardlink");
-        fs::hard_link(t.base.join("outside/secret.txt"), t.root().join("innocent.txt")).unwrap();
-        assert_eq!(resolve_confined(&t.roots(), "innocent.txt"), Err(ReadError::Blocked));
+        fs::hard_link(
+            t.base.join("outside/secret.txt"),
+            t.root().join("innocent.txt"),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_confined(&t.roots(), "innocent.txt"),
+            Err(ReadError::Blocked)
+        );
         assert!(resolve_confined(&t.roots(), "src/main.rs").is_ok());
     }
 
@@ -1120,7 +1184,10 @@ mod tests {
         let t = Tree::new("handle");
         // A final-component link out of the root.
         symlink(t.base.join("outside/secret.txt"), t.root().join("out.txt")).unwrap();
-        assert_eq!(resolve_confined(&t.roots(), "out.txt"), Err(ReadError::Outside));
+        assert_eq!(
+            resolve_confined(&t.roots(), "out.txt"),
+            Err(ReadError::Outside)
+        );
         // An intermediate directory link out of the root (O_NOFOLLOW alone
         // would not see it; the handle's real path does).
         symlink(t.base.join("outside"), t.root().join("src/escape")).unwrap();
@@ -1137,7 +1204,11 @@ mod tests {
         // The body comes from the handle: replacing the path afterwards (by a
         // link to the secret) does not change what is read.
         fs::remove_file(t.root().join("src/main.rs")).unwrap();
-        symlink(t.base.join("outside/secret.txt"), t.root().join("src/main.rs")).unwrap();
+        symlink(
+            t.base.join("outside/secret.txt"),
+            t.root().join("src/main.rs"),
+        )
+        .unwrap();
         match read_body(&r.file, &r.abs).unwrap().0 {
             Body::Text { content, .. } => assert_eq!(content, "fn main() {}\n"),
             other => panic!("{other:?}"),
@@ -1177,26 +1248,62 @@ mod tests {
             return;
         }
         fs::create_dir_all(root.join("certs")).unwrap();
-        for f in [".env", ".env.local", "certs/tls.pem", "certs/tls.key", "id_work", "credentials", "credentials.yml"] {
+        for f in [
+            ".env",
+            ".env.local",
+            "certs/tls.pem",
+            "certs/tls.key",
+            "id_work",
+            "credentials",
+            "credentials.yml",
+        ] {
             fs::write(root.join(f), "SECRET").unwrap();
             assert!(git(&root, &["add", "-f", f]), "{f}");
-            assert_eq!(check_not_ignored(&root, f).await, Ok(()), "{f} is tracked, git says fine");
-            assert_eq!(read_confined(vec![root.clone()], f.into()).await, Err(ReadError::Blocked), "{f}");
+            assert_eq!(
+                check_not_ignored(&root, f).await,
+                Ok(()),
+                "{f} is tracked, git says fine"
+            );
+            assert_eq!(
+                read_confined(vec![root.clone()], f.into()).await,
+                Err(ReadError::Blocked),
+                "{f}"
+            );
         }
     }
 
     #[test]
     fn project_scoped_reads_only_use_folders_a_controller_could_add() {
         let home = std::env::temp_dir().join(format!("devdy-files-home-{}", uuid::Uuid::new_v4()));
-        for d in ["work/app/.git", "work/plain", "Library/Stuff/.git", ".config/x/.git", "work/.secret/.git"] {
+        for d in [
+            "work/app/.git",
+            "work/plain",
+            "Library/Stuff/.git",
+            ".config/x/.git",
+            "work/.secret/.git",
+        ] {
             fs::create_dir_all(home.join(d)).unwrap();
         }
         let app = home.join("work/app").canonicalize().unwrap();
         assert_eq!(project_scope_root(&home.join("work/app"), &home), Ok(app));
-        for bad in ["work/plain", "Library/Stuff", ".config/x", "work/.secret", "", "missing"] {
-            assert_eq!(project_scope_root(&home.join(bad), &home), Err(RejectReason::NotAllowed), "{bad:?}");
+        for bad in [
+            "work/plain",
+            "Library/Stuff",
+            ".config/x",
+            "work/.secret",
+            "",
+            "missing",
+        ] {
+            assert_eq!(
+                project_scope_root(&home.join(bad), &home),
+                Err(RejectReason::NotAllowed),
+                "{bad:?}"
+            );
         }
-        assert_eq!(project_scope_root(Path::new("/"), &home), Err(RejectReason::NotAllowed));
+        assert_eq!(
+            project_scope_root(Path::new("/"), &home),
+            Err(RejectReason::NotAllowed)
+        );
         let _ = fs::remove_dir_all(home);
     }
 
@@ -1214,17 +1321,31 @@ mod tests {
     fn only_not_ignored_or_no_repository_is_allowed() {
         assert_eq!(ignore_verdict(Some(1), ""), Ok(()));
         assert_eq!(
-            ignore_verdict(Some(128), "fatal: not a git repository (or any of the parent directories): .git\n"),
+            ignore_verdict(
+                Some(128),
+                "fatal: not a git repository (or any of the parent directories): .git\n"
+            ),
             Ok(())
         );
-        assert_eq!(ignore_verdict(Some(0), ""), Err(ReadError::Blocked), "ignored");
+        assert_eq!(
+            ignore_verdict(Some(0), ""),
+            Err(ReadError::Blocked),
+            "ignored"
+        );
         assert_eq!(
             ignore_verdict(Some(128), "fatal: bad config line 3 in file .git/config\n"),
             Err(ReadError::Blocked),
             "a broken repo is not a missing one"
         );
-        assert_eq!(ignore_verdict(Some(129), "usage: git check-ignore"), Err(ReadError::Blocked));
-        assert_eq!(ignore_verdict(None, ""), Err(ReadError::Blocked), "killed by a signal");
+        assert_eq!(
+            ignore_verdict(Some(129), "usage: git check-ignore"),
+            Err(ReadError::Blocked)
+        );
+        assert_eq!(
+            ignore_verdict(None, ""),
+            Err(ReadError::Blocked),
+            "killed by a signal"
+        );
     }
 
     #[tokio::test]
@@ -1244,8 +1365,14 @@ mod tests {
         fs::write(root.join("kept.log"), "x").unwrap();
         assert!(git(&root, &["add", "-f", "kept.log"]));
         assert_eq!(check_not_ignored(&root, "src/main.rs").await, Ok(()));
-        assert_eq!(check_not_ignored(&root, "dist/app.js").await, Err(ReadError::Blocked));
-        assert_eq!(check_not_ignored(&root, "debug.log").await, Err(ReadError::Blocked));
+        assert_eq!(
+            check_not_ignored(&root, "dist/app.js").await,
+            Err(ReadError::Blocked)
+        );
+        assert_eq!(
+            check_not_ignored(&root, "debug.log").await,
+            Err(ReadError::Blocked)
+        );
         // Tracked despite the pattern: not ignored.
         assert_eq!(check_not_ignored(&root, "kept.log").await, Ok(()));
         // End to end.
@@ -1253,6 +1380,8 @@ mod tests {
             read_confined(vec![root.clone()], "dist/app.js".into()).await,
             Err(ReadError::Blocked)
         );
-        assert!(read_confined(vec![root], "src/main.rs".into()).await.is_ok());
+        assert!(read_confined(vec![root], "src/main.rs".into())
+            .await
+            .is_ok());
     }
 }

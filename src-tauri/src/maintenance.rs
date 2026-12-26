@@ -50,7 +50,9 @@ async fn run_once(db: &Db) {
             "deleted old run logs"
         ),
         Ok(_) => {}
-        Err(e) => tracing::warn!(event = "run_logs_sweep_failed", error = %e, "run log sweep failed"),
+        Err(e) => {
+            tracing::warn!(event = "run_logs_sweep_failed", error = %e, "run log sweep failed")
+        }
     }
     if let Err(e) = vacuum_if_fragmented(db).await {
         tracing::warn!(event = "db_vacuum_failed", error = %e, "database vacuum failed");
@@ -116,7 +118,9 @@ pub(crate) fn select_logs(
                 if run.active || run.keep {
                     continue;
                 }
-                if run.finished.is_some_and(|t| older_than(t, keep_for)) && older_than(f.modified, keep_for) {
+                if run.finished.is_some_and(|t| older_than(t, keep_for))
+                    && older_than(f.modified, keep_for)
+                {
                     out.push((i, Reason::Expired));
                 }
             }
@@ -150,24 +154,39 @@ struct Swept {
 }
 
 fn list_logs(runs_dir: &Path) -> Vec<LogFile> {
-    let Ok(entries) = std::fs::read_dir(runs_dir) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(runs_dir) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for e in entries.flatten() {
         let path = e.path();
-        let Some(run_id) = run_id_of(&path) else { continue };
+        let Some(run_id) = run_id_of(&path) else {
+            continue;
+        };
         // Regular files only (never follow a symlink out of the folder).
-        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
         if !meta.is_file() {
             continue;
         }
-        let Ok(modified) = meta.modified() else { continue };
-        out.push(LogFile { path, run_id, size: meta.len(), modified });
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        out.push(LogFile {
+            path,
+            run_id,
+            size: meta.len(),
+            modified,
+        });
     }
     out
 }
 
 fn parse_time(s: &str) -> Option<SystemTime> {
-    chrono::DateTime::parse_from_rfc3339(s).ok().map(SystemTime::from)
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(SystemTime::from)
 }
 
 async fn sweep_run_logs(db: &Db) -> Result<Swept, String> {
@@ -184,19 +203,30 @@ async fn sweep_run_logs(db: &Db) -> Result<Swept, String> {
     let mut swept = Swept::default();
     for project in projects {
         let runs_dir = Path::new(&project).join(".devdy").join("runs");
-        let files = tokio::task::spawn_blocking(move || list_logs(&runs_dir)).await.map_err(|e| e.to_string())?;
+        let files = tokio::task::spawn_blocking(move || list_logs(&runs_dir))
+            .await
+            .map_err(|e| e.to_string())?;
         if files.is_empty() {
             continue;
         }
         // Read the runs AFTER listing the files: a run created meanwhile has its row here, so its
         // brand-new log is never taken for an orphan (it is also far younger than the cutoff).
         let (runs, referenced) = load_runs(db).await?;
-        let chosen = select_logs(&files, &runs, &referenced, SystemTime::now(), ORPHAN_MIN_AGE, retention);
+        let chosen = select_logs(
+            &files,
+            &runs,
+            &referenced,
+            SystemTime::now(),
+            ORPHAN_MIN_AGE,
+            retention,
+        );
         if chosen.is_empty() {
             continue;
         }
-        let picked: Vec<(PathBuf, u64, Reason)> =
-            chosen.into_iter().map(|(i, r)| (files[i].path.clone(), files[i].size, r)).collect();
+        let picked: Vec<(PathBuf, u64, Reason)> = chosen
+            .into_iter()
+            .map(|(i, r)| (files[i].path.clone(), files[i].size, r))
+            .collect();
         let done = tokio::task::spawn_blocking(move || {
             let mut s = Swept::default();
             for (path, size, reason) in picked {
@@ -221,24 +251,35 @@ async fn sweep_run_logs(db: &Db) -> Result<Swept, String> {
 
 /// Every run row (keyed by id, lowercase) and the log paths rows point at.
 async fn load_runs(db: &Db) -> Result<(HashMap<String, RunInfo>, HashSet<PathBuf>), String> {
-    let rows = sqlx::query("SELECT id, status, finished_at, output_path, pinned, protected FROM runs")
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let rows =
+        sqlx::query("SELECT id, status, finished_at, output_path, pinned, protected FROM runs")
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?;
     let mut runs = HashMap::with_capacity(rows.len());
     let mut referenced = HashSet::new();
     for row in rows {
         let id: String = row.get("id");
         let status: String = row.get("status");
         let finished: Option<String> = row.get("finished_at");
-        if let Some(p) = row.get::<Option<String>, _>("output_path").filter(|p| !p.is_empty()) {
+        if let Some(p) = row
+            .get::<Option<String>, _>("output_path")
+            .filter(|p| !p.is_empty())
+        {
             referenced.insert(PathBuf::from(p));
         }
         let keep = row.get::<i64, _>("pinned") != 0 || row.get::<i64, _>("protected") != 0;
         let finished = finished.as_deref().and_then(parse_time);
         // Anything but an ended run counts as active (running, queued, fetched…).
         let active = finished.is_none() || status == "running";
-        runs.insert(id.to_ascii_lowercase(), RunInfo { active, keep, finished });
+        runs.insert(
+            id.to_ascii_lowercase(),
+            RunInfo {
+                active,
+                keep,
+                finished,
+            },
+        );
     }
     Ok((runs, referenced))
 }
@@ -247,15 +288,26 @@ async fn load_runs(db: &Db) -> Result<(HashMap<String, RunInfo>, HashSet<PathBuf
 
 /// `VACUUM` when the free pages pass [`VACUUM_FREE_BYTES`], then truncate the WAL it grew.
 async fn vacuum_if_fragmented(db: &Db) -> Result<(), String> {
-    let free: i64 = sqlx::query_scalar("PRAGMA freelist_count").fetch_one(db).await.map_err(|e| e.to_string())?;
-    let page: i64 = sqlx::query_scalar("PRAGMA page_size").fetch_one(db).await.map_err(|e| e.to_string())?;
+    let free: i64 = sqlx::query_scalar("PRAGMA freelist_count")
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let page: i64 = sqlx::query_scalar("PRAGMA page_size")
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())?;
     let free_bytes = free.saturating_mul(page);
     if free_bytes < VACUUM_FREE_BYTES {
         return Ok(());
     }
     let started = std::time::Instant::now();
-    sqlx::query("VACUUM").execute(db).await.map_err(|e| e.to_string())?;
-    let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(db).await;
+    sqlx::query("VACUUM")
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(db)
+        .await;
     tracing::info!(
         event = "db_vacuumed",
         freed_bytes = free_bytes,
@@ -287,17 +339,35 @@ mod tests {
     }
 
     fn ended(ago: Duration) -> RunInfo {
-        RunInfo { active: false, keep: false, finished: Some(now() - ago) }
+        RunInfo {
+            active: false,
+            keep: false,
+            finished: Some(now() - ago),
+        }
     }
 
-    fn pick(files: &[LogFile], runs: &HashMap<String, RunInfo>, retention: Option<Duration>) -> Vec<(usize, Reason)> {
-        select_logs(files, runs, &HashSet::new(), now(), ORPHAN_MIN_AGE, retention)
+    fn pick(
+        files: &[LogFile],
+        runs: &HashMap<String, RunInfo>,
+        retention: Option<Duration>,
+    ) -> Vec<(usize, Reason)> {
+        select_logs(
+            files,
+            runs,
+            &HashSet::new(),
+            now(),
+            ORPHAN_MIN_AGE,
+            retention,
+        )
     }
 
     #[test]
     fn orphans_only_past_the_minimum_age() {
         let files = [log(A, 8 * DAY), log(B, 6 * DAY)];
-        assert_eq!(pick(&files, &HashMap::new(), None), vec![(0, Reason::Orphan)]);
+        assert_eq!(
+            pick(&files, &HashMap::new(), None),
+            vec![(0, Reason::Orphan)]
+        );
     }
 
     #[test]
@@ -313,28 +383,51 @@ mod tests {
         odd.path = PathBuf::from("/p/.devdy/runs/notes.log");
         let files = [log(A, 30 * DAY), odd];
         let referenced = HashSet::from([files[0].path.clone()]);
-        assert!(select_logs(&files, &HashMap::new(), &referenced, now(), ORPHAN_MIN_AGE, None).is_empty());
+        assert!(select_logs(
+            &files,
+            &HashMap::new(),
+            &referenced,
+            now(),
+            ORPHAN_MIN_AGE,
+            None
+        )
+        .is_empty());
     }
 
     #[test]
     fn retention_off_by_default_and_only_for_ended_runs() {
         let files = [log(A, 40 * DAY), log(B, 40 * DAY)];
-        let mut runs = HashMap::from([(A.to_string(), ended(40 * DAY)), (B.to_string(), ended(40 * DAY))]);
+        let mut runs = HashMap::from([
+            (A.to_string(), ended(40 * DAY)),
+            (B.to_string(), ended(40 * DAY)),
+        ]);
         assert!(pick(&files, &runs, None).is_empty());
         runs.get_mut(B).unwrap().active = true;
-        assert_eq!(pick(&files, &runs, Some(30 * DAY)), vec![(0, Reason::Expired)]);
+        assert_eq!(
+            pick(&files, &runs, Some(30 * DAY)),
+            vec![(0, Reason::Expired)]
+        );
     }
 
     #[test]
     fn retention_keeps_pinned_recent_and_recently_touched() {
         let files = [log(A, 40 * DAY), log(B, 2 * DAY)];
-        let mut runs = HashMap::from([(A.to_string(), ended(40 * DAY)), (B.to_string(), ended(40 * DAY))]);
+        let mut runs = HashMap::from([
+            (A.to_string(), ended(40 * DAY)),
+            (B.to_string(), ended(40 * DAY)),
+        ]);
         // B's file was written two days ago (a resumed run): kept.
-        assert_eq!(pick(&files, &runs, Some(30 * DAY)), vec![(0, Reason::Expired)]);
+        assert_eq!(
+            pick(&files, &runs, Some(30 * DAY)),
+            vec![(0, Reason::Expired)]
+        );
         runs.get_mut(A).unwrap().keep = true;
         assert!(pick(&files, &runs, Some(30 * DAY)).is_empty());
         // Ended recently / end unknown: kept.
-        let runs = HashMap::from([(A.to_string(), ended(5 * DAY)), (B.to_string(), RunInfo::default())]);
+        let runs = HashMap::from([
+            (A.to_string(), ended(5 * DAY)),
+            (B.to_string(), RunInfo::default()),
+        ]);
         assert!(pick(&files, &runs, Some(30 * DAY)).is_empty());
     }
 
@@ -347,9 +440,15 @@ mod tests {
 
     #[test]
     fn run_ids_and_retention_setting() {
-        assert_eq!(run_id_of(Path::new(&format!("/x/{A}.log"))).as_deref(), Some(A));
+        assert_eq!(
+            run_id_of(Path::new(&format!("/x/{A}.log"))).as_deref(),
+            Some(A)
+        );
         assert_eq!(run_id_of(Path::new(&format!("/x/{A}.input"))), None);
-        assert_eq!(run_id_of(Path::new("/x/0b9c5c1e3f7a4d2b9a516f1d2c3b4a5e.log")), None);
+        assert_eq!(
+            run_id_of(Path::new("/x/0b9c5c1e3f7a4d2b9a516f1d2c3b4a5e.log")),
+            None
+        );
         assert_eq!(retention_of(None), None);
         assert_eq!(retention_of(Some("0")), None);
         assert_eq!(retention_of(Some("abc")), None);

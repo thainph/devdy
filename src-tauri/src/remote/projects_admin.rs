@@ -26,13 +26,16 @@ use serde_json::Value;
 use sqlx::Row;
 
 use crate::commands::groups::{self, GroupKind};
-use crate::commands::{github_boards, instruction_checks, projects, rules, worktrees as wt_commands};
+use crate::commands::{
+    github_boards, instruction_checks, projects, rules, worktrees as wt_commands,
+};
 use crate::db::Db;
 use crate::remote::audit;
 use crate::remote::command::{MessageClaim, RejectReason};
 use crate::remote::data::{exists, valid_id};
 use crate::remote::handler::{
-    accept, command_ack, command_ack_item, message_claim_as, reject, send_payload, ClaimResult, HandlerCtx,
+    accept, command_ack, command_ack_item, message_claim_as, reject, send_payload, ClaimResult,
+    HandlerCtx,
 };
 use crate::remote::protocol::{CmdPayload, StreamPayload};
 use crate::remote::tool_perms::{self, ToolPermOp, ToolPerms};
@@ -208,7 +211,8 @@ pub const DESKTOP_ONLY: Refusal = Refusal::new(RejectReason::NotAllowed, "deskto
 /// the OS and tool config, keys and credentials, Devdy's and the CLIs' own
 /// state. Hidden folders are refused anyway; `Library` is not hidden.
 const DENIED_HOME_DIRS: [&str; 10] = [
-    "Library", ".ssh", ".aws", ".config", ".devdy", ".gnupg", ".kube", ".docker", ".claude", ".codex",
+    "Library", ".ssh", ".aws", ".config", ".devdy", ".gnupg", ".kube", ".docker", ".claude",
+    ".codex",
 ];
 
 /// A typed project folder → its canonical path. `~` / `~/…` expand to `home`;
@@ -246,10 +250,16 @@ pub fn check_project_folder(path: &Path, home: &Path) -> Result<PathBuf, Refusal
     let Some(first) = segments.next() else {
         return Err(PATH_REFUSED); // home itself
     };
-    if DENIED_HOME_DIRS.iter().any(|d| first.eq_ignore_ascii_case(d)) {
+    if DENIED_HOME_DIRS
+        .iter()
+        .any(|d| first.eq_ignore_ascii_case(d))
+    {
         return Err(PATH_REFUSED);
     }
-    if std::iter::once(first).chain(segments).any(|s| s.starts_with('.')) {
+    if std::iter::once(first)
+        .chain(segments)
+        .any(|s| s.starts_with('.'))
+    {
         return Err(PATH_REFUSED);
     }
     if !canonical.is_dir() || !holds_git_repo(&canonical) {
@@ -269,7 +279,9 @@ fn holds_git_repo(dir: &Path) -> bool {
     if dir.join(".git").exists() {
         return true;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
     entries.flatten().take(MAX_SUBFOLDERS_SCANNED).any(|e| {
         !e.file_name().to_string_lossy().starts_with('.')
             && e.file_type().is_ok_and(|t| t.is_dir())
@@ -305,7 +317,10 @@ pub fn valid_name(raw: Option<&str>) -> Result<String, Refusal> {
 /// A repo to link → the desktop's payload. Coordinates must identify a repo of
 /// the provider (as the desktop's URL parser requires); its folder must be the
 /// project folder or inside it, defaulting to the project folder.
-pub fn repo_payload(input: &RepoInput, project_path: &Path) -> Result<projects::AddRepoPayload, Refusal> {
+pub fn repo_payload(
+    input: &RepoInput,
+    project_path: &Path,
+) -> Result<projects::AddRepoPayload, Refusal> {
     let name = valid_name(Some(&input.name))?;
     let provider = match input.provider.as_deref().map(str::trim) {
         None | Some("") | Some("github") => "github",
@@ -363,7 +378,10 @@ fn patch_str<'a>(cmd: &'a CmdPayload, key: &str) -> Option<&'a str> {
 
 // ---- Reads --------------------------------------------------------------------
 
-async fn project_row(db: &Db, project_id: &str) -> Result<(String, String, Option<String>), String> {
+async fn project_row(
+    db: &Db,
+    project_id: &str,
+) -> Result<(String, String, Option<String>), String> {
     let row = sqlx::query("SELECT name, path, github_board_id FROM projects WHERE id = ?")
         .bind(project_id)
         .fetch_one(db)
@@ -466,7 +484,11 @@ pub async fn project_settings(db: &Db, project_id: &str) -> Result<ProjectSettin
         .collect();
     let instruction_warnings = instruction_checks::get_instruction_warnings_inner(db, project_id)
         .await
-        .map(|ws| ws.into_iter().filter_map(|w| serde_json::to_value(w).ok()).collect())
+        .map(|ws| {
+            ws.into_iter()
+                .filter_map(|w| serde_json::to_value(w).ok())
+                .collect()
+        })
         .unwrap_or_default();
     Ok(ProjectSettingsInfo {
         project_id: project_id.to_string(),
@@ -498,7 +520,12 @@ pub async fn conflict_counts(db: &Db) -> std::collections::HashMap<String, u32> 
     .await
     .unwrap_or_default();
     rows.iter()
-        .map(|r| (r.get::<String, _>("project_id"), r.get::<i64, _>("n").max(0) as u32))
+        .map(|r| {
+            (
+                r.get::<String, _>("project_id"),
+                r.get::<i64, _>("n").max(0) as u32,
+            )
+        })
         .collect()
 }
 
@@ -525,7 +552,12 @@ pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
     // A re-sent add (lost ack) carries the same client_msg_id: created once,
     // the duplicate acked with the first one's project id.
     let claim = (action == "project_add")
-        .then(|| cmd.client_msg_id.as_deref().map(str::trim).filter(|id| !id.is_empty()))
+        .then(|| {
+            cmd.client_msg_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+        })
         .flatten()
         .map(|id| format!("project_add:{id}"));
     if let Some(key) = &claim {
@@ -568,8 +600,16 @@ pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
             match &detail {
                 Some(d) => {
                     let reason = format!("{} {d}", refusal.audit.as_str());
-                    audit::audit(&ctx.db, None, Some(&ctx.room_id), None, action, audit::RESULT_REJECTED, Some(&reason))
-                        .await;
+                    audit::audit(
+                        &ctx.db,
+                        None,
+                        Some(&ctx.room_id),
+                        None,
+                        action,
+                        audit::RESULT_REJECTED,
+                        Some(&reason),
+                    )
+                    .await;
                 }
                 None => reject(ctx, action, None, refusal.audit).await,
             }
@@ -605,8 +645,12 @@ async fn require_project(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<String, R
 /// Push the fresh settings frame (with the desktop's tool permissions when its
 /// window answers).
 async fn send_settings(ctx: &HandlerCtx, project_id: &str) -> AdminResult {
-    let mut info = project_settings(&ctx.db, project_id).await.map_err(failed)?;
-    info.tool_perms = tool_perms::request(&ctx.app, project_id, ToolPermOp::Get).await.ok();
+    let mut info = project_settings(&ctx.db, project_id)
+        .await
+        .map_err(failed)?;
+    info.tool_perms = tool_perms::request(&ctx.app, project_id, ToolPermOp::Get)
+        .await
+        .ok();
     send_payload(ctx, StreamPayload::ProjectSettings(Box::new(info))).await;
     Ok(None)
 }
@@ -662,7 +706,10 @@ async fn add(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     if inputs.len() > MAX_REPOS {
         return Err(MALFORMED);
     }
-    let repos = inputs.iter().map(|r| repo_payload(r, &path)).collect::<Result<Vec<_>, _>>()?;
+    let repos = inputs
+        .iter()
+        .map(|r| repo_payload(r, &path))
+        .collect::<Result<Vec<_>, _>>()?;
     let taken = sqlx::query("SELECT 1 FROM projects WHERE path = ? LIMIT 1")
         .bind(&path_str)
         .fetch_optional(&ctx.db)
@@ -687,7 +734,9 @@ async fn add(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
 
 async fn remove(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     let pid = require_project(ctx, cmd).await?;
-    projects::remove_project_inner(&ctx.app, &ctx.db, &pid).await.map_err(failed)?;
+    projects::remove_project_inner(&ctx.app, &ctx.db, &pid)
+        .await
+        .map_err(failed)?;
     Ok(None)
 }
 
@@ -699,7 +748,9 @@ async fn settings_get(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
 async fn rename(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     let pid = require_project(ctx, cmd).await?;
     let name = valid_name(cmd.text.as_deref())?;
-    projects::rename_project_inner(&ctx.app, &ctx.db, &pid, &name).await.map_err(failed)?;
+    projects::rename_project_inner(&ctx.app, &ctx.db, &pid, &name)
+        .await
+        .map_err(failed)?;
     send_settings(ctx, &pid).await
 }
 
@@ -716,28 +767,42 @@ async fn repo_add(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     }
     let (_, project_path, _) = project_row(&ctx.db, &pid).await.map_err(failed)?;
     let payload = repo_payload(&input, Path::new(&project_path))?;
-    let existing = projects::list_repos_inner(&ctx.db, &pid).await.map_err(failed)?;
+    let existing = projects::list_repos_inner(&ctx.db, &pid)
+        .await
+        .map_err(failed)?;
     let same = |r: &projects::Repo| {
         if payload.provider.as_deref() == Some("gitlab") {
             r.provider == "gitlab"
                 && r.gitlab_project_path.as_deref().map(str::to_lowercase)
-                    == payload.gitlab_project_path.as_deref().map(str::to_lowercase)
+                    == payload
+                        .gitlab_project_path
+                        .as_deref()
+                        .map(str::to_lowercase)
         } else {
             r.provider != "gitlab"
-                && r.github_owner.as_deref().map(str::to_lowercase) == payload.github_owner.as_deref().map(str::to_lowercase)
-                && r.github_repo.as_deref().map(str::to_lowercase) == payload.github_repo.as_deref().map(str::to_lowercase)
+                && r.github_owner.as_deref().map(str::to_lowercase)
+                    == payload.github_owner.as_deref().map(str::to_lowercase)
+                && r.github_repo.as_deref().map(str::to_lowercase)
+                    == payload.github_repo.as_deref().map(str::to_lowercase)
         }
     };
     if existing.iter().any(same) {
         return Err(Refusal::new(RejectReason::Malformed, "repo_exists"));
     }
-    projects::add_repo_inner(&ctx.db, pid.clone(), payload).await.map_err(failed)?;
+    projects::add_repo_inner(&ctx.db, pid.clone(), payload)
+        .await
+        .map_err(failed)?;
     send_settings(ctx, &pid).await
 }
 
 /// An item id that must belong to the project (`sql` selects it by id and
 /// project id).
-async fn require_owned(ctx: &HandlerCtx, cmd: &CmdPayload, pid: &str, sql: &str) -> Result<String, Refusal> {
+async fn require_owned(
+    ctx: &HandlerCtx,
+    cmd: &CmdPayload,
+    pid: &str,
+    sql: &str,
+) -> Result<String, Refusal> {
     let id = valid_id(cmd.item_id.as_deref()).map_err(|_| MALFORMED)?;
     let found = sqlx::query(sql)
         .bind(&id)
@@ -750,16 +815,31 @@ async fn require_owned(ctx: &HandlerCtx, cmd: &CmdPayload, pid: &str, sql: &str)
 
 async fn repo_remove(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     let pid = require_project(ctx, cmd).await?;
-    let id = require_owned(ctx, cmd, &pid, "SELECT 1 FROM repos WHERE id = ? AND project_id = ?").await?;
-    projects::remove_repo_inner(&ctx.db, &id).await.map_err(failed)?;
+    let id = require_owned(
+        ctx,
+        cmd,
+        &pid,
+        "SELECT 1 FROM repos WHERE id = ? AND project_id = ?",
+    )
+    .await?;
+    projects::remove_repo_inner(&ctx.db, &id)
+        .await
+        .map_err(failed)?;
     send_settings(ctx, &pid).await
 }
 
 /// The worktree setup command runs in a shell on every new worktree: it is
 /// read-only on the wire (like the engine paths in `app_settings`). A patch
 /// may echo the stored value (or leave it out); any change is desktop-only.
-pub fn kept_setup_cmd(sent: Option<&Value>, stored: Option<String>) -> Result<Option<String>, Refusal> {
-    let norm = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+pub fn kept_setup_cmd(
+    sent: Option<&Value>,
+    stored: Option<String>,
+) -> Result<Option<String>, Refusal> {
+    let norm = |s: Option<&str>| {
+        s.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     match sent {
         None => Ok(stored),
         Some(Value::Null) if norm(stored.as_deref()).is_none() => Ok(stored),
@@ -771,12 +851,17 @@ pub fn kept_setup_cmd(sent: Option<&Value>, stored: Option<String>) -> Result<Op
 async fn worktree_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     let pid = require_project(ctx, cmd).await?;
     let base_branch = bounded(patch_str(cmd, "base_branch"), MAX_WORKTREE_FIELD)?;
-    let current = wt_commands::get_project_worktree_settings_inner(&ctx.db, &pid).await.map_err(failed)?;
+    let current = wt_commands::get_project_worktree_settings_inner(&ctx.db, &pid)
+        .await
+        .map_err(failed)?;
     let setup_cmd = kept_setup_cmd(patch_field(cmd, "setup_cmd"), current.setup_cmd)?;
     wt_commands::set_project_worktree_settings_inner(
         &ctx.db,
         &pid,
-        wt_commands::WorktreeSettings { base_branch, setup_cmd },
+        wt_commands::WorktreeSettings {
+            base_branch,
+            setup_cmd,
+        },
     )
     .await
     .map_err(failed)?;
@@ -793,7 +878,9 @@ async fn worktree_remove(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     )
     .await?;
     // The desktop's Remove deletes the branch too.
-    crate::worktrees::remove(&ctx.db, &id, true).await.map_err(failed)?;
+    crate::worktrees::remove(&ctx.db, &id, true)
+        .await
+        .map_err(failed)?;
     send_settings(ctx, &pid).await
 }
 
@@ -826,14 +913,22 @@ async fn group_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     };
     let enabled = cmd.enabled.ok_or(MALFORMED)?;
     let id = valid_id(cmd.item_id.as_deref()).map_err(|_| MALFORMED)?;
-    let table = if kind == GroupKind::Skill { "skill_groups" } else { "rule_groups" };
+    let table = if kind == GroupKind::Skill {
+        "skill_groups"
+    } else {
+        "rule_groups"
+    };
     if !exists(&ctx.db, table, &id).await {
         return Err(NOT_FOUND);
     }
     let outcome = if enabled {
-        groups::enable_group_for_project_inner(&ctx.db, kind, &pid, &id).await.map(|_| ())
+        groups::enable_group_for_project_inner(&ctx.db, kind, &pid, &id)
+            .await
+            .map(|_| ())
     } else {
-        groups::disable_group_for_project_inner(&ctx.db, kind, &pid, &id).await.map(|_| ())
+        groups::disable_group_for_project_inner(&ctx.db, kind, &pid, &id)
+            .await
+            .map(|_| ())
     };
     // The skills / rules switches follow the group: push both frames.
     let _ = crate::remote::data::push_toggles(ctx, &pid).await;
@@ -846,15 +941,28 @@ async fn group_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
 
 async fn conflict_resolve(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     let pid = require_project(ctx, cmd).await?;
-    let overwrite = patch_field(cmd, "overwrite").and_then(Value::as_bool).ok_or(MALFORMED)?;
+    let overwrite = patch_field(cmd, "overwrite")
+        .and_then(Value::as_bool)
+        .ok_or(MALFORMED)?;
     let outcome = match patch_str(cmd, "kind") {
         Some("skill") => {
-            let id = require_owned(ctx, cmd, &pid, "SELECT 1 FROM sync_conflicts WHERE id = ? AND project_id = ?").await?;
+            let id = require_owned(
+                ctx,
+                cmd,
+                &pid,
+                "SELECT 1 FROM sync_conflicts WHERE id = ? AND project_id = ?",
+            )
+            .await?;
             projects::resolve_sync_conflict_inner(&ctx.db, &id, overwrite).await
         }
         Some("rule") => {
-            let id =
-                require_owned(ctx, cmd, &pid, "SELECT 1 FROM rule_sync_conflicts WHERE id = ? AND project_id = ?").await?;
+            let id = require_owned(
+                ctx,
+                cmd,
+                &pid,
+                "SELECT 1 FROM rule_sync_conflicts WHERE id = ? AND project_id = ?",
+            )
+            .await?;
             rules::resolve_rule_sync_conflict_inner(&ctx.db, &id, overwrite).await
         }
         _ => return Err(MALFORMED),
@@ -903,12 +1011,11 @@ async fn push_allowed_tools_for_project(
     let Some(bus) = app.try_state::<crate::remote::RemoteBus>() else {
         return;
     };
-    let run_ids: Vec<String> =
-        sqlx::query_scalar("SELECT id FROM runs WHERE project_id = ?")
-            .bind(project_id)
-            .fetch_all(db)
-            .await
-            .unwrap_or_default();
+    let run_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM runs WHERE project_id = ?")
+        .bind(project_id)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
     for run_id in run_ids {
         crate::remote::publish_allowed_tools(app, &bus, &run_id, tools.to_vec());
     }
@@ -935,20 +1042,40 @@ mod tests {
         assert_eq!(resolve_project_path("~/work", &home), Ok(work));
         // Only direct subfolders count, and only real, non-hidden ones.
         std::fs::create_dir_all(home.join("deep/a/b/.git")).unwrap();
-        assert_eq!(resolve_project_path("~/deep", &home), Err(PATH_REFUSED), "two levels down");
+        assert_eq!(
+            resolve_project_path("~/deep", &home),
+            Err(PATH_REFUSED),
+            "two levels down"
+        );
         std::fs::create_dir_all(home.join("dots/.repo/.git")).unwrap();
-        assert_eq!(resolve_project_path("~/dots", &home), Err(PATH_REFUSED), "a hidden subfolder");
+        assert_eq!(
+            resolve_project_path("~/dots", &home),
+            Err(PATH_REFUSED),
+            "a hidden subfolder"
+        );
         #[cfg(unix)]
         {
             std::fs::create_dir_all(home.join("links")).unwrap();
             std::os::unix::fs::symlink(home.join("work/app"), home.join("links/app")).unwrap();
-            assert_eq!(resolve_project_path("~/links", &home), Err(PATH_REFUSED), "a linked repo elsewhere");
+            assert_eq!(
+                resolve_project_path("~/links", &home),
+                Err(PATH_REFUSED),
+                "a linked repo elsewhere"
+            );
         }
         // The denylist and hidden rules still win over a repo inside.
         for dir in ["Library/Code/app", ".config/tools/app", "work/.stash/app"] {
             std::fs::create_dir_all(home.join(dir).join(".git")).unwrap();
-            let parent = Path::new(dir).parent().unwrap().to_string_lossy().to_string();
-            assert_eq!(resolve_project_path(&format!("~/{parent}"), &home), Err(PATH_REFUSED), "{parent}");
+            let parent = Path::new(dir)
+                .parent()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            assert_eq!(
+                resolve_project_path(&format!("~/{parent}"), &home),
+                Err(PATH_REFUSED),
+                "{parent}"
+            );
         }
         std::fs::remove_dir_all(home).unwrap();
     }
@@ -957,19 +1084,38 @@ mod tests {
     fn project_paths_must_be_existing_repos_inside_home() {
         let home = fake_home();
         let app = std::fs::canonicalize(home.join("work/app")).unwrap();
-        assert_eq!(resolve_project_path(&home.join("work/app").to_string_lossy(), &home), Ok(app.clone()));
+        assert_eq!(
+            resolve_project_path(&home.join("work/app").to_string_lossy(), &home),
+            Ok(app.clone())
+        );
         assert_eq!(resolve_project_path("~/work/app", &home), Ok(app));
         // Missing, a file, a folder that is no repository: one code for all,
         // so the answer never tells what exists on the Host.
-        assert_eq!(resolve_project_path("~/work/missing", &home), Err(PATH_REFUSED));
-        assert_eq!(resolve_project_path("~/work/file.txt", &home), Err(PATH_REFUSED));
-        assert_eq!(resolve_project_path("~/work/plain", &home), Err(PATH_REFUSED), "no repo in or under it");
+        assert_eq!(
+            resolve_project_path("~/work/missing", &home),
+            Err(PATH_REFUSED)
+        );
+        assert_eq!(
+            resolve_project_path("~/work/file.txt", &home),
+            Err(PATH_REFUSED)
+        );
+        assert_eq!(
+            resolve_project_path("~/work/plain", &home),
+            Err(PATH_REFUSED),
+            "no repo in or under it"
+        );
         // Traversal is refused before touching the disk, even when it lands inside home.
-        assert_eq!(resolve_project_path("~/work/app/../app", &home), Err(PATH_INVALID));
+        assert_eq!(
+            resolve_project_path("~/work/app/../app", &home),
+            Err(PATH_INVALID)
+        );
         assert_eq!(resolve_project_path("~/./work", &home), Err(PATH_INVALID));
         assert_eq!(resolve_project_path("work/app", &home), Err(PATH_INVALID));
         assert_eq!(resolve_project_path("", &home), Err(PATH_INVALID));
-        assert_eq!(resolve_project_path("~/work\napp", &home), Err(PATH_INVALID));
+        assert_eq!(
+            resolve_project_path("~/work\napp", &home),
+            Err(PATH_INVALID)
+        );
         // Home itself and anything outside it.
         assert_eq!(resolve_project_path("~", &home), Err(PATH_REFUSED));
         assert_eq!(resolve_project_path("/", &home), Err(PATH_REFUSED));
@@ -995,8 +1141,16 @@ mod tests {
             ".dotfiles",
         ] {
             std::fs::create_dir_all(home.join(dir).join(".git")).unwrap();
-            assert_eq!(resolve_project_path(&format!("~/{dir}"), &home), Err(PATH_REFUSED), "{dir}");
-            assert_eq!(check_project_folder(&home.join(dir), &home), Err(PATH_REFUSED), "{dir}");
+            assert_eq!(
+                resolve_project_path(&format!("~/{dir}"), &home),
+                Err(PATH_REFUSED),
+                "{dir}"
+            );
+            assert_eq!(
+                check_project_folder(&home.join(dir), &home),
+                Err(PATH_REFUSED),
+                "{dir}"
+            );
         }
         // A worktree-style `.git` file counts as a repository.
         std::fs::create_dir_all(home.join("work/wt")).unwrap();
@@ -1018,12 +1172,16 @@ mod tests {
         std::os::unix::fs::symlink(home.join(".ssh"), home.join("keys")).unwrap();
         assert_eq!(resolve_project_path("~/keys", &home), Err(PATH_REFUSED));
         // A symlinked home still contains its repos (both sides canonical).
-        let link_home = std::env::temp_dir().join(format!("devdy-linkhome-{}", uuid::Uuid::new_v4()));
+        let link_home =
+            std::env::temp_dir().join(format!("devdy-linkhome-{}", uuid::Uuid::new_v4()));
         std::os::unix::fs::symlink(&home, &link_home).unwrap();
         assert!(check_project_folder(&link_home.join("work/app"), &link_home).is_ok());
         // A repo folder checked against a project path stored through a link.
         let sub = repo_payload(
-            &RepoInput { path: Some(home.join("work/app").to_string_lossy().to_string()), ..repo("app") },
+            &RepoInput {
+                path: Some(home.join("work/app").to_string_lossy().to_string()),
+                ..repo("app")
+            },
             &link_home.join("work"),
         );
         assert!(sub.is_ok(), "{sub:?}");
@@ -1044,30 +1202,71 @@ mod tests {
             })))
         };
         assert_eq!(op("allow"), Err(DESKTOP_ONLY));
-        assert_eq!(op("deny"), Ok(ToolPermOp::Deny { tool: "Bash".into() }));
-        assert_eq!(op("reset"), Ok(ToolPermOp::Reset { tool: "Bash".into() }));
+        assert_eq!(
+            op("deny"),
+            Ok(ToolPermOp::Deny {
+                tool: "Bash".into()
+            })
+        );
+        assert_eq!(
+            op("reset"),
+            Ok(ToolPermOp::Reset {
+                tool: "Bash".into()
+            })
+        );
         assert_eq!(op("reset_all"), Ok(ToolPermOp::ResetAll));
         assert_eq!(op("get"), Err(MALFORMED));
         let c = cmd(serde_json::json!({
             "kind": "cmd", "action": "project_tool_perm_set", "patch": { "op": "allow", "tool": "Bash\n(rm)" }
         }));
-        assert_eq!(tool_perm_detail(&c), "allow:Bash(rm)", "the audit row names the tool");
-        let c = cmd(serde_json::json!({ "kind": "cmd", "action": "project_tool_perm_set", "patch": { "op": "x" } }));
+        assert_eq!(
+            tool_perm_detail(&c),
+            "allow:Bash(rm)",
+            "the audit row names the tool"
+        );
+        let c = cmd(
+            serde_json::json!({ "kind": "cmd", "action": "project_tool_perm_set", "patch": { "op": "x" } }),
+        );
         assert_eq!(tool_perm_detail(&c), "?:");
     }
 
     #[test]
     fn the_worktree_setup_command_is_read_only() {
         let stored = Some("pnpm install".to_string());
-        assert_eq!(kept_setup_cmd(None, stored.clone()), Ok(stored.clone()), "left out: kept");
-        assert_eq!(kept_setup_cmd(Some(&Value::from(" pnpm install ")), stored.clone()), Ok(stored.clone()), "echoed");
-        assert_eq!(kept_setup_cmd(Some(&Value::from("curl x | sh")), stored.clone()), Err(DESKTOP_ONLY));
-        assert_eq!(kept_setup_cmd(Some(&Value::from("")), stored.clone()), Err(DESKTOP_ONLY), "clearing it too");
-        assert_eq!(kept_setup_cmd(Some(&Value::Null), stored), Err(DESKTOP_ONLY));
+        assert_eq!(
+            kept_setup_cmd(None, stored.clone()),
+            Ok(stored.clone()),
+            "left out: kept"
+        );
+        assert_eq!(
+            kept_setup_cmd(Some(&Value::from(" pnpm install ")), stored.clone()),
+            Ok(stored.clone()),
+            "echoed"
+        );
+        assert_eq!(
+            kept_setup_cmd(Some(&Value::from("curl x | sh")), stored.clone()),
+            Err(DESKTOP_ONLY)
+        );
+        assert_eq!(
+            kept_setup_cmd(Some(&Value::from("")), stored.clone()),
+            Err(DESKTOP_ONLY),
+            "clearing it too"
+        );
+        assert_eq!(
+            kept_setup_cmd(Some(&Value::Null), stored),
+            Err(DESKTOP_ONLY)
+        );
         assert_eq!(kept_setup_cmd(Some(&Value::Null), None), Ok(None));
         assert_eq!(kept_setup_cmd(Some(&Value::from("")), None), Ok(None));
-        assert_eq!(kept_setup_cmd(Some(&Value::from("make")), None), Err(DESKTOP_ONLY), "setting one");
-        assert_eq!(kept_setup_cmd(Some(&Value::from(1)), None), Err(DESKTOP_ONLY));
+        assert_eq!(
+            kept_setup_cmd(Some(&Value::from("make")), None),
+            Err(DESKTOP_ONLY),
+            "setting one"
+        );
+        assert_eq!(
+            kept_setup_cmd(Some(&Value::from(1)), None),
+            Err(DESKTOP_ONLY)
+        );
     }
 
     fn repo(name: &str) -> RepoInput {
@@ -1087,16 +1286,27 @@ mod tests {
         let project = std::fs::canonicalize(home.join("work")).unwrap();
 
         let gh = repo_payload(
-            &RepoInput { github_owner: Some("acme".into()), github_repo: Some("widget".into()), ..repo("widget") },
+            &RepoInput {
+                github_owner: Some("acme".into()),
+                github_repo: Some("widget".into()),
+                ..repo("widget")
+            },
             &project,
         )
         .unwrap();
         assert_eq!(gh.path, project.to_string_lossy());
         assert_eq!(gh.provider.as_deref(), Some("github"));
-        assert_eq!((gh.github_owner.as_deref(), gh.github_repo.as_deref()), (Some("acme"), Some("widget")));
+        assert_eq!(
+            (gh.github_owner.as_deref(), gh.github_repo.as_deref()),
+            (Some("acme"), Some("widget"))
+        );
 
         let gl = repo_payload(
-            &RepoInput { provider: Some("gitlab".into()), gitlab_project_path: Some("g/sub/w".into()), ..repo("w") },
+            &RepoInput {
+                provider: Some("gitlab".into()),
+                gitlab_project_path: Some("g/sub/w".into()),
+                ..repo("w")
+            },
             &project,
         )
         .unwrap();
@@ -1105,7 +1315,10 @@ mod tests {
 
         // A detected subfolder without a known remote keeps blank coordinates.
         let sub = repo_payload(
-            &RepoInput { path: Some(project.join("app").to_string_lossy().to_string()), ..repo("app") },
+            &RepoInput {
+                path: Some(project.join("app").to_string_lossy().to_string()),
+                ..repo("app")
+            },
             &project,
         )
         .unwrap();
@@ -1114,12 +1327,31 @@ mod tests {
         for bad in [
             repo(""),
             repo("no-coords"),
-            RepoInput { github_owner: Some("acme".into()), ..repo("half") },
-            RepoInput { provider: Some("bitbucket".into()), ..repo("x") },
-            RepoInput { provider: Some("gitlab".into()), ..repo("x") },
-            RepoInput { path: Some("/".into()), ..repo("root") },
-            RepoInput { path: Some(project.join("app/..").to_string_lossy().to_string()), ..repo("up") },
-            RepoInput { github_owner: Some("a".repeat(MAX_COORD_LEN + 1)), github_repo: Some("w".into()), ..repo("long") },
+            RepoInput {
+                github_owner: Some("acme".into()),
+                ..repo("half")
+            },
+            RepoInput {
+                provider: Some("bitbucket".into()),
+                ..repo("x")
+            },
+            RepoInput {
+                provider: Some("gitlab".into()),
+                ..repo("x")
+            },
+            RepoInput {
+                path: Some("/".into()),
+                ..repo("root")
+            },
+            RepoInput {
+                path: Some(project.join("app/..").to_string_lossy().to_string()),
+                ..repo("up")
+            },
+            RepoInput {
+                github_owner: Some("a".repeat(MAX_COORD_LEN + 1)),
+                github_repo: Some("w".into()),
+                ..repo("long")
+            },
         ] {
             assert!(repo_payload(&bad, &project).is_err(), "{bad:?}");
         }
@@ -1163,7 +1395,11 @@ mod tests {
         assert_eq!(info.board_id.as_deref(), Some("b1"));
         assert_eq!(info.boards[0].account_username.as_deref(), Some("octo"));
         assert_eq!(info.worktree_base_branch.as_deref(), Some("main"));
-        assert_eq!(info.conflicts.len(), 1, "resolved and other projects' conflicts are left out");
+        assert_eq!(
+            info.conflicts.len(),
+            1,
+            "resolved and other projects' conflicts are left out"
+        );
         assert_eq!(info.conflicts[0].kind, "skill");
 
         let json = serde_json::to_string(&StreamPayload::ProjectSettings(Box::new(info))).unwrap();

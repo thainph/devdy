@@ -1,5 +1,5 @@
-use crate::commands::project_links::{self, Linked};
 use crate::commands::agents_block;
+use crate::commands::project_links::{self, Linked};
 use crate::db::Db;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -57,8 +57,13 @@ pub(crate) fn validate_skill_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("Skill name cannot be empty".to_string());
     }
-    if !name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
-        return Err("Skill name must only contain letters, numbers, hyphens, and underscores".to_string());
+    if !name
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(
+            "Skill name must only contain letters, numbers, hyphens, and underscores".to_string(),
+        );
     }
     Ok(())
 }
@@ -69,13 +74,20 @@ pub(crate) fn parse_frontmatter(content: &str) -> (String, String) {
         let rest = &content[3..];
         if let Some(end) = rest.find("---") {
             let fm = &rest[..end];
-            let name = fm.lines()
+            let name = fm
+                .lines()
                 .find(|l| l.starts_with("name:"))
                 .map(|l| l["name:".len()..].trim().trim_matches('"').to_string())
                 .unwrap_or_default();
-            let description = fm.lines()
+            let description = fm
+                .lines()
                 .find(|l| l.starts_with("description:"))
-                .map(|l| l["description:".len()..].trim().trim_matches('"').to_string())
+                .map(|l| {
+                    l["description:".len()..]
+                        .trim()
+                        .trim_matches('"')
+                        .to_string()
+                })
                 .unwrap_or_default();
             return (name, description);
         }
@@ -122,19 +134,28 @@ pub fn applies_codex(target: &str) -> bool {
 
 /// Claude reads skills from `<project>/.claude/skills/<name>/`.
 pub fn claude_skill_dir(project_path: &str, name: &str) -> PathBuf {
-    Path::new(project_path).join(".claude").join("skills").join(name)
+    Path::new(project_path)
+        .join(".claude")
+        .join("skills")
+        .join(name)
 }
 
 /// Codex discovers skills natively in `<project>/.agents/skills/<name>/` (Claude never reads
 /// `.agents/`, so the two engines don't see each other's skills).
 pub fn codex_skill_dir(project_path: &str, name: &str) -> PathBuf {
-    Path::new(project_path).join(".agents").join("skills").join(name)
+    Path::new(project_path)
+        .join(".agents")
+        .join("skills")
+        .join(name)
 }
 
 /// Pre-`.agents/skills` location: a copy in `.codex/skills/<name>/` plus a pointer block in
 /// AGENTS.md. Only cleaned up now.
 pub fn legacy_codex_skill_dir(project_path: &str, name: &str) -> PathBuf {
-    Path::new(project_path).join(".codex").join("skills").join(name)
+    Path::new(project_path)
+        .join(".codex")
+        .join("skills")
+        .join(name)
 }
 
 pub fn agents_path(project_path: &str) -> PathBuf {
@@ -170,7 +191,9 @@ pub fn write_skill_artifacts(
         let prev = prev.map(str::to_string);
         move |copy: &Path| {
             let skill_md = copy.join("SKILL.md");
-            let Ok(md) = fs::read_to_string(&skill_md) else { return false };
+            let Ok(md) = fs::read_to_string(&skill_md) else {
+                return false;
+            };
             let md = skill_hash(&md);
             // Other files: identical to the source, or not written since the sync pass that wrote
             // this SKILL.md (a stale copy whose source moved on is still unedited).
@@ -185,7 +208,8 @@ pub fn write_skill_artifacts(
     let claude_dest = claude_skill_dir(project_path, name);
     // A path git tracks is the repo's own skill: left alone and not recorded as installed.
     let hash_claude = if applies_claude(target) {
-        match project_links::ensure_symlink(root, &claude_dest, source, unedited_for(prev_claude))? {
+        match project_links::ensure_symlink(root, &claude_dest, source, unedited_for(prev_claude))?
+        {
             Linked::Yes => Some(hash.clone()),
             Linked::TrackedByGit => None,
         }
@@ -230,7 +254,15 @@ pub fn remove_skill_artifacts(
     prev_claude: Option<&str>,
     prev_codex: Option<&str>,
 ) -> Result<(), String> {
-    write_skill_artifacts(project_path, name, "none", source_path, prev_claude, prev_codex).map(|_| ())
+    write_skill_artifacts(
+        project_path,
+        name,
+        "none",
+        source_path,
+        prev_claude,
+        prev_codex,
+    )
+    .map(|_| ())
 }
 
 #[tauri::command]
@@ -240,22 +272,27 @@ pub async fn list_skills(db: State<'_, Db>) -> Result<Vec<Skill>, String> {
 
 /// [`list_skills`] without the Tauri state (shared with Remote Control).
 pub(crate) async fn list_skills_inner(db: &Db) -> Result<Vec<Skill>, String> {
-    let rows = sqlx::query("SELECT id, name, description, target, source_path, updated_at FROM skills ORDER BY name")
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let rows = sqlx::query(
+        "SELECT id, name, description, target, source_path, updated_at FROM skills ORDER BY name",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
 
-    let skills = rows.iter().map(|row| {
-        use sqlx::Row;
-        Skill {
-            id: row.get("id"),
-            name: row.get("name"),
-            description: row.get("description"),
-            target: row.get("target"),
-            source_path: row.get("source_path"),
-            updated_at: row.get("updated_at"),
-        }
-    }).collect();
+    let skills = rows
+        .iter()
+        .map(|row| {
+            use sqlx::Row;
+            Skill {
+                id: row.get("id"),
+                name: row.get("name"),
+                description: row.get("description"),
+                target: row.get("target"),
+                source_path: row.get("source_path"),
+                updated_at: row.get("updated_at"),
+            }
+        })
+        .collect();
 
     Ok(skills)
 }
@@ -268,11 +305,13 @@ pub async fn get_skill(db: State<'_, Db>, id: String) -> Result<SkillContent, St
 /// [`get_skill`] without the Tauri state (shared with Remote Control).
 pub(crate) async fn get_skill_inner(db: &Db, id: &str) -> Result<SkillContent, String> {
     use sqlx::Row;
-    let row = sqlx::query("SELECT id, name, description, target, source_path, updated_at FROM skills WHERE id = ?")
-        .bind(id)
-        .fetch_one(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let row = sqlx::query(
+        "SELECT id, name, description, target, source_path, updated_at FROM skills WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
 
     let source_path: String = row.get("source_path");
     let skill_md = Path::new(&source_path).join("SKILL.md");
@@ -302,7 +341,11 @@ pub async fn create_skill(
 }
 
 /// [`create_skill`] into the library folder `dir` (shared with Remote Control).
-pub(crate) async fn create_skill_inner(dir: &Path, db: &Db, payload: CreateSkillPayload) -> Result<Skill, String> {
+pub(crate) async fn create_skill_inner(
+    dir: &Path,
+    db: &Db,
+    payload: CreateSkillPayload,
+) -> Result<Skill, String> {
     validate_skill_name(&payload.name)?;
     validate_target(&payload.target)?;
 
@@ -324,7 +367,8 @@ pub(crate) async fn create_skill_inner(dir: &Path, db: &Db, payload: CreateSkill
     let id = Uuid::new_v4().to_string();
     let skill_dir = dir.join(&payload.name);
     fs::create_dir_all(&skill_dir).map_err(|e| e.to_string())?;
-    crate::durable::write_atomic(&skill_dir.join("SKILL.md"), &payload.content).map_err(|e| e.to_string())?;
+    crate::durable::write_atomic(&skill_dir.join("SKILL.md"), &payload.content)
+        .map_err(|e| e.to_string())?;
 
     let source_path = skill_dir.to_string_lossy().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -340,7 +384,14 @@ pub(crate) async fn create_skill_inner(dir: &Path, db: &Db, payload: CreateSkill
         .await
         .map_err(|e| e.to_string())?;
 
-    Ok(Skill { id, name: payload.name, description: payload.description, target: payload.target, source_path, updated_at: now })
+    Ok(Skill {
+        id,
+        name: payload.name,
+        description: payload.description,
+        target: payload.target,
+        source_path,
+        updated_at: now,
+    })
 }
 
 #[tauri::command]
@@ -354,7 +405,11 @@ pub async fn update_skill(
 }
 
 /// [`update_skill`] in the library folder `dir` (shared with Remote Control).
-pub(crate) async fn update_skill_inner(dir: &Path, db: &Db, payload: UpdateSkillPayload) -> Result<Skill, String> {
+pub(crate) async fn update_skill_inner(
+    dir: &Path,
+    db: &Db,
+    payload: UpdateSkillPayload,
+) -> Result<Skill, String> {
     validate_skill_name(&payload.name)?;
     validate_target(&payload.target)?;
 
@@ -395,7 +450,7 @@ pub(crate) async fn update_skill_inner(dir: &Path, db: &Db, payload: UpdateSkill
     if old_name != payload.name {
         let projects = sqlx::query(
             "SELECT p.path, ps.synced_hash_claude, ps.synced_hash_codex
-             FROM project_skills ps JOIN projects p ON p.id = ps.project_id WHERE ps.skill_id = ?"
+             FROM project_skills ps JOIN projects p ON p.id = ps.project_id WHERE ps.skill_id = ?",
         )
         .bind(&payload.id)
         .fetch_all(db)
@@ -406,12 +461,21 @@ pub(crate) async fn update_skill_inner(dir: &Path, db: &Db, payload: UpdateSkill
             let ppath: String = prow.get("path");
             let prev_claude: Option<String> = prow.get("synced_hash_claude");
             let prev_codex: Option<String> = prow.get("synced_hash_codex");
-            if let Err(e) = remove_skill_artifacts(&ppath, &old_name, &old_path, prev_claude.as_deref(), prev_codex.as_deref()) {
+            if let Err(e) = remove_skill_artifacts(
+                &ppath,
+                &old_name,
+                &old_path,
+                prev_claude.as_deref(),
+                prev_codex.as_deref(),
+            ) {
                 errors.push(e);
             }
         }
         if !errors.is_empty() {
-            return Err(format!("Not renamed — clean these up first:\n{}", errors.join("\n")));
+            return Err(format!(
+                "Not renamed — clean these up first:\n{}",
+                errors.join("\n")
+            ));
         }
     }
 
@@ -424,8 +488,11 @@ pub(crate) async fn update_skill_inner(dir: &Path, db: &Db, payload: UpdateSkill
         old_path
     };
 
-    crate::durable::write_atomic(&Path::new(&new_source_path).join("SKILL.md"), &payload.content)
-        .map_err(|e| e.to_string())?;
+    crate::durable::write_atomic(
+        &Path::new(&new_source_path).join("SKILL.md"),
+        &payload.content,
+    )
+    .map_err(|e| e.to_string())?;
 
     let now = chrono::Utc::now().to_rfc3339();
 
@@ -446,7 +513,10 @@ pub(crate) async fn update_skill_inner(dir: &Path, db: &Db, payload: UpdateSkill
         .await
         .map_err(|e| e.to_string())?;
     if !failures.is_empty() {
-        return Err(format!("Saved, but syncing to projects failed:\n{}", failures.join("\n")));
+        return Err(format!(
+            "Saved, but syncing to projects failed:\n{}",
+            failures.join("\n")
+        ));
     }
 
     Ok(Skill {
@@ -460,10 +530,7 @@ pub(crate) async fn update_skill_inner(dir: &Path, db: &Db, payload: UpdateSkill
 }
 
 #[tauri::command]
-pub async fn delete_skill(
-    db: State<'_, Db>,
-    id: String,
-) -> Result<(), String> {
+pub async fn delete_skill(db: State<'_, Db>, id: String) -> Result<(), String> {
     let _sync = crate::sync_freeze::shared().await?;
     delete_skill_inner(db.inner(), &id, false).await
 }
@@ -508,9 +575,19 @@ pub(crate) async fn skill_files(db: &Db, id: &str) -> Result<SkillFiles, String>
     .await
     .map_err(|e| e.to_string())?
     .iter()
-    .map(|r| (r.get("path"), r.get("name"), r.get("synced_hash_claude"), r.get("synced_hash_codex")))
+    .map(|r| {
+        (
+            r.get("path"),
+            r.get("name"),
+            r.get("synced_hash_claude"),
+            r.get("synced_hash_codex"),
+        )
+    })
     .collect();
-    Ok(SkillFiles { source_path, projects })
+    Ok(SkillFiles {
+        source_path,
+        projects,
+    })
 }
 
 /// Remove a deleted skill's files: the project links first (they would dangle once the source is
@@ -518,12 +595,21 @@ pub(crate) async fn skill_files(db: &Db, id: &str) -> Result<SkillFiles, String>
 pub(crate) fn remove_skill_files(f: &SkillFiles, back_up: bool) -> Result<(), String> {
     let mut errors = Vec::new();
     for (ppath, name, prev_claude, prev_codex) in &f.projects {
-        if let Err(e) = remove_skill_artifacts(ppath, name, &f.source_path, prev_claude.as_deref(), prev_codex.as_deref()) {
+        if let Err(e) = remove_skill_artifacts(
+            ppath,
+            name,
+            &f.source_path,
+            prev_claude.as_deref(),
+            prev_codex.as_deref(),
+        ) {
             errors.push(e);
         }
     }
     if !errors.is_empty() {
-        return Err(format!("Not deleted — clean these up first:\n{}", errors.join("\n")));
+        return Err(format!(
+            "Not deleted — clean these up first:\n{}",
+            errors.join("\n")
+        ));
     }
     if back_up && Path::new(&f.source_path).exists() {
         project_links::back_up_library_orphan(Path::new(&f.source_path), "skills")?;
@@ -541,8 +627,8 @@ pub async fn export_skill_zip(
 ) -> Result<(), String> {
     use sqlx::Row;
     use std::io::Write;
-    use zip::ZipWriter;
     use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
 
     let row = sqlx::query("SELECT name, source_path FROM skills WHERE id = ?")
         .bind(&id)
@@ -563,7 +649,8 @@ pub async fn export_skill_zip(
         if path.is_file() {
             let rel = path.strip_prefix(&source_path).map_err(|e| e.to_string())?;
             let zip_path = format!("{}/{}", name, rel.to_string_lossy());
-            zip.start_file(&zip_path, options).map_err(|e| e.to_string())?;
+            zip.start_file(&zip_path, options)
+                .map_err(|e| e.to_string())?;
             let data = fs::read(path).map_err(|e| e.to_string())?;
             zip.write_all(&data).map_err(|e| e.to_string())?;
         }
@@ -589,7 +676,12 @@ pub async fn import_skill_zip(
     // Detect skill name from first path component
     let skill_name = {
         let first = archive.by_index(0).map_err(|e| e.to_string())?;
-        first.name().split('/').next().unwrap_or("imported").to_string()
+        first
+            .name()
+            .split('/')
+            .next()
+            .unwrap_or("imported")
+            .to_string()
     };
 
     validate_skill_name(&skill_name)?;
@@ -625,12 +717,20 @@ pub async fn import_skill_zip(
 /// Record a skill folder just unpacked into the library (`dest_dir`, named
 /// `skill_name`): its description and target from SKILL.md, inserted or — same
 /// name — updated in place (shared with Remote Control's import).
-pub(crate) async fn register_imported_skill_inner(db: &Db, skill_name: String, dest_dir: &Path) -> Result<Skill, String> {
+pub(crate) async fn register_imported_skill_inner(
+    db: &Db,
+    skill_name: String,
+    dest_dir: &Path,
+) -> Result<Skill, String> {
     // Read SKILL.md to get description
     let skill_md_path = dest_dir.join("SKILL.md");
     let content = fs::read_to_string(&skill_md_path).unwrap_or_default();
     let (_, description) = parse_frontmatter(&content);
-    let description = if description.is_empty() { skill_name.clone() } else { description };
+    let description = if description.is_empty() {
+        skill_name.clone()
+    } else {
+        description
+    };
     let target = parse_target(&content);
 
     // Upsert into DB
@@ -724,7 +824,11 @@ pub(crate) fn read_skill_tree(dir: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, Str
         if !entry.file_type().is_file() || entry.file_name() == ".DS_Store" {
             continue;
         }
-        let rel = entry.path().strip_prefix(dir).map_err(|e| e.to_string())?.to_path_buf();
+        let rel = entry
+            .path()
+            .strip_prefix(dir)
+            .map_err(|e| e.to_string())?
+            .to_path_buf();
         let data = fs::read(entry.path()).map_err(|e| e.to_string())?;
         files.push((rel, data));
     }
@@ -748,11 +852,12 @@ pub(crate) async fn import_backup_skill(
     validate_skill_name(name)?;
     validate_target(target)?;
 
-    let local = sqlx::query("SELECT id, description, target, source_path FROM skills WHERE name = ?")
-        .bind(name)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let local =
+        sqlx::query("SELECT id, description, target, source_path FROM skills WHERE name = ?")
+            .bind(name)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
     let dir = match &local {
         Some(row) => PathBuf::from(row.get::<String, _>("source_path")),
         None => skills_dir(app).join(name),
@@ -795,15 +900,19 @@ pub(crate) async fn import_backup_skill(
     match local {
         Some(row) => {
             let id: String = row.get("id");
-            sqlx::query("UPDATE skills SET description = ?, target = ?, updated_at = ? WHERE id = ?")
-                .bind(description)
-                .bind(target)
-                .bind(&now)
-                .bind(&id)
-                .execute(db)
+            sqlx::query(
+                "UPDATE skills SET description = ?, target = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(description)
+            .bind(target)
+            .bind(&now)
+            .bind(&id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+            let failures = sync_skill_to_projects(db, &id)
                 .await
                 .map_err(|e| e.to_string())?;
-            let failures = sync_skill_to_projects(db, &id).await.map_err(|e| e.to_string())?;
             Ok((Upsert::Updated, failures))
         }
         None => {
@@ -813,7 +922,11 @@ pub(crate) async fn import_backup_skill(
                 .await
                 .map_err(|e| e.to_string())?
                 .is_some();
-            let id = if id_hint.is_empty() || id_taken { Uuid::new_v4().to_string() } else { id_hint.to_string() };
+            let id = if id_hint.is_empty() || id_taken {
+                Uuid::new_v4().to_string()
+            } else {
+                id_hint.to_string()
+            };
             sqlx::query("INSERT INTO skills (id, name, description, target, source_path, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
                 .bind(&id)
                 .bind(name)

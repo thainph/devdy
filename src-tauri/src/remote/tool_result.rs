@@ -10,7 +10,9 @@
 //! Advertised as [`FEATURE_TOOL_RESULT`](crate::remote::protocol::FEATURE_TOOL_RESULT).
 
 use crate::remote::command::RejectReason;
-use crate::remote::handler::{accept, command_ack, reject, resolve_run_log, send_payload, HandlerCtx};
+use crate::remote::handler::{
+    accept, command_ack, reject, resolve_run_log, send_payload, HandlerCtx,
+};
 use crate::remote::protocol::{CmdPayload, StreamPayload};
 
 /// Most of one tool result a Controller gets (the head and tail are kept).
@@ -31,7 +33,14 @@ pub fn cap(text: String, max: usize) -> (String, bool) {
         tail += 1;
     }
     let omitted = tail - head;
-    (format!("{}\n… {omitted} bytes omitted …\n{}", &text[..head], &text[tail..]), true)
+    (
+        format!(
+            "{}\n… {omitted} bytes omitted …\n{}",
+            &text[..head],
+            &text[tail..]
+        ),
+        true,
+    )
 }
 
 pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
@@ -55,20 +64,38 @@ pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
         return;
     };
     let id = tool_id.to_string();
-    let found = tokio::task::spawn_blocking(move || crate::commands::runs::scan_tool_result(&path, &id))
-        .await
-        .unwrap_or_else(|_| Err("failed".into()));
+    let found =
+        tokio::task::spawn_blocking(move || crate::commands::runs::scan_tool_result(&path, &id))
+            .await
+            .unwrap_or_else(|_| Err("failed".into()));
     let (text, error, truncated) = match found {
         Ok(text) => {
             let (text, cut) = cap(text, MAX_TOOL_RESULT_BYTES);
             (Some(text), None, cut)
         }
         // The detail (paths, IO errors) stays on the Host.
-        Err(e) => (None, Some(if e.contains("not found") { "not_found" } else { "failed" }.to_string()), false),
+        Err(e) => (
+            None,
+            Some(
+                if e.contains("not found") {
+                    "not_found"
+                } else {
+                    "failed"
+                }
+                .to_string(),
+            ),
+            false,
+        ),
     };
     send_payload(
         ctx,
-        StreamPayload::ToolResult { run_id: run_id.to_string(), tool_use_id: tool_id.to_string(), text, truncated, error },
+        StreamPayload::ToolResult {
+            run_id: run_id.to_string(),
+            tool_use_id: tool_id.to_string(),
+            text,
+            truncated,
+            error,
+        },
     )
     .await;
     accept(ctx, action, Some(run_id), None).await;

@@ -194,7 +194,11 @@ async fn item_name(db: &Db, kind: GroupKind, item_id: &str) -> String {
     .unwrap_or_else(|| item_id.to_string())
 }
 
-pub(crate) async fn member_ids(db: &Db, kind: GroupKind, group_id: &str) -> Result<Vec<String>, String> {
+pub(crate) async fn member_ids(
+    db: &Db,
+    kind: GroupKind,
+    group_id: &str,
+) -> Result<Vec<String>, String> {
     let rows = sqlx::query(&format!(
         "SELECT m.{item} as item_id FROM {members} m
          JOIN {items} i ON i.id = m.{item}
@@ -212,7 +216,11 @@ pub(crate) async fn member_ids(db: &Db, kind: GroupKind, group_id: &str) -> Resu
 }
 
 /// Projects that currently have this group switched on.
-async fn projects_with_group(db: &Db, kind: GroupKind, group_id: &str) -> Result<Vec<String>, String> {
+async fn projects_with_group(
+    db: &Db,
+    kind: GroupKind,
+    group_id: &str,
+) -> Result<Vec<String>, String> {
     let rows = sqlx::query(&format!(
         "SELECT project_id FROM {} WHERE group_id = ?",
         kind.project_groups_table()
@@ -221,7 +229,10 @@ async fn projects_with_group(db: &Db, kind: GroupKind, group_id: &str) -> Result
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
-    Ok(rows.iter().map(|r| r.get::<String, _>("project_id")).collect())
+    Ok(rows
+        .iter()
+        .map(|r| r.get::<String, _>("project_id"))
+        .collect())
 }
 
 /// Is the item pulled in by a group this project has enabled? `excluding_group` skips one group,
@@ -273,7 +284,12 @@ pub async fn claimed_by_enabled_group(
     claimed_by_group(db, kind, project_id, item_id, None).await
 }
 
-async fn is_manual(db: &Db, kind: GroupKind, project_id: &str, item_id: &str) -> Result<bool, String> {
+async fn is_manual(
+    db: &Db,
+    kind: GroupKind,
+    project_id: &str,
+    item_id: &str,
+) -> Result<bool, String> {
     let row = sqlx::query(&format!(
         "SELECT manual FROM {} WHERE project_id = ? AND {} = ?",
         kind.project_items_table(),
@@ -483,8 +499,15 @@ pub async fn reorder_groups(
 }
 
 /// [`reorder_groups`] without the Tauri state (shared with Remote Control).
-pub(crate) async fn reorder_groups_inner(db: &Db, kind: GroupKind, ids: &[String]) -> Result<(), String> {
-    let sql = format!("UPDATE {} SET position = ? WHERE id = ?", kind.groups_table());
+pub(crate) async fn reorder_groups_inner(
+    db: &Db,
+    kind: GroupKind,
+    ids: &[String],
+) -> Result<(), String> {
+    let sql = format!(
+        "UPDATE {} SET position = ? WHERE id = ?",
+        kind.groups_table()
+    );
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     for (index, id) in ids.iter().enumerate() {
         sqlx::query(&sql)
@@ -529,10 +552,13 @@ pub async fn get_group_members(
 /// Every item of a kind as `(id, name)`, by name — lets the MCP broker resolve names and label
 /// members without knowing the table layout.
 pub(crate) async fn list_items(db: &Db, kind: GroupKind) -> Result<Vec<(String, String)>, String> {
-    let rows = sqlx::query(&format!("SELECT id, name FROM {} ORDER BY name", kind.items_table()))
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let rows = sqlx::query(&format!(
+        "SELECT id, name FROM {} ORDER BY name",
+        kind.items_table()
+    ))
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(rows
         .iter()
         .map(|r| (r.get::<String, _>("id"), r.get::<String, _>("name")))
@@ -563,7 +589,12 @@ pub(crate) async fn get_item_groups_inner(
     .map_err(|e| e.to_string())?;
     Ok(rows
         .iter()
-        .map(|r| (r.get::<String, _>("item_id"), r.get::<String, _>("group_id")))
+        .map(|r| {
+            (
+                r.get::<String, _>("item_id"),
+                r.get::<String, _>("group_id"),
+            )
+        })
         .collect())
 }
 
@@ -727,7 +758,8 @@ pub async fn enable_group_for_project(
     group_id: String,
 ) -> Result<GroupApplyOutcome, String> {
     let _sync = crate::sync_freeze::shared().await?;
-    enable_group_for_project_inner(db.inner(), GroupKind::parse(&kind)?, &project_id, &group_id).await
+    enable_group_for_project_inner(db.inner(), GroupKind::parse(&kind)?, &project_id, &group_id)
+        .await
 }
 
 /// [`enable_group_for_project`] without the Tauri state (shared with Remote Control).
@@ -776,7 +808,8 @@ pub async fn disable_group_for_project(
     group_id: String,
 ) -> Result<GroupDisableOutcome, String> {
     let _sync = crate::sync_freeze::shared().await?;
-    disable_group_for_project_inner(db.inner(), GroupKind::parse(&kind)?, &project_id, &group_id).await
+    disable_group_for_project_inner(db.inner(), GroupKind::parse(&kind)?, &project_id, &group_id)
+        .await
 }
 
 /// [`disable_group_for_project`] without the Tauri state (shared with Remote Control).
@@ -889,7 +922,8 @@ mod tests {
 
     /// Throwaway project dir for one test, so rule artifacts land somewhere harmless.
     fn temp_project(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("devdy-groups-{}-{}", label, std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("devdy-groups-{}-{}", label, std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -940,13 +974,15 @@ mod tests {
 
     async fn set_members(db: &Db, group_id: &str, ids: &[&str]) {
         for (i, id) in ids.iter().enumerate() {
-            sqlx::query("INSERT INTO rule_group_members (group_id, rule_id, position) VALUES (?, ?, ?)")
-                .bind(group_id)
-                .bind(id)
-                .bind(i as i64)
-                .execute(db)
-                .await
-                .unwrap();
+            sqlx::query(
+                "INSERT INTO rule_group_members (group_id, rule_id, position) VALUES (?, ?, ?)",
+            )
+            .bind(group_id)
+            .bind(id)
+            .bind(i as i64)
+            .execute(db)
+            .await
+            .unwrap();
         }
     }
 
@@ -969,16 +1005,19 @@ mod tests {
         new_group(&db, "g1").await;
         set_members(&db, "g1", &["a", "b"]).await;
 
-        let outcome = enable_group(&db, GroupKind::Rule, "p1", "g1").await.unwrap();
+        let outcome = enable_group(&db, GroupKind::Rule, "p1", "g1")
+            .await
+            .unwrap();
         assert_eq!(outcome.applied, 2);
         assert!(outcome.failures.is_empty());
         assert_eq!(applied_ids(&db).await, vec!["a", "b"]);
 
-        let linked: i64 = sqlx::query("SELECT COUNT(*) as c FROM project_rule_groups WHERE project_id = 'p1'")
-            .fetch_one(&db)
-            .await
-            .unwrap()
-            .get("c");
+        let linked: i64 =
+            sqlx::query("SELECT COUNT(*) as c FROM project_rule_groups WHERE project_id = 'p1'")
+                .fetch_one(&db)
+                .await
+                .unwrap()
+                .get("c");
         assert_eq!(linked, 1);
     }
 
@@ -990,7 +1029,9 @@ mod tests {
         new_group(&db, "g1").await;
         set_members(&db, "g1", &["a"]).await;
 
-        enable_group(&db, GroupKind::Rule, "p1", "g1").await.unwrap();
+        enable_group(&db, GroupKind::Rule, "p1", "g1")
+            .await
+            .unwrap();
         assert!(!is_manual(&db, GroupKind::Rule, "p1", "a").await.unwrap());
 
         // Flipping it on by hand afterwards upgrades the row to manual.
@@ -1009,16 +1050,24 @@ mod tests {
         set_members(&db, "g1", &["shared", "only-g1"]).await;
         set_members(&db, "g2", &["shared"]).await;
 
-        enable_group(&db, GroupKind::Rule, "p1", "g1").await.unwrap();
-        enable_group(&db, GroupKind::Rule, "p1", "g2").await.unwrap();
+        enable_group(&db, GroupKind::Rule, "p1", "g1")
+            .await
+            .unwrap();
+        enable_group(&db, GroupKind::Rule, "p1", "g2")
+            .await
+            .unwrap();
 
         // Disabling g1 drops its exclusive member but keeps the one g2 still claims.
-        assert!(claimed_by_other_group(&db, GroupKind::Rule, "p1", "shared", "g1")
-            .await
-            .unwrap());
-        assert!(!claimed_by_other_group(&db, GroupKind::Rule, "p1", "only-g1", "g1")
-            .await
-            .unwrap());
+        assert!(
+            claimed_by_other_group(&db, GroupKind::Rule, "p1", "shared", "g1")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !claimed_by_other_group(&db, GroupKind::Rule, "p1", "only-g1", "g1")
+                .await
+                .unwrap()
+        );
     }
 
     /// The direct link and the group link are independent: switching the item off by hand while a
@@ -1032,7 +1081,9 @@ mod tests {
         set_members(&db, "g1", &["a"]).await;
 
         apply_rule_to_project(&db, "p1", "a", true).await.unwrap();
-        enable_group(&db, GroupKind::Rule, "p1", "g1").await.unwrap();
+        enable_group(&db, GroupKind::Rule, "p1", "g1")
+            .await
+            .unwrap();
 
         crate::commands::rules::unlink_rule_from_project(&db, "p1", "a")
             .await
@@ -1066,10 +1117,16 @@ mod tests {
         set_members(&db, "g1", &["hand-picked"]).await;
 
         // User switched it on by hand first, then enabled a group that also contains it.
-        apply_rule_to_project(&db, "p1", "hand-picked", true).await.unwrap();
-        enable_group(&db, GroupKind::Rule, "p1", "g1").await.unwrap();
+        apply_rule_to_project(&db, "p1", "hand-picked", true)
+            .await
+            .unwrap();
+        enable_group(&db, GroupKind::Rule, "p1", "g1")
+            .await
+            .unwrap();
 
-        assert!(is_manual(&db, GroupKind::Rule, "p1", "hand-picked").await.unwrap());
+        assert!(is_manual(&db, GroupKind::Rule, "p1", "hand-picked")
+            .await
+            .unwrap());
         assert_eq!(applied_ids(&db).await, vec!["hand-picked"]);
     }
 }

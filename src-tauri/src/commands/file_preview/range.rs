@@ -185,7 +185,8 @@ fn lines(i: &Index, start: usize, count: usize) -> Result<Vec<String>, String> {
                 // Keep UTF-16 code units whole when cutting.
                 len &= !1;
             }
-            f.seek(SeekFrom::Start(line_from)).map_err(|e| e.to_string())?;
+            f.seek(SeekFrom::Start(line_from))
+                .map_err(|e| e.to_string())?;
             let mut b = vec![0; len as usize];
             f.read_exact(&mut b).map_err(|e| e.to_string())?;
             out.push(decode_line(i, &b));

@@ -59,7 +59,9 @@ pub fn authenticate_owner(reason: &str) -> Result<(), AuthError> {
             Ok(())
         } else {
             // SAFETY: LocalAuthentication passes a valid NSError (or nil) on failure.
-            Err(unsafe { err.as_ref() }.map(|e| from_la_code(e.code())).unwrap_or(AuthError::Failed))
+            Err(unsafe { err.as_ref() }
+                .map(|e| from_la_code(e.code()))
+                .unwrap_or(AuthError::Failed))
         };
         let _ = tx.send(outcome);
     });

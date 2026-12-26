@@ -69,7 +69,9 @@ impl SkipReason {
             SkipReason::PlaywrightEnv(n) => format!("environment variable {n} is set"),
             SkipReason::UnsupportedVersion(v) => format!("unsupported version {v}"),
             SkipReason::NotInstalled => "tested @playwright/mcp is being installed".to_string(),
-            SkipReason::InstallFailed => "tested @playwright/mcp could not be installed".to_string(),
+            SkipReason::InstallFailed => {
+                "tested @playwright/mcp could not be installed".to_string()
+            }
         }
     }
 }
@@ -79,7 +81,9 @@ pub enum Evaluation {
     NotPlaywright,
     Skipped(SkipReason),
     /// Rewritable: the allowlisted pass-through args (in order).
-    Rewritable { args: Vec<String> },
+    Rewritable {
+        args: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,9 +139,11 @@ fn detect(command: &str, args: &[String]) -> Option<Detected> {
         "node" => {
             let (script, rest) = args.split_first()?;
             let script = script.replace('\\', "/");
-            (script.contains("/@playwright/mcp/") && script.ends_with("/cli.js")).then(|| Detected {
-                version: Version::Floating,
-                args: rest.to_vec(),
+            (script.contains("/@playwright/mcp/") && script.ends_with("/cli.js")).then(|| {
+                Detected {
+                    version: Version::Floating,
+                    args: rest.to_vec(),
+                }
             })
         }
         _ => None,
@@ -245,7 +251,12 @@ pub enum Outcome {
 /// Apply the rewrite for a run. The result is an `npx` call on the tested spec;
 /// the caller launches it through `mcp_packages::direct_launch` and reports
 /// [`SkipReason::NotInstalled`] when that install isn't there yet.
-pub fn rewrite(command: &str, args: &[String], env_names: &[String], ep: &BrowserEndpoint) -> Outcome {
+pub fn rewrite(
+    command: &str,
+    args: &[String],
+    env_names: &[String],
+    ep: &BrowserEndpoint,
+) -> Outcome {
     match evaluate(command, args, env_names) {
         Evaluation::NotPlaywright => Outcome::NotPlaywright,
         Evaluation::Skipped(r) => Outcome::Skipped(r),
@@ -274,17 +285,30 @@ mod tests {
     fn expect_args(rest: &[&str]) -> Vec<String> {
         let mut v = s(&["-y", TESTED_PW_MCP]);
         v.extend(s(rest));
-        v.extend(s(&["--cdp-endpoint", "http://127.0.0.1:5555/cdp", "--cdp-header=X-Devdy-Browser: TOKEN"]));
+        v.extend(s(&[
+            "--cdp-endpoint",
+            "http://127.0.0.1:5555/cdp",
+            "--cdp-header=X-Devdy-Browser: TOKEN",
+        ]));
         v
     }
 
     #[test]
     fn detects_all_forms() {
         assert!(is_playwright("npx", &s(&["@playwright/mcp@latest"])));
-        assert!(is_playwright("/usr/local/bin/npx", &s(&["-y", "@playwright/mcp"])));
-        assert!(is_playwright("npx", &s(&["--yes", "--", "@playwright/mcp@0.0.88"])));
+        assert!(is_playwright(
+            "/usr/local/bin/npx",
+            &s(&["-y", "@playwright/mcp"])
+        ));
+        assert!(is_playwright(
+            "npx",
+            &s(&["--yes", "--", "@playwright/mcp@0.0.88"])
+        ));
         assert!(is_playwright("playwright-mcp", &[]));
-        assert!(is_playwright("/opt/bin/playwright-mcp", &s(&["--caps", "vision"])));
+        assert!(is_playwright(
+            "/opt/bin/playwright-mcp",
+            &s(&["--caps", "vision"])
+        ));
         assert!(is_playwright(
             "node",
             &s(&["/x/node_modules/@playwright/mcp/cli.js", "--caps=pdf"])
@@ -298,27 +322,49 @@ mod tests {
 
     #[test]
     fn floating_specs_are_replaced_by_the_tested_pin() {
-        for spec in ["@playwright/mcp@latest", "@playwright/mcp", "@playwright/mcp@^0.0.80", "@playwright/mcp@next"] {
+        for spec in [
+            "@playwright/mcp@latest",
+            "@playwright/mcp",
+            "@playwright/mcp@^0.0.80",
+            "@playwright/mcp@next",
+        ] {
             let out = rewrite("npx", &s(&["-y", spec, "--caps", "vision"]), &[], &ep());
             assert_eq!(
                 out,
-                Outcome::Rewritten { command: "npx".into(), args: expect_args(&["--caps", "vision"]) },
+                Outcome::Rewritten {
+                    command: "npx".into(),
+                    args: expect_args(&["--caps", "vision"])
+                },
                 "{spec}"
             );
         }
         let out = rewrite("playwright-mcp", &s(&["--output-dir=/tmp/o"]), &[], &ep());
         assert_eq!(
             out,
-            Outcome::Rewritten { command: "npx".into(), args: expect_args(&["--output-dir=/tmp/o"]) }
+            Outcome::Rewritten {
+                command: "npx".into(),
+                args: expect_args(&["--output-dir=/tmp/o"])
+            }
         );
-        let out = rewrite("node", &s(&["/n/@playwright/mcp/cli.js", "--no-webmcp"]), &[], &ep());
+        let out = rewrite(
+            "node",
+            &s(&["/n/@playwright/mcp/cli.js", "--no-webmcp"]),
+            &[],
+            &ep(),
+        );
         assert!(matches!(out, Outcome::Rewritten { .. }));
     }
 
     #[test]
     fn exact_tested_version_is_kept_and_others_skipped() {
         let out = rewrite("npx", &s(&["@playwright/mcp@0.0.88"]), &[], &ep());
-        assert_eq!(out, Outcome::Rewritten { command: "npx".into(), args: expect_args(&[]) });
+        assert_eq!(
+            out,
+            Outcome::Rewritten {
+                command: "npx".into(),
+                args: expect_args(&[])
+            }
+        );
         assert_eq!(
             rewrite("npx", &s(&["@playwright/mcp@0.0.70"]), &[], &ep()),
             Outcome::Skipped(SkipReason::UnsupportedVersion("0.0.70".into()))
@@ -327,31 +373,72 @@ mod tests {
 
     #[test]
     fn the_token_header_is_one_argv_element() {
-        let Outcome::Rewritten { args, .. } = rewrite("npx", &s(&["@playwright/mcp"]), &[], &ep()) else {
+        let Outcome::Rewritten { args, .. } = rewrite("npx", &s(&["@playwright/mcp"]), &[], &ep())
+        else {
             panic!()
         };
         assert_eq!(args.last().unwrap(), "--cdp-header=X-Devdy-Browser: TOKEN");
-        assert!(!args.iter().any(|a| a.contains("127.0.0.1") && a.contains("TOKEN")));
+        assert!(!args
+            .iter()
+            .any(|a| a.contains("127.0.0.1") && a.contains("TOKEN")));
     }
 
     #[test]
     fn every_non_allowlisted_arg_skips() {
         for flag in [
-            "--config", "--cdp-endpoint", "--cdp-header", "--extension", "--endpoint", "--user-data-dir",
-            "--isolated", "--storage-state", "--browser", "--executable-path", "--headless", "--device",
-            "--mobile", "--proxy-server", "--viewport-size", "--user-agent", "--init-script",
-            "--grant-permissions", "--block-service-workers", "--allowed-origins", "--blocked-origins",
-            "--save-trace", "--port", "--idle-timeout", "--whatever",
+            "--config",
+            "--cdp-endpoint",
+            "--cdp-header",
+            "--extension",
+            "--endpoint",
+            "--user-data-dir",
+            "--isolated",
+            "--storage-state",
+            "--browser",
+            "--executable-path",
+            "--headless",
+            "--device",
+            "--mobile",
+            "--proxy-server",
+            "--viewport-size",
+            "--user-agent",
+            "--init-script",
+            "--grant-permissions",
+            "--block-service-workers",
+            "--allowed-origins",
+            "--blocked-origins",
+            "--save-trace",
+            "--port",
+            "--idle-timeout",
+            "--whatever",
         ] {
-            let out = rewrite("npx", &s(&["@playwright/mcp@latest", flag, "x"]), &[], &ep());
-            assert_eq!(out, Outcome::Skipped(SkipReason::UnsupportedArg(flag.into())), "{flag}");
+            let out = rewrite(
+                "npx",
+                &s(&["@playwright/mcp@latest", flag, "x"]),
+                &[],
+                &ep(),
+            );
+            assert_eq!(
+                out,
+                Outcome::Skipped(SkipReason::UnsupportedArg(flag.into())),
+                "{flag}"
+            );
             let eq = format!("{flag}=x");
             let out = rewrite("npx", &s(&["@playwright/mcp@latest", &eq]), &[], &ep());
-            assert_eq!(out, Outcome::Skipped(SkipReason::UnsupportedArg(flag.into())), "{eq}");
+            assert_eq!(
+                out,
+                Outcome::Skipped(SkipReason::UnsupportedArg(flag.into())),
+                "{eq}"
+            );
         }
         // A stray positional.
         assert_eq!(
-            rewrite("npx", &s(&["@playwright/mcp", "--no-webmcp=1", "foo"]), &[], &ep()),
+            rewrite(
+                "npx",
+                &s(&["@playwright/mcp", "--no-webmcp=1", "foo"]),
+                &[],
+                &ep()
+            ),
             Outcome::Skipped(SkipReason::UnsupportedArg("(positional)".into()))
         );
     }
@@ -369,7 +456,9 @@ mod tests {
         let env = s(&["FOO", "PLAYWRIGHT_MCP_CDP_ENDPOINT"]);
         assert_eq!(
             rewrite("npx", &s(&["@playwright/mcp"]), &env, &ep()),
-            Outcome::Skipped(SkipReason::PlaywrightEnv("PLAYWRIGHT_MCP_CDP_ENDPOINT".into()))
+            Outcome::Skipped(SkipReason::PlaywrightEnv(
+                "PLAYWRIGHT_MCP_CDP_ENDPOINT".into()
+            ))
         );
         assert!(matches!(
             rewrite("npx", &s(&["@playwright/mcp"]), &s(&["DEBUG"]), &ep()),
@@ -379,9 +468,12 @@ mod tests {
 
     #[test]
     fn rewrite_is_idempotent() {
-        let Outcome::Rewritten { command, args } =
-            rewrite("npx", &s(&["@playwright/mcp@latest", "--caps", "vision"]), &[], &ep())
-        else {
+        let Outcome::Rewritten { command, args } = rewrite(
+            "npx",
+            &s(&["@playwright/mcp@latest", "--caps", "vision"]),
+            &[],
+            &ep(),
+        ) else {
             panic!()
         };
         let again = rewrite(&command, &args, &[], &ep());
@@ -390,7 +482,10 @@ mod tests {
 
     #[test]
     fn non_playwright_servers_are_untouched() {
-        assert_eq!(rewrite("npx", &s(&["-y", "slack-mcp-server"]), &[], &ep()), Outcome::NotPlaywright);
+        assert_eq!(
+            rewrite("npx", &s(&["-y", "slack-mcp-server"]), &[], &ep()),
+            Outcome::NotPlaywright
+        );
         assert_eq!(evaluate("uvx", &[], &[]), Evaluation::NotPlaywright);
     }
 

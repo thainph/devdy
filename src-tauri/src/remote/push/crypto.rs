@@ -79,7 +79,11 @@ pub fn parse_auth_secret(b64: &str) -> Option<[u8; 16]> {
 
 /// Encrypt `plaintext` for a subscription (RFC 8291 §3.4) with a fresh
 /// ephemeral key and salt. Returns the full `aes128gcm` request body.
-pub fn encrypt(ua_public: &PublicKey, auth_secret: &[u8; 16], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+pub fn encrypt(
+    ua_public: &PublicKey,
+    auth_secret: &[u8; 16],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, String> {
     let as_secret = generate_secret_key();
     let mut salt = [0u8; 16];
     rand::rngs::OsRng.fill_bytes(&mut salt);
@@ -141,7 +145,12 @@ pub fn encrypt_with(
 
 /// The `Authorization` header value for a push to `audience` (the endpoint's
 /// origin): `vapid t=<jwt>, k=<public key>` (RFC 8292 §3).
-pub fn vapid_authorization(key: &SecretKey, audience: &str, subject: &str, now_unix: u64) -> String {
+pub fn vapid_authorization(
+    key: &SecretKey,
+    audience: &str,
+    subject: &str,
+    now_unix: u64,
+) -> String {
     let jwt = vapid_jwt(key, audience, subject, now_unix + VAPID_TTL_SECS);
     let k = b64url(&public_bytes(&key.public_key()));
     format!("vapid t={jwt}, k={k}")
@@ -180,7 +189,10 @@ mod tests {
             parse_public_key("BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4")
                 .unwrap();
         let auth = parse_auth_secret("BTBZMqHH6r4Tts7J_aSIgg").unwrap();
-        let salt: [u8; 16] = b64url_decode("DGv6ra1nlYgDCS1FRnbzlw").unwrap().try_into().unwrap();
+        let salt: [u8; 16] = b64url_decode("DGv6ra1nlYgDCS1FRnbzlw")
+            .unwrap()
+            .try_into()
+            .unwrap();
         let body = encrypt_with(
             &as_secret,
             &salt,
@@ -211,12 +223,19 @@ mod tests {
     #[test]
     fn vapid_jwt_has_the_es256_shape_and_verifies() {
         let key = generate_secret_key();
-        let jwt = vapid_jwt(&key, "https://fcm.googleapis.com", "mailto:a@b.c", 1_700_000_000);
+        let jwt = vapid_jwt(
+            &key,
+            "https://fcm.googleapis.com",
+            "mailto:a@b.c",
+            1_700_000_000,
+        );
         let parts: Vec<&str> = jwt.split('.').collect();
         assert_eq!(parts.len(), 3);
-        let header: serde_json::Value = serde_json::from_slice(&b64url_decode(parts[0]).unwrap()).unwrap();
+        let header: serde_json::Value =
+            serde_json::from_slice(&b64url_decode(parts[0]).unwrap()).unwrap();
         assert_eq!(header, serde_json::json!({ "typ": "JWT", "alg": "ES256" }));
-        let claims: serde_json::Value = serde_json::from_slice(&b64url_decode(parts[1]).unwrap()).unwrap();
+        let claims: serde_json::Value =
+            serde_json::from_slice(&b64url_decode(parts[1]).unwrap()).unwrap();
         assert_eq!(
             claims,
             serde_json::json!({ "aud": "https://fcm.googleapis.com", "exp": 1_700_000_000u64, "sub": "mailto:a@b.c" })
@@ -225,7 +244,8 @@ mod tests {
         assert_eq!(sig_bytes.len(), 64, "raw r||s, not DER");
         let sig = Signature::from_slice(&sig_bytes).unwrap();
         let vk = VerifyingKey::from(&SigningKey::from(&key));
-        vk.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig).unwrap();
+        vk.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig)
+            .unwrap();
     }
 
     #[test]
@@ -234,9 +254,15 @@ mod tests {
         let h = vapid_authorization(&key, "https://web.push.apple.com", "mailto:a@b.c", 100);
         let k = h.split(", k=").nth(1).unwrap();
         assert_eq!(b64url_decode(k).unwrap(), public_bytes(&key.public_key()));
-        let jwt = h.strip_prefix("vapid t=").unwrap().split(',').next().unwrap();
+        let jwt = h
+            .strip_prefix("vapid t=")
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap();
         let claims: serde_json::Value =
-            serde_json::from_slice(&b64url_decode(jwt.split('.').nth(1).unwrap()).unwrap()).unwrap();
+            serde_json::from_slice(&b64url_decode(jwt.split('.').nth(1).unwrap()).unwrap())
+                .unwrap();
         assert_eq!(claims["exp"], 100 + VAPID_TTL_SECS);
     }
 

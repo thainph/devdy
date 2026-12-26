@@ -64,7 +64,14 @@ where
     let (tx, done) = watch::channel(None);
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let fut = start(cancel.clone());
-    map.insert(engine, Job { id, cancel, done: done.clone() });
+    map.insert(
+        engine,
+        Job {
+            id,
+            cancel,
+            done: done.clone(),
+        },
+    );
     drop(map);
     tauri::async_runtime::spawn(async move {
         let unregister = Unregister { engine, id };
@@ -138,14 +145,20 @@ mod tests {
             move |cancel: CancellationToken| async move {
                 starts.fetch_add(1, Ordering::SeqCst);
                 cancel.cancelled().await;
-                Err(EngineError::Cancelled { engine: Engine::Node })
+                Err(EngineError::Cancelled {
+                    engine: Engine::Node,
+                })
             }
         };
         let first = join_or_start(engine, start(starts.clone()));
         let second = join_or_start(engine, start(starts.clone()));
         assert!(jobs().contains_key(&engine));
         tokio::time::sleep(Duration::from_millis(20)).await;
-        assert_eq!(starts.load(Ordering::SeqCst), 1, "one task for both requests");
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            1,
+            "one task for both requests"
+        );
 
         assert!(cancel(engine));
         let (a, b) = tokio::join!(wait(engine, first), wait(engine, second));

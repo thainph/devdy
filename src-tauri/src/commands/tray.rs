@@ -72,14 +72,24 @@ const FOCUS_ID: &str = "tray:focus";
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TrayItem {
     /// A clickable row. `id` is one of the `tray:` ids above.
-    Item { id: String, label: String },
+    Item {
+        id: String,
+        label: String,
+    },
     /// A greyed-out, non-clickable row (a section title, or "No running sessions").
-    Header { label: String },
+    Header {
+        label: String,
+    },
     /// A nested menu (a conductor with its workers, recent projects, …).
-    Submenu { label: String, items: Vec<TrayItem> },
+    Submenu {
+        label: String,
+        items: Vec<TrayItem>,
+    },
     /// Where the "Other windows" submenu goes: every cached window but the main
     /// one. Rendered nothing when no pop-out is open.
-    OtherWindows { label: String },
+    OtherWindows {
+        label: String,
+    },
     Separator,
 }
 
@@ -244,12 +254,20 @@ fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEvent) 
         return;
     }
     if let Some(action) = id.strip_prefix(MENU_PREFIX) {
-        let _ = app.emit_to("main", super::app_menu::MENU_ACTION_EVENT, action.to_string());
+        let _ = app.emit_to(
+            "main",
+            super::app_menu::MENU_ACTION_EVENT,
+            action.to_string(),
+        );
         return;
     }
     if let Some(action) = id.strip_prefix(SHOW_PREFIX) {
         raise_main(app);
-        let _ = app.emit_to("main", super::app_menu::MENU_ACTION_EVENT, action.to_string());
+        let _ = app.emit_to(
+            "main",
+            super::app_menu::MENU_ACTION_EVENT,
+            action.to_string(),
+        );
         return;
     }
     if let Some(action) = id.strip_prefix(ACTION_PREFIX) {
@@ -351,7 +369,10 @@ fn apply_tray_spec(state: &TrayState, spec: TraySpec) -> Result<TrayApplyResult,
         *windows = w;
     }
     if let Some(title) = spec.title {
-        let new_title = title.as_deref().filter(|t| !t.is_empty()).map(str::to_string);
+        let new_title = title
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .map(str::to_string);
         let mut last_title = state.last_title.lock().map_err(|e| e.to_string())?;
         if *last_title != new_title {
             *last_title = new_title.clone();
@@ -394,7 +415,8 @@ pub fn set_tray_menu<R: Runtime>(app: AppHandle<R>, spec: TraySpec) -> Result<()
         // Only touch the title when the frontend actually sent one (outer Some).
         // Compare with the last value to avoid a redundant syscall every resend.
         if let Some(new_title) = r.title_update {
-            tray.set_title(new_title.as_deref()).map_err(|e| e.to_string())?;
+            tray.set_title(new_title.as_deref())
+                .map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -427,11 +449,21 @@ mod tests {
     }
 
     fn spec_items(items: Vec<TrayItem>) -> TraySpec {
-        TraySpec { items: Some(items), windows: None, quit_label: None, title: None }
+        TraySpec {
+            items: Some(items),
+            windows: None,
+            quit_label: None,
+            title: None,
+        }
     }
 
     fn spec_title(title: Option<&str>) -> TraySpec {
-        TraySpec { items: None, windows: None, quit_label: None, title: Some(title.map(str::to_string)) }
+        TraySpec {
+            items: None,
+            windows: None,
+            quit_label: None,
+            title: Some(title.map(str::to_string)),
+        }
     }
 
     #[test]
@@ -446,15 +478,24 @@ mod tests {
 
         // Second update with the same items: no change.
         let r2 = apply_tray_spec(&state, spec_items(items_a.clone())).unwrap();
-        assert!(!r2.menu_changed, "identical re-send must not be detected as a change");
+        assert!(
+            !r2.menu_changed,
+            "identical re-send must not be detected as a change"
+        );
 
         // Third update with different items: change detected.
         let r3 = apply_tray_spec(&state, spec_items(items_b)).unwrap();
-        assert!(r3.menu_changed, "actually different items must be detected as a change");
+        assert!(
+            r3.menu_changed,
+            "actually different items must be detected as a change"
+        );
 
         // Title dedup: first send is a change.
         let rt1 = apply_tray_spec(&state, spec_title(Some("⚠1"))).unwrap();
-        assert!(rt1.title_update.is_some(), "new title must trigger an update");
+        assert!(
+            rt1.title_update.is_some(),
+            "new title must trigger an update"
+        );
 
         // Same title again: no change.
         let rt2 = apply_tray_spec(&state, spec_title(Some("⚠1"))).unwrap();
@@ -462,7 +503,10 @@ mod tests {
 
         // Different title: change detected.
         let rt3 = apply_tray_spec(&state, spec_title(Some("⚠2"))).unwrap();
-        assert!(rt3.title_update.is_some(), "changed title must trigger an update");
+        assert!(
+            rt3.title_update.is_some(),
+            "changed title must trigger an update"
+        );
     }
 
     #[test]

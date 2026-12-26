@@ -169,9 +169,15 @@ fn query_param(query: &str, key: &str) -> Option<String> {
 /// Minimal HTML shown in the browser after the redirect lands.
 fn done_page(ok: bool) -> String {
     let (title, body) = if ok {
-        ("Connected", "Google account connected. You can close this tab and return to Devdy.")
+        (
+            "Connected",
+            "Google account connected. You can close this tab and return to Devdy.",
+        )
     } else {
-        ("Failed", "Authorization failed or was cancelled. You can close this tab.")
+        (
+            "Failed",
+            "Authorization failed or was cancelled. You can close this tab.",
+        )
     };
     let html = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title>\
@@ -316,7 +322,11 @@ async fn run_oauth(
         .ok()
         .and_then(|r| r.error_for_status().ok())
     {
-        Some(r) => r.json::<UserInfo>().await.map(|u| u.email).unwrap_or_default(),
+        Some(r) => r
+            .json::<UserInfo>()
+            .await
+            .map(|u| u.email)
+            .unwrap_or_default(),
         None => String::new(),
     };
 
@@ -534,7 +544,11 @@ pub async fn validate_google_account(
         .ok()
         .and_then(|r| r.error_for_status().ok())
     {
-        Some(r) => r.json::<UserInfo>().await.map(|u| u.email).unwrap_or_default(),
+        Some(r) => r
+            .json::<UserInfo>()
+            .await
+            .map(|u| u.email)
+            .unwrap_or_default(),
         None => String::new(),
     };
 
@@ -589,12 +603,14 @@ pub async fn reauth_google_account(
     id: String,
 ) -> Result<GoogleAccount, String> {
     let _sync = crate::sync_freeze::shared().await?;
-    let row = sqlx::query("SELECT id, label, email, scope, is_default, created_at FROM google_accounts WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(db.inner())
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Account not found.".to_string())?;
+    let row = sqlx::query(
+        "SELECT id, label, email, scope, is_default, created_at FROM google_accounts WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(db.inner())
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| "Account not found.".to_string())?;
     let account = row_to_account(&row);
 
     let (client_id, client_secret) = match secrets::get_google_client() {
@@ -660,11 +676,12 @@ pub(crate) async fn delete_google_account_rows(db: &Db, id: &str) -> Result<(), 
         .map_err(|e| e.to_string())?;
 
     if was_default == Some(1) {
-        if let Some(next_id) =
-            sqlx::query_scalar::<_, String>("SELECT id FROM google_accounts ORDER BY created_at LIMIT 1")
-                .fetch_optional(db)
-                .await
-                .map_err(|e| e.to_string())?
+        if let Some(next_id) = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM google_accounts ORDER BY created_at LIMIT 1",
+        )
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?
         {
             sqlx::query("UPDATE google_accounts SET is_default = 1 WHERE id = ?")
                 .bind(&next_id)

@@ -217,7 +217,13 @@ async fn probe_claude_model(env: ProbeEnv, model: String) -> ModelValidation {
                 continue;
             };
             match v.get("type").and_then(|x| x.as_str()) {
-                Some("_devdy_valid") => return ModelValidation { model: model.clone(), ok: true, error: None },
+                Some("_devdy_valid") => {
+                    return ModelValidation {
+                        model: model.clone(),
+                        ok: true,
+                        error: None,
+                    }
+                }
                 Some("_devdy_invalid") | Some("_devdy_error") => {
                     let msg = v
                         .get("error")
@@ -229,14 +235,20 @@ async fn probe_claude_model(env: ProbeEnv, model: String) -> ModelValidation {
                 _ => {}
             }
         }
-        fail(model.clone(), "Sidecar closed without a verdict".to_string())
+        fail(
+            model.clone(),
+            "Sidecar closed without a verdict".to_string(),
+        )
     };
 
-    let verdict = match tokio::time::timeout(Duration::from_secs(VALIDATE_TIMEOUT_SECS), drain).await
-    {
-        Ok(v) => v,
-        Err(_) => fail(model.clone(), format!("Timed out after {VALIDATE_TIMEOUT_SECS}s")),
-    };
+    let verdict =
+        match tokio::time::timeout(Duration::from_secs(VALIDATE_TIMEOUT_SECS), drain).await {
+            Ok(v) => v,
+            Err(_) => fail(
+                model.clone(),
+                format!("Timed out after {VALIDATE_TIMEOUT_SECS}s"),
+            ),
+        };
     let _ = child.start_kill();
     let _ = child.wait().await;
     drop(stdin);
@@ -435,7 +447,10 @@ fn parse_codex_models(stdout: &str) -> Result<Vec<ModelOption>, String> {
             .and_then(|x| x.as_str())
             .filter(|s| !s.trim().is_empty())
             .map(|s| s.trim().to_string());
-        let priority = m.get("priority").and_then(|x| x.as_i64()).unwrap_or(i64::MAX);
+        let priority = m
+            .get("priority")
+            .and_then(|x| x.as_i64())
+            .unwrap_or(i64::MAX);
         scored.push((
             priority,
             idx,
@@ -546,7 +561,8 @@ pub async fn refresh_codex_models(
         None => ("default".to_string(), "Global Codex login".to_string()),
     };
 
-    let outcome = discover_codex_models(&codex, account.as_ref().map(|a| a.codex_home.as_path())).await;
+    let outcome =
+        discover_codex_models(&codex, account.as_ref().map(|a| a.codex_home.as_path())).await;
 
     let prev = parse_cache_map(read_setting(db.inner(), CODEX_CACHE_KEY).await.as_deref())
         .remove(&account_key);
@@ -627,4 +643,3 @@ pub async fn get_model_caches(db: State<'_, Db>) -> Result<ModelCaches, String> 
             .unwrap_or_else(|| "default".to_string()),
     })
 }
-

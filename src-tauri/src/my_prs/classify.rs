@@ -59,11 +59,18 @@ pub(super) struct Response {
 }
 
 fn nodes<'a>(v: &'a Value, ptr: &str) -> impl Iterator<Item = &'a Value> {
-    v.pointer(ptr).and_then(Value::as_array).into_iter().flatten().filter(|n| n.is_object())
+    v.pointer(ptr)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|n| n.is_object())
 }
 
 fn text(v: &Value, ptr: &str) -> Option<String> {
-    v.pointer(ptr).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+    v.pointer(ptr)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// `s` trimmed and cut to at most `max` characters (the ellipsis included).
@@ -77,7 +84,10 @@ fn shorten(s: &str, max: usize) -> String {
 }
 
 fn body_of(v: &Value) -> String {
-    shorten(v.get("body").and_then(Value::as_str).unwrap_or_default(), MAX_BODY_CHARS)
+    shorten(
+        v.get("body").and_then(Value::as_str).unwrap_or_default(),
+        MAX_BODY_CHARS,
+    )
 }
 
 struct Actor {
@@ -91,7 +101,9 @@ struct Actor {
 impl Actor {
     /// `v` is an `author` / `requestedReviewer` node, null for a deleted account.
     fn parse(v: Option<&Value>, own: &HashSet<String>) -> Actor {
-        let login = v.and_then(|a| text(a, "/login")).unwrap_or_else(|| GHOST.to_string());
+        let login = v
+            .and_then(|a| text(a, "/login"))
+            .unwrap_or_else(|| GHOST.to_string());
         let lower = login.to_lowercase();
         Actor {
             is_bot: v.and_then(|a| a.get("__typename")).and_then(Value::as_str) == Some("Bot")
@@ -110,7 +122,11 @@ impl Actor {
 
 /// Read one PR; None when the node isn't a usable PR.
 /// `own_logins`: the user's accounts, lowercased.
-pub(super) fn parse_pr(node: &Value, own_logins: &HashSet<String>, account_label: &str) -> Option<Pr> {
+pub(super) fn parse_pr(
+    node: &Value,
+    own_logins: &HashSet<String>,
+    account_label: &str,
+) -> Option<Pr> {
     let number = node.get("number").and_then(Value::as_u64)?;
     let name = text(node, "/repository/nameWithOwner")?;
     let (owner, repo) = name.split_once('/')?;
@@ -119,13 +135,20 @@ pub(super) fn parse_pr(node: &Value, own_logins: &HashSet<String>, account_label
     let mut own = own_logins.clone();
     own.extend(text(node, "/author/login").map(|l| l.to_lowercase()));
 
-    let draft = node.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+    let draft = node
+        .get("isDraft")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mergeable = text(node, "/mergeable");
     let review_decision = text(node, "/reviewDecision");
     let ci_state = text(node, "/commits/nodes/0/commit/statusCheckRollup/state");
     let reviewers = reviewers(node, &own);
     let threads = threads(node, &own);
-    let refused = |fields: &[&str]| fields.iter().any(|f| node.pointer(&format!("/{REFUSED}/{f}")).is_some());
+    let refused = |fields: &[&str]| {
+        fields
+            .iter()
+            .any(|f| node.pointer(&format!("/{REFUSED}/{f}")).is_some())
+    };
     let more = |ptr: &str| node.pointer(ptr).and_then(Value::as_bool) == Some(true);
     let unreadable = mergeable.is_none()
         || refused(&["mergeable", "commits", "reviewDecision", "reviewThreads"])
@@ -184,10 +207,12 @@ pub(super) fn review_status(i: &MyPrItem) -> MyPrReviewStatus {
     if decision == Some("CHANGES_REQUESTED") || people().any(|r| r.state == ChangesRequested) {
         return MyPrReviewStatus::ChangesRequested;
     }
-    if decision == Some("APPROVED") || people().any(|r| matches!(r.state, Approved | ApprovedStale)) {
+    if decision == Some("APPROVED") || people().any(|r| matches!(r.state, Approved | ApprovedStale))
+    {
         return MyPrReviewStatus::Approved;
     }
-    if i.unresolved_count > 0 || i.last_activity.is_some() || people().any(|r| r.state == Commented) {
+    if i.unresolved_count > 0 || i.last_activity.is_some() || people().any(|r| r.state == Commented)
+    {
         return MyPrReviewStatus::Commented;
     }
     MyPrReviewStatus::Waiting
@@ -286,8 +311,14 @@ fn reviewers(node: &Value, own: &HashSet<String>) -> Vec<MyPrReviewer> {
         put(actor, state, text(r, "/submittedAt"));
     }
     let mut pending: Vec<MyPrReviewer> = Vec::new();
-    for r in nodes(node, "/reviewRequests/nodes").filter_map(|n| n.get("requestedReviewer")).filter(|r| r.is_object()) {
-        let is_team = matches!(text(r, "/__typename").as_deref(), Some("Team" | "EnterpriseTeam"));
+    for r in nodes(node, "/reviewRequests/nodes")
+        .filter_map(|n| n.get("requestedReviewer"))
+        .filter(|r| r.is_object())
+    {
+        let is_team = matches!(
+            text(r, "/__typename").as_deref(),
+            Some("Team" | "EnterpriseTeam")
+        );
         let (login, kind, is_bot) = if is_team {
             // Without `read:org` GitHub gives no name (see `fetch::query`).
             let slug = text(r, "/combinedSlug").or_else(|| text(r, "/slug"));
@@ -310,7 +341,11 @@ fn reviewers(node: &Value, own: &HashSet<String>) -> Vec<MyPrReviewer> {
         });
     }
     let mut out: Vec<MyPrReviewer> = by_login.into_values().collect();
-    out.sort_by(|a, b| b.submitted_at.cmp(&a.submitted_at).then_with(|| a.login.cmp(&b.login)));
+    out.sort_by(|a, b| {
+        b.submitted_at
+            .cmp(&a.submitted_at)
+            .then_with(|| a.login.cmp(&b.login))
+    });
     out.extend(pending);
     out
 }
@@ -333,22 +368,33 @@ fn thread_comments(thread: &Value) -> impl Iterator<Item = &Value> {
 pub(super) fn needs_last_comments(thread: &Value) -> bool {
     let read = nodes(thread, "/comments/nodes").count() as u64;
     thread.get("isResolved").and_then(Value::as_bool) != Some(true)
-        && thread.pointer("/comments/totalCount").and_then(Value::as_u64).unwrap_or(0) > read
+        && thread
+            .pointer("/comments/totalCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            > read
 }
 
 fn threads(node: &Value, own: &HashSet<String>) -> Threads {
     let mut out = Threads::default();
     let (mut people, mut bots) = (Vec::new(), Vec::new());
     for t in nodes(node, "/reviewThreads/nodes") {
-        let Some(first) = nodes(t, "/comments/nodes").next() else { continue };
+        let Some(first) = nodes(t, "/comments/nodes").next() else {
+            continue;
+        };
         let author = Actor::parse(first.get("author"), own);
         out.by_bots += u32::from(author.is_bot);
         if t.get("isResolved").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-        let actors: Vec<Actor> = thread_comments(t).map(|c| Actor::parse(c.get("author"), own)).collect();
+        let actors: Vec<Actor> = thread_comments(t)
+            .map(|c| Actor::parse(c.get("author"), own))
+            .collect();
         // Comments nobody read in between may well be a person's.
-        let total = t.pointer("/comments/totalCount").and_then(Value::as_u64).unwrap_or(0);
+        let total = t
+            .pointer("/comments/totalCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         let has_person = actors.iter().any(Actor::is_other) || total > actors.len() as u64;
         // Only the user wrote there: a note to self, nothing to answer.
         if !has_person && !actors.iter().any(|a| a.is_bot) {
@@ -357,7 +403,14 @@ fn threads(node: &Value, own: &HashSet<String>) -> Threads {
         // The user answered a person last (bots aside): the reviewer's turn,
         // not the user's. Only when the end of the thread was read.
         let end_read = total <= actors.len() as u64;
-        if has_person && end_read && actors.iter().rev().find(|a| !a.is_bot).is_some_and(|a| a.is_me) {
+        if has_person
+            && end_read
+            && actors
+                .iter()
+                .rev()
+                .find(|a| !a.is_bot)
+                .is_some_and(|a| a.is_me)
+        {
             continue;
         }
         let thread = MyPrThread {
@@ -365,7 +418,10 @@ fn threads(node: &Value, own: &HashSet<String>) -> Threads {
             is_bot: !has_person,
             path: text(t, "/path"),
             // Outdated threads keep only the original line.
-            line: t.get("line").and_then(Value::as_u64).or_else(|| t.get("originalLine").and_then(Value::as_u64)),
+            line: t
+                .get("line")
+                .and_then(Value::as_u64)
+                .or_else(|| t.get("originalLine").and_then(Value::as_u64)),
             body: body_of(first),
             created_at: text(first, "/createdAt").unwrap_or_default(),
             url: text(first, "/url"),
@@ -389,7 +445,13 @@ fn bot_comments(node: &Value, own: &HashSet<String>) -> u32 {
     let comments = nodes(node, "/comments/nodes").filter(is_bot).count();
     let reviews = nodes(node, "/reviews/nodes")
         .filter(is_bot)
-        .filter(|r| !r.get("body").and_then(Value::as_str).unwrap_or_default().trim().is_empty())
+        .filter(|r| {
+            !r.get("body")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .is_empty()
+        })
         .count();
     (comments + reviews) as u32
 }
@@ -400,27 +462,41 @@ fn last_activity(node: &Value, own: &HashSet<String>) -> Option<MyPrActivity> {
     let activity = |v: &Value, kind: &str, at: &str| {
         let actor = Actor::parse(v.get("author"), own);
         let at = text(v, at)?;
-        actor.is_other().then(|| MyPrActivity { author: actor.login, kind: kind.to_string(), body: body_of(v), at })
+        actor.is_other().then(|| MyPrActivity {
+            author: actor.login,
+            kind: kind.to_string(),
+            body: body_of(v),
+            at,
+        })
     };
-    let reviews = nodes(node, "/reviews/nodes").chain(nodes(node, "/latestOpinionatedReviews/nodes")).filter_map(|r| {
-        let kind = match r.get("state").and_then(Value::as_str) {
-            Some("APPROVED") => "approved",
-            Some("CHANGES_REQUESTED") => "changes_requested",
-            Some("COMMENTED") => "commented",
-            // Dismissed, or not submitted yet.
-            _ => return None,
-        };
-        activity(r, kind, "/submittedAt")
-    });
-    let comments = nodes(node, "/comments/nodes").filter_map(|c| activity(c, "commented", "/createdAt"));
+    let reviews = nodes(node, "/reviews/nodes")
+        .chain(nodes(node, "/latestOpinionatedReviews/nodes"))
+        .filter_map(|r| {
+            let kind = match r.get("state").and_then(Value::as_str) {
+                Some("APPROVED") => "approved",
+                Some("CHANGES_REQUESTED") => "changes_requested",
+                Some("COMMENTED") => "commented",
+                // Dismissed, or not submitted yet.
+                _ => return None,
+            };
+            activity(r, kind, "/submittedAt")
+        });
+    let comments =
+        nodes(node, "/comments/nodes").filter_map(|c| activity(c, "commented", "/createdAt"));
     let replies: Vec<MyPrActivity> = nodes(node, "/reviewThreads/nodes")
         .flat_map(|t| nodes(t, "/comments/nodes"))
         .filter_map(|c| activity(c, "commented", "/createdAt"))
         .collect();
-    let mut last = reviews.chain(comments).chain(replies.iter().cloned()).max_by(|a, b| a.at.cmp(&b.at))?;
+    let mut last = reviews
+        .chain(comments)
+        .chain(replies.iter().cloned())
+        .max_by(|a, b| a.at.cmp(&b.at))?;
     // A reply in a thread comes wrapped in a review without text: show the reply.
     if last.kind == "commented" && last.body.is_empty() {
-        let reply = replies.into_iter().filter(|r| r.author == last.author).max_by(|a, b| a.at.cmp(&b.at));
+        let reply = replies
+            .into_iter()
+            .filter(|r| r.author == last.author)
+            .max_by(|a, b| a.at.cmp(&b.at));
         last.body = reply.map(|r| r.body).unwrap_or_default();
     }
     Some(last)
@@ -433,8 +509,14 @@ fn responses(node: &Value, own: &HashSet<String>) -> Vec<Response> {
     let mut opinions: HashMap<String, (String, Option<Response>)> = HashMap::new();
     for r in nodes(node, "/reviews/nodes").chain(nodes(node, "/latestOpinionatedReviews/nodes")) {
         let actor = Actor::parse(r.get("author"), own);
-        let Some(at) = text(r, "/submittedAt").filter(|_| actor.is_other()) else { continue };
-        let response = |kind| Response { kind, who: actor.login.clone(), at: at.clone() };
+        let Some(at) = text(r, "/submittedAt").filter(|_| actor.is_other()) else {
+            continue;
+        };
+        let response = |kind| Response {
+            kind,
+            who: actor.login.clone(),
+            at: at.clone(),
+        };
         let opinion = match r.get("state").and_then(Value::as_str) {
             Some("COMMENTED") => {
                 out.push(response(ResponseKind::Commented));
@@ -455,7 +537,11 @@ fn responses(node: &Value, own: &HashSet<String>) -> Vec<Response> {
     for c in nodes(node, "/comments/nodes").chain(replies) {
         let actor = Actor::parse(c.get("author"), own);
         if let Some(at) = text(c, "/createdAt").filter(|_| actor.is_other()) {
-            out.push(Response { kind: ResponseKind::Commented, who: actor.login, at });
+            out.push(Response {
+                kind: ResponseKind::Commented,
+                who: actor.login,
+                at,
+            });
         }
     }
     out
@@ -521,7 +607,11 @@ mod tests {
     }
 
     fn requests(v: Vec<Value>) -> Value {
-        list(v.into_iter().map(|r| json!({ "requestedReviewer": r })).collect())
+        list(
+            v.into_iter()
+                .map(|r| json!({ "requestedReviewer": r }))
+                .collect(),
+        )
     }
 
     fn ci(state: &str) -> Value {
@@ -529,7 +619,11 @@ mod tests {
     }
 
     fn approval() -> Value {
-        list(vec![review(user("ann"), "APPROVED", "2026-01-03T00:00:00Z")])
+        list(vec![review(
+            user("ann"),
+            "APPROVED",
+            "2026-01-03T00:00:00Z",
+        )])
     }
 
     #[test]
@@ -542,15 +636,27 @@ mod tests {
         assert_eq!(parse(json!({ "reviews": list(vec![review(user("ann"), "COMMENTED", "2026-01-03T00:00:00Z")]) })).review_state, Commented);
         let open_thread = json!({ "reviewThreads": list(vec![thread(false, vec![comment(user("ann"), "2026-01-03T00:00:00Z", "why?")])]) });
         assert_eq!(parse(open_thread).review_state, Commented);
-        assert_eq!(parse(json!({ "latestOpinionatedReviews": approval() })).review_state, Approved);
-        assert_eq!(parse(json!({ "reviewDecision": "APPROVED" })).review_state, Approved);
+        assert_eq!(
+            parse(json!({ "latestOpinionatedReviews": approval() })).review_state,
+            Approved
+        );
+        assert_eq!(
+            parse(json!({ "reviewDecision": "APPROVED" })).review_state,
+            Approved
+        );
         // Changes requested beats an approval from someone else.
         let both = list(vec![
             review(user("ann"), "APPROVED", "2026-01-03T00:00:00Z"),
             review(user("bob"), "CHANGES_REQUESTED", "2026-01-04T00:00:00Z"),
         ]);
-        assert_eq!(parse(json!({ "latestOpinionatedReviews": both })).review_state, ChangesRequested);
-        assert_eq!(parse(json!({ "reviewDecision": "CHANGES_REQUESTED" })).review_state, ChangesRequested);
+        assert_eq!(
+            parse(json!({ "latestOpinionatedReviews": both })).review_state,
+            ChangesRequested
+        );
+        assert_eq!(
+            parse(json!({ "reviewDecision": "CHANGES_REQUESTED" })).review_state,
+            ChangesRequested
+        );
     }
 
     #[test]
@@ -560,32 +666,51 @@ mod tests {
         let mut mine = review(user("me"), "CHANGES_REQUESTED", "2026-01-05T00:00:00Z");
         mine["body"] = json!("note");
         let silent = review(user("cid"), "CHANGES_REQUESTED", "2026-01-06T00:00:00Z");
-        let i = parse(json!({ "latestOpinionatedReviews": list(vec![asked, mine, silent]), "headRefName": "feat/x" }));
+        let i = parse(
+            json!({ "latestOpinionatedReviews": list(vec![asked, mine, silent]), "headRefName": "feat/x" }),
+        );
         assert_eq!(i.change_requests.len(), 1);
-        assert_eq!((i.change_requests[0].author.as_str(), i.change_requests[0].body.as_str()), ("bob", "Rename this"));
+        assert_eq!(
+            (
+                i.change_requests[0].author.as_str(),
+                i.change_requests[0].body.as_str()
+            ),
+            ("bob", "Rename this")
+        );
         assert_eq!(i.head_ref.as_deref(), Some("feat/x"));
     }
 
     #[test]
     fn plain_fields() {
         let i = parse(json!({}));
-        assert_eq!((i.key.as_str(), i.owner.as_str(), i.repo.as_str(), i.number), ("org/repo#7", "Org", "Repo", 7));
+        assert_eq!(
+            (i.key.as_str(), i.owner.as_str(), i.repo.as_str(), i.number),
+            ("org/repo#7", "Org", "Repo", 7)
+        );
         assert_eq!(i.group, MyPrGroup::Waiting);
         assert_eq!(i.account_label, "A");
-        assert_eq!((i.ci_state, i.review_decision, i.last_activity), (None, None, None));
+        assert_eq!(
+            (i.ci_state, i.review_decision, i.last_activity),
+            (None, None, None)
+        );
         assert!(parse_pr(&json!({}), &own(), "A").is_none());
         assert!(parse_pr(&Value::Null, &own(), "A").is_none());
     }
 
     #[test]
     fn draft_wins_over_everything() {
-        let i = parse(json!({ "isDraft": true, "mergeable": "CONFLICTING", "commits": ci("FAILURE") }));
+        let i =
+            parse(json!({ "isDraft": true, "mergeable": "CONFLICTING", "commits": ci("FAILURE") }));
         assert_eq!(i.group, MyPrGroup::Draft);
     }
 
     #[test]
     fn what_needs_the_author() {
-        let changes = list(vec![review(user("ann"), "CHANGES_REQUESTED", "2026-01-03T00:00:00Z")]);
+        let changes = list(vec![review(
+            user("ann"),
+            "CHANGES_REQUESTED",
+            "2026-01-03T00:00:00Z",
+        )]);
         for patch in [
             json!({ "latestOpinionatedReviews": changes }),
             json!({ "mergeable": "CONFLICTING" }),
@@ -597,7 +722,10 @@ mod tests {
             patch["reviewDecision"] = json!("APPROVED");
             assert_eq!(parse(patch.clone()).group, MyPrGroup::Action, "{patch}");
         }
-        assert_eq!(parse(json!({ "mergeable": "UNKNOWN", "reviewDecision": "APPROVED" })).group, MyPrGroup::Ready);
+        assert_eq!(
+            parse(json!({ "mergeable": "UNKNOWN", "reviewDecision": "APPROVED" })).group,
+            MyPrGroup::Ready
+        );
     }
 
     #[test]
@@ -616,19 +744,35 @@ mod tests {
 
     #[test]
     fn without_a_decision_everyone_asked_must_have_answered() {
-        assert_eq!(parse(json!({ "latestOpinionatedReviews": approval() })).group, MyPrGroup::Ready);
-        let i = parse(json!({ "latestOpinionatedReviews": approval(), "reviewRequests": requests(vec![user("bob")]) }));
+        assert_eq!(
+            parse(json!({ "latestOpinionatedReviews": approval() })).group,
+            MyPrGroup::Ready
+        );
+        let i = parse(
+            json!({ "latestOpinionatedReviews": approval(), "reviewRequests": requests(vec![user("bob")]) }),
+        );
         assert_eq!(i.group, MyPrGroup::Waiting);
         // A bot still to review, or a bot's approval, changes nothing.
-        let i = parse(json!({ "latestOpinionatedReviews": approval(), "reviewRequests": requests(vec![bot("scan")]) }));
+        let i = parse(
+            json!({ "latestOpinionatedReviews": approval(), "reviewRequests": requests(vec![bot("scan")]) }),
+        );
         assert_eq!(i.group, MyPrGroup::Ready);
-        let by_bot = list(vec![review(bot("scan"), "APPROVED", "2026-01-03T00:00:00Z")]);
-        assert_eq!(parse(json!({ "latestOpinionatedReviews": by_bot })).group, MyPrGroup::Waiting);
+        let by_bot = list(vec![review(
+            bot("scan"),
+            "APPROVED",
+            "2026-01-03T00:00:00Z",
+        )]);
+        assert_eq!(
+            parse(json!({ "latestOpinionatedReviews": by_bot })).group,
+            MyPrGroup::Waiting
+        );
     }
 
     #[test]
     fn required_review_decides_over_single_approvals() {
-        let i = parse(json!({ "reviewDecision": "REVIEW_REQUIRED", "latestOpinionatedReviews": approval() }));
+        let i = parse(
+            json!({ "reviewDecision": "REVIEW_REQUIRED", "latestOpinionatedReviews": approval() }),
+        );
         assert_eq!(i.group, MyPrGroup::Waiting);
     }
 
@@ -653,7 +797,9 @@ mod tests {
         assert_eq!(i.reviewers[0].state, MyPrReviewState::ApprovedStale);
         assert_eq!(i.group, MyPrGroup::Waiting);
         // GitHub's own decision stands, and so does someone's current approval.
-        let i = parse(json!({ "reviewDecision": "APPROVED", "latestOpinionatedReviews": list(vec![r.clone()]) }));
+        let i = parse(
+            json!({ "reviewDecision": "APPROVED", "latestOpinionatedReviews": list(vec![r.clone()]) }),
+        );
         assert_eq!(i.group, MyPrGroup::Ready);
         let current = review(user("bob"), "APPROVED", "2026-01-04T00:00:00Z");
         let i = parse(json!({ "latestOpinionatedReviews": list(vec![r.clone(), current]) }));
@@ -674,8 +820,18 @@ mod tests {
                 review(user("bob"), "COMMENTED", "2026-01-05T00:00:00Z"),
             ]),
         }));
-        let states: Vec<_> = i.reviewers.iter().map(|r| (r.login.as_str(), r.state)).collect();
-        assert_eq!(states, [("bob", MyPrReviewState::Commented), ("ann", MyPrReviewState::Approved)]);
+        let states: Vec<_> = i
+            .reviewers
+            .iter()
+            .map(|r| (r.login.as_str(), r.state))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("bob", MyPrReviewState::Commented),
+                ("ann", MyPrReviewState::Approved)
+            ]
+        );
     }
 
     #[test]
@@ -714,7 +870,12 @@ mod tests {
                 Value::Null,
             ]),
         }));
-        let teams: Vec<_> = i.reviewers.iter().filter(|r| r.kind == "team").map(|r| r.login.as_str()).collect();
+        let teams: Vec<_> = i
+            .reviewers
+            .iter()
+            .filter(|r| r.kind == "team")
+            .map(|r| r.login.as_str())
+            .collect();
         assert_eq!(teams, ["org/core", "team"]);
         assert_eq!(i.group, MyPrGroup::Waiting);
     }
@@ -747,16 +908,26 @@ mod tests {
     #[test]
     fn a_person_after_the_comments_read_counts() {
         let at = "2026-01-03T00:00:00Z";
-        let mut t = thread(false, vec![comment(bot("lint"), at, "nit"), comment(user("me"), at, "ok")]);
+        let mut t = thread(
+            false,
+            vec![
+                comment(bot("lint"), at, "nit"),
+                comment(user("me"), at, "ok"),
+            ],
+        );
         assert!(!needs_last_comments(&t));
         t["comments"]["totalCount"] = json!(4);
         assert!(needs_last_comments(&t));
         // Unread comments: assume a person is among them.
-        let i = parse(json!({ "reviewDecision": "APPROVED", "reviewThreads": list(vec![t.clone()]) }));
+        let i =
+            parse(json!({ "reviewDecision": "APPROVED", "reviewThreads": list(vec![t.clone()]) }));
         assert_eq!((i.unresolved_count, i.group), (1, MyPrGroup::Action));
         // Read to the end: nobody.
         t[LAST_COMMENTS] = json!([comment(user("me"), at, "a"), comment(user("me"), at, "b")]);
-        assert_eq!(parse(json!({ "reviewThreads": list(vec![t.clone()]) })).unresolved_count, 0);
+        assert_eq!(
+            parse(json!({ "reviewThreads": list(vec![t.clone()]) })).unresolved_count,
+            0
+        );
         // Read to the end: somebody.
         t[LAST_COMMENTS] = json!([comment(user("me"), at, "a"), comment(user("ann"), at, "b")]);
         let i = parse(json!({ "reviewThreads": list(vec![t.clone()]) }));
@@ -767,7 +938,11 @@ mod tests {
 
     #[test]
     fn a_thread_the_user_answered_last_waits_for_the_reviewer() {
-        let (t1, t2, t3) = ("2026-01-03T00:00:00Z", "2026-01-04T00:00:00Z", "2026-01-05T00:00:00Z");
+        let (t1, t2, t3) = (
+            "2026-01-03T00:00:00Z",
+            "2026-01-04T00:00:00Z",
+            "2026-01-05T00:00:00Z",
+        );
         let asked_again = json!({
             "reviewDecision": "CHANGES_REQUESTED",
             "latestOpinionatedReviews": list(vec![review(user("ann"), "CHANGES_REQUESTED", t1)]),
@@ -780,21 +955,53 @@ mod tests {
         };
         // Answered (a bot after the answer changes nothing): the reviewer's turn.
         let i = with(vec![
-            thread(false, vec![comment(user("ann"), t1, "fix"), comment(user("me"), t2, "done")]),
-            thread(false, vec![comment(user("ann"), t1, "and"), comment(user("Me-Alt"), t2, "ok"), comment(bot("ci"), t3, "x")]),
+            thread(
+                false,
+                vec![
+                    comment(user("ann"), t1, "fix"),
+                    comment(user("me"), t2, "done"),
+                ],
+            ),
+            thread(
+                false,
+                vec![
+                    comment(user("ann"), t1, "and"),
+                    comment(user("Me-Alt"), t2, "ok"),
+                    comment(bot("ci"), t3, "x"),
+                ],
+            ),
         ]);
         assert_eq!((i.unresolved_count, i.group), (0, MyPrGroup::Waiting));
         assert!(i.threads.is_empty());
         // The reviewer replied again, or one thread is still unanswered.
-        let i = with(vec![thread(false, vec![comment(user("ann"), t1, "fix"), comment(user("me"), t2, "done"), comment(user("ann"), t3, "no")])]);
+        let i = with(vec![thread(
+            false,
+            vec![
+                comment(user("ann"), t1, "fix"),
+                comment(user("me"), t2, "done"),
+                comment(user("ann"), t3, "no"),
+            ],
+        )]);
         assert_eq!((i.unresolved_count, i.group), (1, MyPrGroup::Action));
         let i = with(vec![
-            thread(false, vec![comment(user("ann"), t1, "fix"), comment(user("me"), t2, "done")]),
+            thread(
+                false,
+                vec![
+                    comment(user("ann"), t1, "fix"),
+                    comment(user("me"), t2, "done"),
+                ],
+            ),
             thread(false, vec![comment(user("ann"), t1, "and")]),
         ]);
         assert_eq!((i.unresolved_count, i.group), (1, MyPrGroup::Action));
         // The end not read: the user's answer may not be the last word.
-        let mut long = thread(false, vec![comment(user("ann"), t1, "fix"), comment(user("me"), t2, "done")]);
+        let mut long = thread(
+            false,
+            vec![
+                comment(user("ann"), t1, "fix"),
+                comment(user("me"), t2, "done"),
+            ],
+        );
         long["comments"]["totalCount"] = json!(3);
         assert_eq!(with(vec![long.clone()]).unresolved_count, 1);
         long[LAST_COMMENTS] = json!([comment(user("me"), t3, "really done")]);
@@ -804,7 +1011,8 @@ mod tests {
     #[test]
     fn what_was_not_read_is_never_ready() {
         let unread = |key: &str, page: &str, decision: Value| {
-            let mut patch = json!({ "latestOpinionatedReviews": approval(), "reviewDecision": decision });
+            let mut patch =
+                json!({ "latestOpinionatedReviews": approval(), "reviewDecision": decision });
             if patch.get(key).is_none() {
                 patch[key] = list(vec![]);
             }
@@ -812,18 +1020,35 @@ mod tests {
             parse(patch).group
         };
         let approved = || json!("APPROVED");
-        assert_eq!(unread("reviewThreads", "hasPreviousPage", approved()), MyPrGroup::Waiting);
-        assert_eq!(unread("reviewRequests", "hasNextPage", Value::Null), MyPrGroup::Waiting);
-        assert_eq!(unread("latestOpinionatedReviews", "hasPreviousPage", Value::Null), MyPrGroup::Waiting);
+        assert_eq!(
+            unread("reviewThreads", "hasPreviousPage", approved()),
+            MyPrGroup::Waiting
+        );
+        assert_eq!(
+            unread("reviewRequests", "hasNextPage", Value::Null),
+            MyPrGroup::Waiting
+        );
+        assert_eq!(
+            unread("latestOpinionatedReviews", "hasPreviousPage", Value::Null),
+            MyPrGroup::Waiting
+        );
         // GitHub's decision doesn't need the list of reviewers.
-        assert_eq!(unread("reviewRequests", "hasNextPage", approved()), MyPrGroup::Ready);
+        assert_eq!(
+            unread("reviewRequests", "hasNextPage", approved()),
+            MyPrGroup::Ready
+        );
 
         for field in ["commits", "reviewThreads", "mergeable"] {
             let i = parse(json!({ "reviewDecision": "APPROVED", REFUSED: { field: true } }));
             assert_eq!(i.group, MyPrGroup::Waiting, "{field}");
         }
-        assert_eq!(parse(json!({ "reviewDecision": "APPROVED", "mergeable": null })).group, MyPrGroup::Waiting);
-        let i = parse(json!({ "latestOpinionatedReviews": approval(), REFUSED: { "reviewRequests": true } }));
+        assert_eq!(
+            parse(json!({ "reviewDecision": "APPROVED", "mergeable": null })).group,
+            MyPrGroup::Waiting
+        );
+        let i = parse(
+            json!({ "latestOpinionatedReviews": approval(), REFUSED: { "reviewRequests": true } }),
+        );
         assert_eq!(i.group, MyPrGroup::Waiting);
     }
 
@@ -856,35 +1081,76 @@ mod tests {
             "reviewRequests": requests(vec![user("ann")]),
             "comments": list(vec![comment(user("cat"), "2026-01-02T00:00:00Z", "hi")]),
         }));
-        assert_eq!(pr.item.reviewers.iter().find(|r| r.login == "ann").unwrap().state, MyPrReviewState::Pending);
-        let mut got: Vec<_> = pr.responses.iter().map(|r| (r.at.as_str(), r.who.as_str(), r.kind)).collect();
+        assert_eq!(
+            pr.item
+                .reviewers
+                .iter()
+                .find(|r| r.login == "ann")
+                .unwrap()
+                .state,
+            MyPrReviewState::Pending
+        );
+        let mut got: Vec<_> = pr
+            .responses
+            .iter()
+            .map(|r| (r.at.as_str(), r.who.as_str(), r.kind))
+            .collect();
         got.sort_by_key(|r| r.0);
-        assert_eq!(got, [
-            ("2026-01-02T00:00:00Z", "cat", ResponseKind::Commented),
-            ("2026-01-03T00:00:00Z", "ann", ResponseKind::ChangesRequested),
-            ("2026-01-05T00:00:00Z", "bob", ResponseKind::Commented),
-        ]);
+        assert_eq!(
+            got,
+            [
+                ("2026-01-02T00:00:00Z", "cat", ResponseKind::Commented),
+                (
+                    "2026-01-03T00:00:00Z",
+                    "ann",
+                    ResponseKind::ChangesRequested
+                ),
+                ("2026-01-05T00:00:00Z", "bob", ResponseKind::Commented),
+            ]
+        );
     }
 
     #[test]
     fn threads_are_capped_keeping_people_first() {
         let mut all: Vec<Value> = (0..MAX_THREADS)
-            .map(|n| thread(false, vec![comment(bot("lint"), &format!("2026-02-01T00:00:{n:02}Z"), "nit")]))
+            .map(|n| {
+                thread(
+                    false,
+                    vec![comment(
+                        bot("lint"),
+                        &format!("2026-02-01T00:00:{n:02}Z"),
+                        "nit",
+                    )],
+                )
+            })
             .collect();
-        all.push(thread(false, vec![comment(user("ann"), "2026-01-01T00:00:00Z", "old")]));
+        all.push(thread(
+            false,
+            vec![comment(user("ann"), "2026-01-01T00:00:00Z", "old")],
+        ));
         let i = parse(json!({ "reviewThreads": list(all) }));
         assert_eq!(i.threads.len(), MAX_THREADS);
         assert_eq!(i.threads[0].created_at, "2026-02-01T00:00:19Z");
         assert_eq!(i.threads.last().unwrap().author, "ann");
 
-        let many = (0..30).map(|_| thread(false, vec![comment(user("ann"), "2026-01-01T00:00:00Z", "x")])).collect();
+        let many = (0..30)
+            .map(|_| {
+                thread(
+                    false,
+                    vec![comment(user("ann"), "2026-01-01T00:00:00Z", "x")],
+                )
+            })
+            .collect();
         let i = parse(json!({ "reviewThreads": list(many) }));
         assert_eq!((i.threads.len(), i.unresolved_count), (MAX_THREADS, 30));
     }
 
     #[test]
     fn outdated_threads_use_the_original_line() {
-        let mut t = thread(false, vec![comment(user("ann"), "2026-01-03T00:00:00Z", "x")]);
+        let mut t = thread(
+            false,
+            vec![comment(user("ann"), "2026-01-03T00:00:00Z", "x")],
+        );
         t["line"] = Value::Null;
         let i = parse(json!({ "reviewThreads": list(vec![t]) }));
         assert_eq!(i.threads[0].line, Some(2));
@@ -931,7 +1197,10 @@ mod tests {
             ]),
         }));
         let last = i.last_activity.unwrap();
-        assert_eq!((last.author.as_str(), last.kind.as_str(), last.body.as_str()), ("ann", "approved", ""));
+        assert_eq!(
+            (last.author.as_str(), last.kind.as_str(), last.body.as_str()),
+            ("ann", "approved", "")
+        );
     }
 
     #[test]
@@ -941,7 +1210,10 @@ mod tests {
             "reviewThreads": list(vec![thread(true, vec![comment(user("ann"), "2026-01-03T00:00:00Z", "why?")])]),
         }));
         let last = i.last_activity.unwrap();
-        assert_eq!((last.kind.as_str(), last.body.as_str(), last.at.as_str()), ("commented", "why?", "2026-01-03T00:00:05Z"));
+        assert_eq!(
+            (last.kind.as_str(), last.body.as_str(), last.at.as_str()),
+            ("commented", "why?", "2026-01-03T00:00:05Z")
+        );
     }
 
     #[test]

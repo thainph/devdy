@@ -3,7 +3,7 @@
 //! Run: `cargo run --example gen_vectors > vectors/basic.json`
 //! The keys/psk/nonce here are FIXED TEST DATA — never production secrets.
 
-use remote_e2e::{host_fingerprint, hex_decode, Keypair, Session};
+use remote_e2e::{hex_decode, host_fingerprint, Keypair, Session};
 
 // TEST VECTOR INPUTS — deterministic, hardcoded on purpose (test data only).
 const PSK_HEX: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -29,7 +29,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Both sides derive the SAME session key.
     let sess_a = Session::new(&psk, &kp_a, &kp_b.public)?;
     let sess_b = Session::new(&psk, &kp_b, &kp_a.public)?;
-    assert_eq!(sess_a.key_bytes(), sess_b.key_bytes(), "session keys must match");
+    assert_eq!(
+        sess_a.key_bytes(),
+        sess_b.key_bytes(),
+        "session keys must match"
+    );
 
     // Deterministic cipher using the fixed nonce (A seals).
     let cipher = sess_a.seal_with_nonce(PLAINTEXT.as_bytes(), &nonce)?;

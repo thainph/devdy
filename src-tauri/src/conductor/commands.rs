@@ -31,11 +31,13 @@ async fn upgrade_run_to_conductor(
     max_workers: Option<usize>,
 ) -> Result<(), String> {
     let now = chrono::Utc::now().to_rfc3339();
-    sqlx::query("UPDATE runs SET role = 'conductor' WHERE id = ? AND (role IS NULL OR role != 'conductor')")
-        .bind(run_id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "UPDATE runs SET role = 'conductor' WHERE id = ? AND (role IS NULL OR role != 'conductor')",
+    )
+    .bind(run_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
     sqlx::query(
         "INSERT OR IGNORE INTO conductor_sessions (id, project_id, goal, status, max_workers, created_at)
          VALUES (?, ?, '', 'running', ?, ?)",
@@ -47,11 +49,13 @@ async fn upgrade_run_to_conductor(
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
-    sqlx::query("UPDATE conductor_sessions SET status = 'running', finished_at = NULL WHERE id = ?")
-        .bind(run_id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    sqlx::query(
+        "UPDATE conductor_sessions SET status = 'running', finished_at = NULL WHERE id = ?",
+    )
+    .bind(run_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
     if let Some(goal) = goal.map(str::trim).filter(|g| !g.is_empty()) {
         sqlx::query("UPDATE conductor_sessions SET goal = ? WHERE id = ?")
             .bind(goal)
@@ -105,7 +109,8 @@ pub(crate) async fn ensure_conductor_launch(
     let project_id: String = row.get("project_id");
     let role: Option<String> = row.get("role");
     let parent: Option<String> = row.get("conductor_run_id");
-    if role.as_deref() == Some("worker") || parent.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+    if role.as_deref() == Some("worker") || parent.as_deref().is_some_and(|p| !p.trim().is_empty())
+    {
         return Ok(None);
     }
 
@@ -215,11 +220,15 @@ pub async fn start_conductor(
     let role: Option<String> = row.get("role");
     let parent: Option<String> = row.get("conductor_run_id");
 
-    if role.as_deref() == Some("worker") || parent.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+    if role.as_deref() == Some("worker") || parent.as_deref().is_some_and(|p| !p.trim().is_empty())
+    {
         return Err("Không thể khởi chạy một worker như một session.".to_string());
     }
     if !CONDUCTOR_RUN_TYPES.contains(&run_type.as_str()) {
-        return Err(format!("Loại run '{}' không hỗ trợ khởi chạy session.", run_type));
+        return Err(format!(
+            "Loại run '{}' không hỗ trợ khởi chạy session.",
+            run_type
+        ));
     }
     if goal.is_empty() && run_type == "session" {
         return Err("Hãy nhập nội dung công việc để bắt đầu session.".to_string());
@@ -273,11 +282,13 @@ pub async fn start_conductor(
         if crate::commands::runs::is_already_active(&e) {
             return Err(e);
         }
-        let _ = sqlx::query("UPDATE conductor_sessions SET status = 'failed', finished_at = ? WHERE id = ?")
-            .bind(chrono::Utc::now().to_rfc3339())
-            .bind(&run_id)
-            .execute(db.inner())
-            .await;
+        let _ = sqlx::query(
+            "UPDATE conductor_sessions SET status = 'failed', finished_at = ? WHERE id = ?",
+        )
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(&run_id)
+        .execute(db.inner())
+        .await;
         return Err(e);
     }
 
@@ -317,9 +328,13 @@ pub async fn convert_run_to_conductor(
     let run_type: String = row.get("run_type");
 
     if !CONDUCTOR_RUN_TYPES.contains(&run_type.as_str()) {
-        return Err(format!("Loại run '{}' không hỗ trợ khởi chạy session.", run_type));
+        return Err(format!(
+            "Loại run '{}' không hỗ trợ khởi chạy session.",
+            run_type
+        ));
     }
-    if role.as_deref() == Some("worker") || parent.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+    if role.as_deref() == Some("worker") || parent.as_deref().is_some_and(|p| !p.trim().is_empty())
+    {
         return Err("Không thể chuyển một worker thành session.".to_string());
     }
     if role.as_deref() != Some("conductor") && status == "running" {
@@ -387,7 +402,10 @@ pub async fn migrate_legacy_sessions(db: &Db) -> Result<u64, String> {
     .rows_affected();
     tx.commit().await.map_err(|e| e.to_string())?;
     if converted > 0 {
-        tracing::info!(event = "conductor_legacy_sessions_migrated", count = converted);
+        tracing::info!(
+            event = "conductor_legacy_sessions_migrated",
+            count = converted
+        );
     }
     Ok(converted)
 }
@@ -450,7 +468,10 @@ pub async fn get_conductor_detail(
 }
 
 /// [`get_conductor_detail`] without Tauri state, shared with Remote Control.
-pub(crate) async fn conductor_detail(db: &Db, conductor_run_id: &str) -> Result<ConductorDetail, String> {
+pub(crate) async fn conductor_detail(
+    db: &Db,
+    conductor_run_id: &str,
+) -> Result<ConductorDetail, String> {
     let srow = sqlx::query(
         "SELECT s.id, s.project_id, s.goal, s.status, s.max_workers, s.created_at, s.finished_at,
                 (SELECT COUNT(*) FROM runs w WHERE w.conductor_run_id = s.id) AS worker_count
@@ -542,7 +563,13 @@ pub async fn set_conductor_max_workers(
     conductor_run_id: String,
     max_workers: u32,
 ) -> Result<i64, String> {
-    set_max_workers_inner(db.inner(), conductor.inner(), &conductor_run_id, max_workers).await
+    set_max_workers_inner(
+        db.inner(),
+        conductor.inner(),
+        &conductor_run_id,
+        max_workers,
+    )
+    .await
 }
 
 /// [`set_conductor_max_workers`] without Tauri state, shared with Remote Control.
@@ -603,11 +630,12 @@ pub async fn reconnect_running(db: &Db, conductor: &ConductorState) {
         if conductor.session(&id).is_some() {
             continue;
         }
-        let worker_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM runs WHERE conductor_run_id = ?")
-            .bind(&id)
-            .fetch_all(db)
-            .await
-            .unwrap_or_default();
+        let worker_ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM runs WHERE conductor_run_id = ?")
+                .bind(&id)
+                .fetch_all(db)
+                .await
+                .unwrap_or_default();
         let project_id: String = s.get("project_id");
         let max_workers: i64 = s.get("max_workers");
         conductor.reregister_session(&id, &project_id, max_workers.max(1) as usize, worker_ids);
@@ -637,7 +665,14 @@ mod tests {
         pool
     }
 
-    async fn add_run(db: &Db, id: &str, run_type: &str, status: &str, role: Option<&str>, parent: Option<&str>) {
+    async fn add_run(
+        db: &Db,
+        id: &str,
+        run_type: &str,
+        status: &str,
+        role: Option<&str>,
+        parent: Option<&str>,
+    ) {
         sqlx::query(
             "INSERT INTO runs (id, project_id, type, status, engine, created_at, role, conductor_run_id)
              VALUES (?, 'p1', ?, ?, 'codex', '2026-01-01', ?, ?)",
@@ -689,7 +724,11 @@ mod tests {
         assert_eq!(role_of(&db, "live").await, None, "running runs are skipped");
         assert!(!has_session(&db, "live").await);
         assert_eq!(role_of(&db, "w1").await.as_deref(), Some("worker"));
-        assert_eq!(role_of(&db, "w2").await, None, "linked runs are never promoted");
+        assert_eq!(
+            role_of(&db, "w2").await,
+            None,
+            "linked runs are never promoted"
+        );
         assert!(!has_session(&db, "w1").await && !has_session(&db, "w2").await);
         // The pre-existing conductor keeps its (absent) row: nothing touched it.
         assert!(!has_session(&db, "cond").await);
@@ -702,9 +741,15 @@ mod tests {
         reconnect_running(&db, &cst).await;
         assert!(cst.token_for("plain").is_none());
         // ...but on their next launch / resume.
-        ensure_conductor_launch(&db, &cst, "plain").await.unwrap().unwrap();
+        ensure_conductor_launch(&db, &cst, "plain")
+            .await
+            .unwrap()
+            .unwrap();
         assert!(cst.token_for("plain").is_some());
-        assert_eq!(cst.session("plain").unwrap().max_workers, DEFAULT_MAX_WORKERS);
+        assert_eq!(
+            cst.session("plain").unwrap().max_workers,
+            DEFAULT_MAX_WORKERS
+        );
     }
 
     #[tokio::test]
@@ -737,10 +782,16 @@ mod tests {
         add_run(&db, "w", "session", "fetched", Some("worker"), Some("s")).await;
         let cst = ConductorState::new();
 
-        assert!(ensure_conductor_launch(&db, &cst, "w").await.unwrap().is_none());
+        assert!(ensure_conductor_launch(&db, &cst, "w")
+            .await
+            .unwrap()
+            .is_none());
         assert_eq!(role_of(&db, "w").await.as_deref(), Some("worker"));
 
-        let first = ensure_conductor_launch(&db, &cst, "s").await.unwrap().unwrap();
+        let first = ensure_conductor_launch(&db, &cst, "s")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(role_of(&db, "s").await.as_deref(), Some("conductor"));
         assert_eq!(first.max_workers, DEFAULT_MAX_WORKERS);
         // The worker already in the DB is owned after registration.
@@ -750,7 +801,10 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        let again = ensure_conductor_launch(&db, &cst, "s").await.unwrap().unwrap();
+        let again = ensure_conductor_launch(&db, &cst, "s")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(again.token, first.token);
         assert_eq!(again.max_workers, 3);
         assert_eq!(cst.session("s").unwrap().max_workers, 3);
@@ -772,13 +826,17 @@ mod tests {
         reconnect_running(&db, &cst).await;
         assert!(cst.token_for("c").is_none());
 
-        let launch = ensure_conductor_launch(&db, &cst, "c").await.unwrap().unwrap();
+        let launch = ensure_conductor_launch(&db, &cst, "c")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(launch.max_workers, 4);
         assert_eq!(cst.token_for("c").as_deref(), Some(launch.token.as_str()));
-        let status: String = sqlx::query_scalar("SELECT status FROM conductor_sessions WHERE id = 'c'")
-            .fetch_one(&db)
-            .await
-            .unwrap();
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM conductor_sessions WHERE id = 'c'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(status, "running");
         let goal: String = sqlx::query_scalar("SELECT goal FROM conductor_sessions WHERE id = 'c'")
             .fetch_one(&db)
@@ -801,11 +859,17 @@ mod tests {
 
         let w = resume_framing(&db, Some(&cst), "w").await.unwrap();
         assert!(w.launch.is_none(), "a worker never gets the session tools");
-        assert_eq!(w.framing.as_deref(), Some("You are an independent reviewer."));
+        assert_eq!(
+            w.framing.as_deref(),
+            Some("You are an independent reviewer.")
+        );
 
         let s = resume_framing(&db, Some(&cst), "s").await.unwrap();
         let launch = s.launch.expect("top-level run resumes as a session");
-        assert_eq!(s.framing, Some(super::super::conductor_framing(launch.max_workers)));
+        assert_eq!(
+            s.framing,
+            Some(super::super::conductor_framing(launch.max_workers))
+        );
     }
 
     #[tokio::test]
@@ -826,7 +890,10 @@ mod tests {
         mark_framing_seeded(&db, "legacy").await;
         let r = resume_framing(&db, Some(&cst), "legacy").await.unwrap();
         assert!(r.seeded);
-        assert_eq!(super::super::codex_resume_seed(r.framing.as_deref(), r.seeded), None);
+        assert_eq!(
+            super::super::codex_resume_seed(r.framing.as_deref(), r.seeded),
+            None
+        );
     }
 
     #[tokio::test]
@@ -848,7 +915,11 @@ mod tests {
             std::fs::write(runs_dir.join(format!("{id}.log")), "x").unwrap();
         }
         let cst = ConductorState::new();
-        let token = ensure_conductor_launch(&db, &cst, "s").await.unwrap().unwrap().token;
+        let token = ensure_conductor_launch(&db, &cst, "s")
+            .await
+            .unwrap()
+            .unwrap()
+            .token;
         let registry = crate::runs::new_registry();
 
         // A running worker blocks the whole delete — nothing is removed.
@@ -856,9 +927,11 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        assert!(crate::commands::runs::delete_run_tree(&db, &registry, Some(&cst), "s")
-            .await
-            .is_err());
+        assert!(
+            crate::commands::runs::delete_run_tree(&db, &registry, Some(&cst), "s")
+                .await
+                .is_err()
+        );
         assert!(runs_dir.join("w1.log").exists());
         assert!(cst.resolve_token(&token).is_some());
         sqlx::query("UPDATE runs SET status = 'error' WHERE id = 'w2'")
@@ -872,13 +945,16 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        assert!(crate::commands::runs::delete_run_tree(&db, &registry, Some(&cst), "s")
-            .await
-            .is_err());
-        let still: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE conductor_run_id = 's'")
-            .fetch_one(&db)
-            .await
-            .unwrap();
+        assert!(
+            crate::commands::runs::delete_run_tree(&db, &registry, Some(&cst), "s")
+                .await
+                .is_err()
+        );
+        let still: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE conductor_run_id = 's'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(still, 2, "workers must survive a refused delete");
         assert!(runs_dir.join("w1.log").exists() && runs_dir.join("w2.log").exists());
         sqlx::query("UPDATE runs SET status = 'done' WHERE id = 's'")
@@ -896,13 +972,18 @@ mod tests {
             .unwrap();
         assert_eq!(left, vec!["other".to_string()]);
         for id in ["s", "w1", "w2"] {
-            assert!(!runs_dir.join(format!("{id}.log")).exists(), "{id} log left behind");
+            assert!(
+                !runs_dir.join(format!("{id}.log")).exists(),
+                "{id} log left behind"
+            );
         }
         assert!(runs_dir.join("other.log").exists());
         assert!(!has_session(&db, "s").await);
         assert!(cst.session("s").is_none());
-        assert!(cst.resolve_token(&token).is_none(), "session token must be revoked");
+        assert!(
+            cst.resolve_token(&token).is_none(),
+            "session token must be revoked"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 }

@@ -22,7 +22,9 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::remote::command::RejectReason;
-use crate::remote::handler::{accept, command_ack, reject, resolve_run_log, send_payload, HandlerCtx};
+use crate::remote::handler::{
+    accept, command_ack, reject, resolve_run_log, send_payload, HandlerCtx,
+};
 use crate::remote::protocol::{CmdPayload, PromptIndexEntry, StreamPayload, PROMPT_INDEX_TEXT_MAX};
 
 /// Most prompts one index carries (the newest win, flagged `truncated`).
@@ -44,8 +46,12 @@ struct Prompt {
 /// `text` without the first `<open>…</close>` span (the parser's
 /// non-global `replace`).
 fn strip_first(text: &str, open: &str, close: &str) -> String {
-    let Some(a) = text.find(open) else { return text.to_string() };
-    let Some(rel) = text[a + open.len()..].find(close) else { return text.to_string() };
+    let Some(a) = text.find(open) else {
+        return text.to_string();
+    };
+    let Some(rel) = text[a + open.len()..].find(close) else {
+        return text.to_string();
+    };
     let b = a + open.len() + rel + close.len();
     format!("{}{}", &text[..a], &text[b..])
 }
@@ -53,7 +59,10 @@ fn strip_first(text: &str, open: &str, close: &str) -> String {
 /// A local slash command's wrapper (`handleCommandMessage`): `None` when the
 /// text has none of its tags, else what is left once they are lifted out.
 fn command_rest(text: &str) -> Option<String> {
-    if !text.contains("<command-name>") && !text.contains("<local-command-stdout>") && !text.contains("<local-command-caveat>") {
+    if !text.contains("<command-name>")
+        && !text.contains("<local-command-stdout>")
+        && !text.contains("<local-command-caveat>")
+    {
         return None;
     }
     let mut t = strip_first(text, "<local-command-caveat>", "</local-command-caveat>");
@@ -73,7 +82,10 @@ fn strip_ide(text: &str) -> String {
     let mut rest = text;
     while let Some(i) = rest.find("<ide_") {
         let after = &rest[i + 1..];
-        let name_len = after.bytes().take_while(|b| b.is_ascii_lowercase() || *b == b'_').count();
+        let name_len = after
+            .bytes()
+            .take_while(|b| b.is_ascii_lowercase() || *b == b'_')
+            .count();
         let tag = &after[..name_len];
         let closed = after[name_len..].starts_with('>') && name_len > "ide_".len();
         let close = format!("</{tag}>");
@@ -100,7 +112,8 @@ pub(crate) fn is_task_notification(origin_kind: Option<&str>, text: &str) -> boo
     if let Some(kind) = origin_kind {
         return kind == "task-notification";
     }
-    text.strip_prefix("<task-notification>").is_some_and(|r| r.trim_start().starts_with("<task-id>"))
+    text.strip_prefix("<task-notification>")
+        .is_some_and(|r| r.trim_start().starts_with("<task-id>"))
         && (text.ends_with(CLOSE) || !text.contains(CLOSE))
 }
 
@@ -123,7 +136,9 @@ fn injected(v: &Value, text: &str) -> bool {
 /// An image block the parser turns into an attachment (`parseImageBlock`).
 fn is_image(b: &Value) -> bool {
     if let Some(src) = b.get("source").filter(|s| s.is_object()) {
-        if src.get("data").is_some_and(Value::is_string) && src.get("media_type").is_some_and(Value::is_string) {
+        if src.get("data").is_some_and(Value::is_string)
+            && src.get("media_type").is_some_and(Value::is_string)
+        {
             return true;
         }
     }
@@ -153,9 +168,14 @@ fn prompt_of(v: &Value) -> Option<Prompt> {
     if v.get("type").and_then(Value::as_str) != Some("user") {
         return None;
     }
-    let content = v.get("message").and_then(|m| m.get("content")).unwrap_or(&Value::Null);
+    let content = v
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .unwrap_or(&Value::Null);
     if v.get("isCompactSummary").and_then(Value::as_bool) == Some(true)
-        || block_text_head(content).trim_start().starts_with(COMPACT_PRELUDE)
+        || block_text_head(content)
+            .trim_start()
+            .starts_with(COMPACT_PRELUDE)
     {
         return None;
     }
@@ -202,14 +222,21 @@ fn prompt_of(v: &Value) -> Option<Prompt> {
 /// The jump-list text: whitespace collapsed, cut to [`PROMPT_INDEX_TEXT_MAX`]
 /// characters (the Controller adds the `…`).
 fn label(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(PROMPT_INDEX_TEXT_MAX).collect()
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(PROMPT_INDEX_TEXT_MAX)
+        .collect()
 }
 
 /// The record's `timestamp` as epoch ms (`recordTs`).
 fn record_ts(v: &Value) -> Option<i64> {
     match v.get("timestamp")? {
         Value::Number(n) => n.as_f64().filter(|f| f.is_finite()).map(|f| f as i64),
-        Value::String(s) => chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.timestamp_millis()),
+        Value::String(s) => chrono::DateTime::parse_from_rfc3339(s)
+            .ok()
+            .map(|d| d.timestamp_millis()),
         _ => None,
     }
 }
@@ -235,9 +262,16 @@ fn scan_range(path: &Path, from: u64, to: u64) -> std::io::Result<Vec<PromptInde
         if !raw.windows(6).any(|w| w == b"\"user\"") {
             continue;
         }
-        let Ok(v) = serde_json::from_slice::<Value>(&raw) else { continue };
+        let Ok(v) = serde_json::from_slice::<Value>(&raw) else {
+            continue;
+        };
         if let Some(p) = prompt_of(&v) {
-            out.push(PromptIndexEntry { offset: start, text: label(&p.text), ts: record_ts(&v), images: p.images });
+            out.push(PromptIndexEntry {
+                offset: start,
+                text: label(&p.text),
+                ts: record_ts(&v),
+                images: p.images,
+            });
         }
     }
     Ok(out)
@@ -294,14 +328,26 @@ pub(crate) fn build_index(path: &Path) -> std::io::Result<PromptIndex> {
     {
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         cache.retain(|(p, _)| p != path);
-        cache.push((path.to_path_buf(), Scan { log_id: log_id.clone(), scanned: eof, prompts: prompts.clone() }));
+        cache.push((
+            path.to_path_buf(),
+            Scan {
+                log_id: log_id.clone(),
+                scanned: eof,
+                prompts: prompts.clone(),
+            },
+        ));
         if cache.len() > CACHE_CAP {
             let extra = cache.len() - CACHE_CAP;
             cache.drain(..extra);
         }
     }
     let skip = prompts.len().saturating_sub(MAX_PROMPTS);
-    Ok(PromptIndex { prompts: prompts[skip..].to_vec(), log_id, end: eof, truncated: skip > 0 })
+    Ok(PromptIndex {
+        prompts: prompts[skip..].to_vec(),
+        log_id,
+        end: eof,
+        truncated: skip > 0,
+    })
 }
 
 pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
@@ -368,18 +414,40 @@ mod tests {
         assert_eq!(p(tool), None);
         let mixed = json!({"type":"user","message":{"content":[
             {"type":"text","text":"first"},{"type":"tool_result","tool_use_id":"t","content":"x"},{"type":"text","text":" second "}]}});
-        assert_eq!(p(mixed), Some(Prompt { text: "first\nsecond".into(), images: 0 }));
+        assert_eq!(
+            p(mixed),
+            Some(Prompt {
+                text: "first\nsecond".into(),
+                images: 0
+            })
+        );
         // Not a user record at all.
-        assert_eq!(p(json!({"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}})), None);
+        assert_eq!(
+            p(json!({"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}})),
+            None
+        );
     }
 
     #[test]
     fn images_count_and_an_images_only_prompt_is_kept() {
         let img = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}});
         let only = json!({"type":"user","message":{"content":[img.clone(), img.clone()]}});
-        assert_eq!(p(only), Some(Prompt { text: String::new(), images: 2 }));
-        let with = json!({"type":"user","message":{"content":[{"type":"text","text":"look"}, img]}});
-        assert_eq!(p(with), Some(Prompt { text: "look".into(), images: 1 }));
+        assert_eq!(
+            p(only),
+            Some(Prompt {
+                text: String::new(),
+                images: 2
+            })
+        );
+        let with =
+            json!({"type":"user","message":{"content":[{"type":"text","text":"look"}, img]}});
+        assert_eq!(
+            p(with),
+            Some(Prompt {
+                text: "look".into(),
+                images: 1
+            })
+        );
         // A malformed image block is no attachment.
         let bad = json!({"type":"user","message":{"content":[{"type":"image","source":{}}]}});
         assert_eq!(p(bad), None);
@@ -387,21 +455,51 @@ mod tests {
 
     #[test]
     fn injected_compaction_and_command_messages_are_not_prompts() {
-        assert_eq!(p(json!({"type":"user","isCompactSummary":true,"message":{"content":"Summary"}})), None);
-        assert_eq!(text("This session is being continued from a previous conversation that ran out"), None);
-        assert_eq!(p(json!({"type":"user","isMeta":true,"message":{"content":"Base directory for this skill: /x"}})), None);
-        assert_eq!(p(json!({"type":"user","isSynthetic":true,"message":{"content":[{"type":"text","text":"loaded"}]}})), None);
+        assert_eq!(
+            p(json!({"type":"user","isCompactSummary":true,"message":{"content":"Summary"}})),
+            None
+        );
+        assert_eq!(
+            text("This session is being continued from a previous conversation that ran out"),
+            None
+        );
+        assert_eq!(
+            p(
+                json!({"type":"user","isMeta":true,"message":{"content":"Base directory for this skill: /x"}})
+            ),
+            None
+        );
+        assert_eq!(
+            p(
+                json!({"type":"user","isSynthetic":true,"message":{"content":[{"type":"text","text":"loaded"}]}})
+            ),
+            None
+        );
         assert_eq!(text("[session] worker finished"), None);
         let note = "<task-notification>\n<task-id>b1</task-id>\n<summary>Done</summary>\n</task-notification>";
         assert_eq!(text(note), None);
-        assert_eq!(p(json!({"type":"user","origin":{"kind":"task-notification"},"message":{"content":"any"}})), None);
+        assert_eq!(
+            p(
+                json!({"type":"user","origin":{"kind":"task-notification"},"message":{"content":"any"}})
+            ),
+            None
+        );
         // Quoted by the user, or typed by them as far as the CLI knows.
         assert!(text(&format!("why this?\n{note}")).is_some());
         assert!(text(&format!("{note}\nwhy this?")).is_some());
-        assert!(p(json!({"type":"user","origin":{"kind":"human"},"message":{"content":note}})).is_some());
+        assert!(
+            p(json!({"type":"user","origin":{"kind":"human"},"message":{"content":note}}))
+                .is_some()
+        );
         assert_eq!(text("<command-name>/compact</command-name><command-message>compact</command-message><command-args></command-args>"), None);
-        assert_eq!(text("<local-command-stdout>done</local-command-stdout>"), None);
-        assert_eq!(text("<local-command-caveat>Caveat: ignore</local-command-caveat>"), None);
+        assert_eq!(
+            text("<local-command-stdout>done</local-command-stdout>"),
+            None
+        );
+        assert_eq!(
+            text("<local-command-caveat>Caveat: ignore</local-command-caveat>"),
+            None
+        );
         // A meta message that is a command wrapper is handled as a command.
         assert_eq!(
             p(json!({"type":"user","isMeta":true,"message":{"content":"<command-name>/review</command-name> and more"}})).map(|x| x.text),
@@ -411,13 +509,19 @@ mod tests {
 
     #[test]
     fn ide_context_is_lifted_out() {
-        assert_eq!(text("<ide_opened_file>The user opened the file a.ts in the IDE.</ide_opened_file>"), None);
+        assert_eq!(
+            text("<ide_opened_file>The user opened the file a.ts in the IDE.</ide_opened_file>"),
+            None
+        );
         assert_eq!(
             text("<ide_selection>lines 1 to 2 from a.ts: x</ide_selection>\nExplain this"),
             Some("Explain this".into())
         );
         // An unclosed tag stays text.
-        assert_eq!(text("see <ide_foo> here"), Some("see <ide_foo> here".into()));
+        assert_eq!(
+            text("see <ide_foo> here"),
+            Some("see <ide_foo> here".into())
+        );
     }
 
     #[test]
@@ -429,13 +533,19 @@ mod tests {
 
     #[test]
     fn timestamps_parse() {
-        assert_eq!(record_ts(&json!({"timestamp":"2026-06-01T10:00:00.000Z"})), Some(1_780_308_000_000));
+        assert_eq!(
+            record_ts(&json!({"timestamp":"2026-06-01T10:00:00.000Z"})),
+            Some(1_780_308_000_000)
+        );
         assert_eq!(record_ts(&json!({"timestamp": 42})), Some(42));
         assert_eq!(record_ts(&json!({})), None);
     }
 
     fn temp_log(tag: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("devdy-prompt-index-{tag}-{}.log", uuid::Uuid::new_v4().simple()))
+        std::env::temp_dir().join(format!(
+            "devdy-prompt-index-{tag}-{}.log",
+            uuid::Uuid::new_v4().simple()
+        ))
     }
 
     fn line(v: Value) -> String {
@@ -447,22 +557,50 @@ mod tests {
         let path = temp_log("grow");
         let recs = [
             line(json!({"type":"system","subtype":"init","model":"m"})),
-            line(json!({"type":"user","message":{"content":"one"},"timestamp":"2026-06-01T10:00:00Z"})),
-            line(json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{}}]}})),
-            line(json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"\"user\""}]}})),
-            line(json!({"type":"user","message":{"content":[{"type":"image","source":{"media_type":"image/png","data":"AA"}}]}})),
+            line(
+                json!({"type":"user","message":{"content":"one"},"timestamp":"2026-06-01T10:00:00Z"}),
+            ),
+            line(
+                json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{}}]}}),
+            ),
+            line(
+                json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"\"user\""}]}}),
+            ),
+            line(
+                json!({"type":"user","message":{"content":[{"type":"image","source":{"media_type":"image/png","data":"AA"}}]}}),
+            ),
         ];
         std::fs::write(&path, recs.concat()).unwrap();
         let off = |i: usize| recs[..i].iter().map(String::len).sum::<usize>() as u64;
         let idx = build_index(&path).unwrap();
         assert_eq!(idx.end, off(5));
         assert_eq!(idx.prompts.len(), 2);
-        assert_eq!(idx.prompts[0], PromptIndexEntry { offset: off(1), text: "one".into(), ts: Some(1_780_308_000_000), images: 0 });
-        assert_eq!(idx.prompts[1], PromptIndexEntry { offset: off(4), text: String::new(), ts: None, images: 1 });
+        assert_eq!(
+            idx.prompts[0],
+            PromptIndexEntry {
+                offset: off(1),
+                text: "one".into(),
+                ts: Some(1_780_308_000_000),
+                images: 0
+            }
+        );
+        assert_eq!(
+            idx.prompts[1],
+            PromptIndexEntry {
+                offset: off(4),
+                text: String::new(),
+                ts: None,
+                images: 1
+            }
+        );
 
         // A record still being written (no newline) is not read yet.
-        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
-        f.write_all(br#"{"type":"user","message":{"content":"two"}}"#).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(br#"{"type":"user","message":{"content":"two"}}"#)
+            .unwrap();
         assert_eq!(build_index(&path).unwrap().prompts.len(), 2);
         f.write_all(b"\n").unwrap();
         let idx = build_index(&path).unwrap();
@@ -471,23 +609,41 @@ mod tests {
         assert_eq!(idx.prompts[2].text, "two");
 
         // A replaced log (another first record) is scanned from the top.
-        std::fs::write(&path, line(json!({"type":"user","message":{"content":"fresh"}}))).unwrap();
+        std::fs::write(
+            &path,
+            line(json!({"type":"user","message":{"content":"fresh"}})),
+        )
+        .unwrap();
         let idx = build_index(&path).unwrap();
-        assert_eq!(idx.prompts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["fresh"]);
+        assert_eq!(
+            idx.prompts
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect::<Vec<_>>(),
+            ["fresh"]
+        );
         assert_eq!(idx.prompts[0].offset, 0);
         let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn a_missing_log_has_no_prompts() {
-        assert_eq!(build_index(&temp_log("missing")).unwrap(), PromptIndex::default());
+        assert_eq!(
+            build_index(&temp_log("missing")).unwrap(),
+            PromptIndex::default()
+        );
     }
 
     #[test]
     fn the_frame_carries_offsets_and_no_path() {
         let v = serde_json::to_value(StreamPayload::PromptIndex {
             run_id: "r".into(),
-            prompts: vec![PromptIndexEntry { offset: 7, text: "hi".into(), ts: None, images: 0 }],
+            prompts: vec![PromptIndexEntry {
+                offset: 7,
+                text: "hi".into(),
+                ts: None,
+                images: 0,
+            }],
             log_id: "abc".into(),
             end: 99,
             truncated: false,

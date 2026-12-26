@@ -420,7 +420,10 @@ fn signature(s: &TranslateSettings) -> String {
         s.engine.trim().to_lowercase(),
         s.model.trim(),
         s.claude_config_dir.as_deref().unwrap_or(""),
-        s.codex_home.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default()
+        s.codex_home
+            .as_deref()
+            .map(|p| p.to_string_lossy())
+            .unwrap_or_default()
     )
 }
 

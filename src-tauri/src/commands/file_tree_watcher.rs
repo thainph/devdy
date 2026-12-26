@@ -168,7 +168,9 @@ fn spawn_consumer(
 fn collect(res: notify::Result<notify::Event>, root: &Path, out: &mut HashSet<String>) {
     let Ok(event) = res else { return };
     for path in event.paths {
-        let Some(parent) = path.parent() else { continue };
+        let Some(parent) = path.parent() else {
+            continue;
+        };
         let Ok(rel) = parent.strip_prefix(root) else {
             continue;
         };

@@ -6,8 +6,8 @@
 use crate::commands::codex_app_server::apply_codex_home;
 use crate::commands::github::RunRecord;
 use crate::db::Db;
-use crate::runs::broker::BrokerHandle;
 use crate::engines::{Engine, EngineLease};
+use crate::runs::broker::BrokerHandle;
 use crate::runs::sidecar::{
     apply_claude_config_dir, apply_mcp_tool_timeout, apply_node_env, augment_command_path,
     detach_sidecar_process_group, drain_sidecar, kill_process_group, resolve_engine,
@@ -25,20 +25,20 @@ use tokio::process::Command;
 use tokio::sync::Mutex as TokioMutex;
 use uuid::Uuid;
 
-mod start;
-mod process_env;
-mod messaging;
+mod delete;
 mod history;
+mod messaging;
+mod misc;
+mod process_env;
 mod records;
 mod resume;
-mod delete;
-mod misc;
+mod start;
 
-pub use start::*;
-pub(crate) use process_env::*;
-pub use messaging::*;
+pub use delete::*;
 pub use history::*;
+pub use messaging::*;
+pub use misc::*;
+pub(crate) use process_env::*;
 pub use records::*;
 pub use resume::*;
-pub use delete::*;
-pub use misc::*;
+pub use start::*;

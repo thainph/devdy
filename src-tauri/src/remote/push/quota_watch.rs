@@ -52,7 +52,12 @@ pub struct Reading {
 }
 
 impl Reading {
-    pub fn from_window(snapshot_key: &str, account: &str, window: &'static str, w: &PlanWindowStatus) -> Reading {
+    pub fn from_window(
+        snapshot_key: &str,
+        account: &str,
+        window: &'static str,
+        w: &PlanWindowStatus,
+    ) -> Reading {
         let level = if w.is_over {
             Level::Over
         } else if w.is_warning {
@@ -76,7 +81,10 @@ impl Reading {
 pub fn readings_of(snapshot_key: &str, account: &str, w: &PlanWindowsStatus) -> Vec<Reading> {
     [("5h", &w.five_hour), ("week", &w.week)]
         .into_iter()
-        .filter_map(|(win, v)| v.as_ref().map(|v| Reading::from_window(snapshot_key, account, win, v)))
+        .filter_map(|(win, v)| {
+            v.as_ref()
+                .map(|v| Reading::from_window(snapshot_key, account, win, v))
+        })
         .collect()
 }
 
@@ -128,17 +136,30 @@ impl QuotaTracker {
     pub fn observe(&mut self, readings: &[Reading], now: Instant) -> Vec<Alert> {
         let mut alerts = Vec::new();
         // A window no longer reported (account removed) is forgotten.
-        self.seen.retain(|k, _| readings.iter().any(|r| &r.key == k));
+        self.seen
+            .retain(|k, _| readings.iter().any(|r| &r.key == k));
         for r in readings {
             let Some(t) = self.seen.get_mut(&r.key) else {
                 // First sight: a baseline, not news.
-                self.seen.insert(r.key.clone(), Track { level: r.level, reset: r.reset.clone(), sent: HashMap::new() });
+                self.seen.insert(
+                    r.key.clone(),
+                    Track {
+                        level: r.level,
+                        reset: r.reset.clone(),
+                        sent: HashMap::new(),
+                    },
+                );
                 continue;
             };
-            let window_renewed = r.rolled_over || (r.reset.is_some() && r.reset != t.reset && r.level < t.level);
+            let window_renewed =
+                r.rolled_over || (r.reset.is_some() && r.reset != t.reset && r.level < t.level);
             let kind = if r.level > t.level {
                 t.level = r.level;
-                Some(if r.level == Level::Over { AlertKind::Over } else { AlertKind::Warning })
+                Some(if r.level == Level::Over {
+                    AlertKind::Over
+                } else {
+                    AlertKind::Warning
+                })
             } else if r.level < t.level && window_renewed {
                 let was = t.level;
                 t.level = r.level;
@@ -153,12 +174,20 @@ impl QuotaTracker {
             };
             t.reset = r.reset.clone();
             let Some(kind) = kind else { continue };
-            let recent = t.sent.get(&kind).is_some_and(|at| now.saturating_duration_since(*at) < COOLDOWN);
+            let recent = t
+                .sent
+                .get(&kind)
+                .is_some_and(|at| now.saturating_duration_since(*at) < COOLDOWN);
             if recent {
                 continue;
             }
             t.sent.insert(kind, now);
-            alerts.push(Alert { account: r.account.clone(), window: r.window, percent: r.percent, kind });
+            alerts.push(Alert {
+                account: r.account.clone(),
+                window: r.window,
+                percent: r.percent,
+                kind,
+            });
         }
         alerts
     }
@@ -167,15 +196,20 @@ impl QuotaTracker {
 /// Every window of every account, from the stored snapshots.
 async fn read_all(db: &Db) -> Vec<Reading> {
     use sqlx::Row;
-    let rows = sqlx::query("SELECT id, label FROM claude_accounts ORDER BY is_default DESC, label COLLATE NOCASE ASC")
-        .fetch_all(db)
-        .await
-        .unwrap_or_default();
+    let rows = sqlx::query(
+        "SELECT id, label FROM claude_accounts ORDER BY is_default DESC, label COLLATE NOCASE ASC",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
     let mut accounts: Vec<(String, String)> = rows
         .iter()
         .map(|r| {
             let id: String = r.get("id");
-            (crate::commands::stats::claude_plan_usage_key(Some(&id)), r.get("label"))
+            (
+                crate::commands::stats::claude_plan_usage_key(Some(&id)),
+                r.get("label"),
+            )
         })
         .collect();
     if accounts.is_empty() {
@@ -245,11 +279,30 @@ mod tests {
         let mut t = QuotaTracker::default();
         t.observe(&[r(60, "R1")], t0);
         let a = t.observe(&[r(81, "R1")], t0 + TICK);
-        assert_eq!(a, vec![Alert { account: "work".into(), window: "5h", percent: 81, kind: AlertKind::Warning }]);
-        assert!(t.observe(&[r(90, "R1")], t0 + TICK * 2).is_empty(), "still warning");
-        assert_eq!(kinds(&t.observe(&[r(100, "R1")], t0 + TICK * 3)), vec![AlertKind::Over]);
+        assert_eq!(
+            a,
+            vec![Alert {
+                account: "work".into(),
+                window: "5h",
+                percent: 81,
+                kind: AlertKind::Warning
+            }]
+        );
+        assert!(
+            t.observe(&[r(90, "R1")], t0 + TICK * 2).is_empty(),
+            "still warning"
+        );
+        assert_eq!(
+            kinds(&t.observe(&[r(100, "R1")], t0 + TICK * 3)),
+            vec![AlertKind::Over]
+        );
         // The window rolled over: its reset passed.
-        let rolled = Reading { rolled_over: true, percent: 0, level: Level::Ok, ..r(0, "R1") };
+        let rolled = Reading {
+            rolled_over: true,
+            percent: 0,
+            level: Level::Ok,
+            ..r(0, "R1")
+        };
         let a = t.observe(&[rolled], t0 + TICK * 4);
         assert_eq!(kinds(&a), vec![AlertKind::Reset]);
         assert_eq!(a[0].percent, 0);
@@ -260,7 +313,10 @@ mod tests {
         let t0 = Instant::now();
         let mut t = QuotaTracker::default();
         t.observe(&[r(85, "R1")], t0);
-        assert_eq!(kinds(&t.observe(&[r(3, "R2")], t0 + TICK)), vec![AlertKind::Reset]);
+        assert_eq!(
+            kinds(&t.observe(&[r(3, "R2")], t0 + TICK)),
+            vec![AlertKind::Reset]
+        );
     }
 
     #[test]
@@ -276,22 +332,35 @@ mod tests {
         let t0 = Instant::now();
         let mut t = QuotaTracker::default();
         t.observe(&[r(70, "R1")], t0);
-        assert_eq!(kinds(&t.observe(&[r(80, "R1")], t0 + TICK)), vec![AlertKind::Warning]);
+        assert_eq!(
+            kinds(&t.observe(&[r(80, "R1")], t0 + TICK)),
+            vec![AlertKind::Warning]
+        );
         // Rounding wobble just under the line keeps the warning level…
         assert!(t.observe(&[r(79, "R1")], t0 + TICK * 2).is_empty());
         assert!(t.observe(&[r(80, "R1")], t0 + TICK * 3).is_empty());
         // …well below re-arms, but the cooldown still holds the repeat back.
         t.observe(&[r(60, "R1")], t0 + TICK * 4);
-        assert!(t.observe(&[r(82, "R1")], t0 + TICK * 5).is_empty(), "cooldown");
+        assert!(
+            t.observe(&[r(82, "R1")], t0 + TICK * 5).is_empty(),
+            "cooldown"
+        );
         t.observe(&[r(60, "R1")], t0 + TICK * 6);
-        assert_eq!(kinds(&t.observe(&[r(82, "R1")], t0 + COOLDOWN + TICK * 7)), vec![AlertKind::Warning]);
+        assert_eq!(
+            kinds(&t.observe(&[r(82, "R1")], t0 + COOLDOWN + TICK * 7)),
+            vec![AlertKind::Warning]
+        );
     }
 
     #[test]
     fn windows_and_accounts_are_tracked_apart_and_removed_ones_forgotten() {
         let t0 = Instant::now();
         let mut t = QuotaTracker::default();
-        let week = |pct| Reading { key: "plan_usage:a/week".into(), window: "week", ..r(pct, "W1") };
+        let week = |pct| Reading {
+            key: "plan_usage:a/week".into(),
+            window: "week",
+            ..r(pct, "W1")
+        };
         t.observe(&[r(10, "R1"), week(10)], t0);
         let a = t.observe(&[r(10, "R1"), week(85)], t0 + TICK);
         assert_eq!((a.len(), a[0].window), (1, "week"));
@@ -311,10 +380,17 @@ mod tests {
             is_stale: false,
             rolled_over: false,
         };
-        let s = PlanWindowsStatus { five_hour: Some(w(100, true, true)), week: Some(w(81, true, false)), plan: None };
+        let s = PlanWindowsStatus {
+            five_hour: Some(w(100, true, true)),
+            week: Some(w(81, true, false)),
+            plan: None,
+        };
         let rs = readings_of("plan_usage_codex", "Codex", &s);
         assert_eq!(rs.len(), 2);
-        assert_eq!((rs[0].key.as_str(), rs[0].level), ("plan_usage_codex/5h", Level::Over));
+        assert_eq!(
+            (rs[0].key.as_str(), rs[0].level),
+            ("plan_usage_codex/5h", Level::Over)
+        );
         assert_eq!((rs[1].window, rs[1].level), ("week", Level::Warning));
         assert!(readings_of("k", "x", &PlanWindowsStatus::default()).is_empty());
     }

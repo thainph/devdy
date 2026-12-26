@@ -76,7 +76,13 @@ const NO_QUOTA: &str = "-quota";
 
 impl Default for PushEvents {
     fn default() -> Self {
-        PushEvents { pending: true, done: true, failed: true, focus: true, quota: true }
+        PushEvents {
+            pending: true,
+            done: true,
+            failed: true,
+            focus: true,
+            quota: true,
+        }
     }
 }
 
@@ -255,14 +261,19 @@ pub struct Coalescer {
 
 impl Coalescer {
     pub fn new(window: Duration) -> Self {
-        Coalescer { window, burst: None }
+        Coalescer {
+            window,
+            burst: None,
+        }
     }
 
     pub fn note(&mut self, kind: PushKind, now: Instant) {
         if matches!(kind, PushKind::Focus | PushKind::Quota) {
             return;
         }
-        let (_, c) = self.burst.get_or_insert((now + self.window, BurstCounts::default()));
+        let (_, c) = self
+            .burst
+            .get_or_insert((now + self.window, BurstCounts::default()));
         match kind {
             PushKind::Pending => c.new_pending += 1,
             PushKind::Done => c.done += 1,
@@ -458,7 +469,13 @@ pub fn suppressed(phone_connected: bool, phone_visible: bool, since_heard: Durat
 mod tests {
     use super::*;
 
-    const ALL: PushEvents = PushEvents { pending: true, done: true, failed: true, focus: true, quota: true };
+    const ALL: PushEvents = PushEvents {
+        pending: true,
+        done: true,
+        failed: true,
+        focus: true,
+        quota: true,
+    };
 
     #[test]
     fn a_burst_waits_for_the_window_then_closes() {
@@ -473,12 +490,19 @@ mod tests {
         assert_eq!(c.take_due(t0 + Duration::from_secs(9)), None);
         assert_eq!(
             c.take_due(t0 + COALESCE_WINDOW),
-            Some(BurstCounts { new_pending: 2, done: 1, failed: 0 })
+            Some(BurstCounts {
+                new_pending: 2,
+                done: 1,
+                failed: 0
+            })
         );
         assert_eq!(c.deadline(), None, "one notification per burst");
         assert_eq!(c.take_due(t0 + Duration::from_secs(60)), None);
         c.note(PushKind::Failed, t0 + Duration::from_secs(61));
-        assert_eq!(c.deadline(), Some(t0 + Duration::from_secs(61) + COALESCE_WINDOW));
+        assert_eq!(
+            c.deadline(),
+            Some(t0 + Duration::from_secs(61) + COALESCE_WINDOW)
+        );
     }
 
     #[test]
@@ -490,7 +514,17 @@ mod tests {
 
     #[test]
     fn compose_reports_counts_only() {
-        let m = compose(BurstCounts { new_pending: 1, done: 2, failed: 0 }, 3, ALL, None).unwrap();
+        let m = compose(
+            BurstCounts {
+                new_pending: 1,
+                done: 2,
+                failed: 0,
+            },
+            3,
+            ALL,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             serde_json::to_value(&m).unwrap(),
             serde_json::json!({ "v": 1, "t": "summary", "pending": 3, "done": 2, "failed": 0 })
@@ -499,51 +533,162 @@ mod tests {
 
     #[test]
     fn single_run_id_is_included_when_burst_came_from_one_run() {
-        let m = compose(BurstCounts { new_pending: 1, done: 0, failed: 0 }, 1, ALL, Some("run-abc")).unwrap();
+        let m = compose(
+            BurstCounts {
+                new_pending: 1,
+                done: 0,
+                failed: 0,
+            },
+            1,
+            ALL,
+            Some("run-abc"),
+        )
+        .unwrap();
         assert_eq!(m.run_id.as_deref(), Some("run-abc"));
         // Multi-run: no run_id in the payload.
-        let m2 = compose(BurstCounts { new_pending: 0, done: 2, failed: 0 }, 0, ALL, None).unwrap();
+        let m2 = compose(
+            BurstCounts {
+                new_pending: 0,
+                done: 2,
+                failed: 0,
+            },
+            0,
+            ALL,
+            None,
+        )
+        .unwrap();
         // done=2, pending=0: triggered by done
         assert_eq!(m2.run_id, None);
     }
 
     #[test]
     fn prompts_answered_before_the_window_closed_send_nothing() {
-        assert_eq!(compose(BurstCounts { new_pending: 2, done: 0, failed: 0 }, 0, ALL, None), None);
+        assert_eq!(
+            compose(
+                BurstCounts {
+                    new_pending: 2,
+                    done: 0,
+                    failed: 0
+                },
+                0,
+                ALL,
+                None
+            ),
+            None
+        );
     }
 
     #[test]
     fn a_done_burst_still_mentions_open_prompts() {
-        let m = compose(BurstCounts { new_pending: 0, done: 1, failed: 0 }, 2, ALL, None).unwrap();
+        let m = compose(
+            BurstCounts {
+                new_pending: 0,
+                done: 1,
+                failed: 0,
+            },
+            2,
+            ALL,
+            None,
+        )
+        .unwrap();
         assert_eq!((m.pending, m.done), (Some(2), Some(1)));
     }
 
     #[test]
     fn switched_off_kinds_neither_trigger_nor_show() {
-        let only_failed = PushEvents { pending: false, done: false, failed: true, focus: true, quota: true };
-        assert_eq!(compose(BurstCounts { new_pending: 1, done: 3, failed: 0 }, 1, only_failed, None), None);
-        let m = compose(BurstCounts { new_pending: 1, done: 3, failed: 1 }, 1, only_failed, None).unwrap();
+        let only_failed = PushEvents {
+            pending: false,
+            done: false,
+            failed: true,
+            focus: true,
+            quota: true,
+        };
+        assert_eq!(
+            compose(
+                BurstCounts {
+                    new_pending: 1,
+                    done: 3,
+                    failed: 0
+                },
+                1,
+                only_failed,
+                None
+            ),
+            None
+        );
+        let m = compose(
+            BurstCounts {
+                new_pending: 1,
+                done: 3,
+                failed: 1,
+            },
+            1,
+            only_failed,
+            None,
+        )
+        .unwrap();
         assert_eq!((m.pending, m.done, m.failed), (Some(0), Some(0), Some(1)));
     }
 
     #[test]
     fn device_and_desktop_switches_combine() {
         let device = PushEvents::from_list("pending,failed");
-        let desktop = PushEvents { pending: true, done: true, failed: false, focus: true, quota: true };
-        assert_eq!(device.and(desktop), PushEvents { pending: true, done: false, failed: false, focus: true, quota: true });
+        let desktop = PushEvents {
+            pending: true,
+            done: true,
+            failed: false,
+            focus: true,
+            quota: true,
+        };
+        assert_eq!(
+            device.and(desktop),
+            PushEvents {
+                pending: true,
+                done: false,
+                failed: false,
+                focus: true,
+                quota: true
+            }
+        );
         assert_eq!(PushEvents::default().to_list(), "pending,done,failed");
         assert_eq!(
             PushEvents::from_list(" done ,bogus"),
-            PushEvents { pending: false, done: true, failed: false, focus: true, quota: true }
+            PushEvents {
+                pending: false,
+                done: true,
+                failed: false,
+                focus: true,
+                quota: true
+            }
         );
     }
 
     #[test]
     fn at_the_desktop_runs_are_dropped_but_prompts_wait_for_the_user_to_leave() {
         let mut g = DeskGate::default();
-        assert_eq!(g.pass(BurstCounts { new_pending: 0, done: 2, failed: 1 }, true), None);
+        assert_eq!(
+            g.pass(
+                BurstCounts {
+                    new_pending: 0,
+                    done: 2,
+                    failed: 1
+                },
+                true
+            ),
+            None
+        );
         assert!(!g.is_waiting(), "finished runs were seen on the desktop");
-        assert_eq!(g.pass(BurstCounts { new_pending: 1, done: 1, failed: 0 }, true), None);
+        assert_eq!(
+            g.pass(
+                BurstCounts {
+                    new_pending: 1,
+                    done: 1,
+                    failed: 0
+                },
+                true
+            ),
+            None
+        );
         assert!(g.is_waiting());
         assert_eq!(g.release(true), None, "still at the desktop");
         assert_eq!(g.release(false), Some(BurstCounts::one(PushKind::Pending)));
@@ -553,10 +698,21 @@ mod tests {
     #[test]
     fn away_from_the_desktop_a_burst_goes_out_with_the_waiting_prompt() {
         let mut g = DeskGate::default();
-        let done = BurstCounts { new_pending: 0, done: 1, failed: 0 };
+        let done = BurstCounts {
+            new_pending: 0,
+            done: 1,
+            failed: 0,
+        };
         assert_eq!(g.pass(done, false), Some(done));
         g.pass(BurstCounts::one(PushKind::Pending), true);
-        assert_eq!(g.pass(done, false), Some(BurstCounts { new_pending: 1, done: 1, failed: 0 }));
+        assert_eq!(
+            g.pass(done, false),
+            Some(BurstCounts {
+                new_pending: 1,
+                done: 1,
+                failed: 0
+            })
+        );
         assert!(!g.is_waiting());
         g.pass(BurstCounts::one(PushKind::Pending), true);
         g.forget();
@@ -570,7 +726,10 @@ mod tests {
         assert!(!suppressed(true, false, fresh), "phone reported hidden");
         assert!(!suppressed(false, true, fresh));
         assert!(!suppressed(false, false, fresh));
-        assert!(!suppressed(true, true, VISIBLE_STALE_AFTER), "frozen before it could say so");
+        assert!(
+            !suppressed(true, true, VISIBLE_STALE_AFTER),
+            "frozen before it could say so"
+        );
     }
 
     #[test]
@@ -581,12 +740,26 @@ mod tests {
         assert_eq!(h.on_due(one(PushKind::Done), true), None);
         assert!(h.is_holding());
         assert_eq!(h.release(true), None, "still on screen");
-        assert_eq!(h.release(false), Some(BurstCounts { new_pending: 1, done: 1, failed: 0 }));
+        assert_eq!(
+            h.release(false),
+            Some(BurstCounts {
+                new_pending: 1,
+                done: 1,
+                failed: 0
+            })
+        );
         assert!(!h.is_holding());
         assert_eq!(h.release(false), None, "released once");
         // Held counts ride along with the next burst that is sent.
         h.on_due(one(PushKind::Failed), true);
-        assert_eq!(h.on_due(one(PushKind::Done), false), Some(BurstCounts { new_pending: 0, done: 1, failed: 1 }));
+        assert_eq!(
+            h.on_due(one(PushKind::Done), false),
+            Some(BurstCounts {
+                new_pending: 0,
+                done: 1,
+                failed: 1
+            })
+        );
     }
 
     #[test]
@@ -600,23 +773,47 @@ mod tests {
         assert_eq!(h.release(false), None, "nothing left to say");
         // Unsure whether it saw them (went quiet / disconnected): sent.
         h.hold(PushKind::Failed);
-        assert_eq!(h.release(false), Some(BurstCounts { new_pending: 0, done: 0, failed: 1 }));
+        assert_eq!(
+            h.release(false),
+            Some(BurstCounts {
+                new_pending: 0,
+                done: 0,
+                failed: 1
+            })
+        );
     }
 
     #[test]
     fn the_focus_switch_defaults_on_for_settings_and_rows_saved_before_it() {
-        let old: PushEvents = serde_json::from_str(r#"{"pending":true,"done":false,"failed":true}"#).unwrap();
-        assert_eq!(old, PushEvents { pending: true, done: false, failed: true, focus: true, quota: true });
+        let old: PushEvents =
+            serde_json::from_str(r#"{"pending":true,"done":false,"failed":true}"#).unwrap();
+        assert_eq!(
+            old,
+            PushEvents {
+                pending: true,
+                done: false,
+                failed: true,
+                focus: true,
+                quota: true
+            }
+        );
         let off: PushEvents =
-            serde_json::from_str(r#"{"pending":true,"done":true,"failed":true,"focus":false}"#).unwrap();
+            serde_json::from_str(r#"{"pending":true,"done":true,"failed":true,"focus":false}"#)
+                .unwrap();
         assert!(!off.has(PushKind::Focus));
         assert_eq!(serde_json::to_value(off).unwrap()["focus"], false);
         // The `events` column: an old row never named focus — still on.
         assert!(PushEvents::from_list("pending,done,failed").focus);
-        let no_focus = PushEvents { focus: false, ..PushEvents::default() };
+        let no_focus = PushEvents {
+            focus: false,
+            ..PushEvents::default()
+        };
         assert_eq!(no_focus.to_list(), "pending,done,failed,-focus");
         assert_eq!(PushEvents::from_list(&no_focus.to_list()), no_focus);
-        assert_eq!(PushEvents::from_list(&PushEvents::default().to_list()), PushEvents::default());
+        assert_eq!(
+            PushEvents::from_list(&PushEvents::default().to_list()),
+            PushEvents::default()
+        );
         // Device and desktop must both have it on.
         assert!(!PushEvents::default().and(no_focus).focus);
     }
@@ -633,7 +830,10 @@ mod tests {
         let morning = PushMessage::focus("Focus · Today", "Today: 2 tasks", None);
         assert_eq!(serde_json::to_value(&morning).unwrap().get("todo_id"), None);
         assert_eq!(PushMessage::focus("F", "b", Some("  ")).todo_id, None);
-        assert_eq!(PushMessage::focus("F", "b", Some(&"x".repeat(MAX_TODO_ID_CHARS + 1))).todo_id, None);
+        assert_eq!(
+            PushMessage::focus("F", "b", Some(&"x".repeat(MAX_TODO_ID_CHARS + 1))).todo_id,
+            None
+        );
         // Bounded, so the encrypted payload stays inside the push size limit.
         let long = PushMessage::focus(&"T".repeat(500), &"ư".repeat(5000), None);
         assert_eq!(long.title.unwrap().chars().count(), MAX_FOCUS_TITLE_CHARS);
@@ -647,15 +847,33 @@ mod tests {
     fn focus_reminders_go_only_where_the_kind_is_on() {
         let m = PushMessage::focus("Focus", "Reminder: A", Some("a"));
         assert_eq!(compose_focus(&m, ALL), Some(m.clone()));
-        assert_eq!(compose_focus(&m, PushEvents { focus: false, ..ALL }), None);
+        assert_eq!(
+            compose_focus(
+                &m,
+                PushEvents {
+                    focus: false,
+                    ..ALL
+                }
+            ),
+            None
+        );
         // The run switches do not matter for a reminder.
-        let runs_off = PushEvents { pending: false, done: false, failed: false, focus: true, quota: true };
+        let runs_off = PushEvents {
+            pending: false,
+            done: false,
+            failed: false,
+            focus: true,
+            quota: true,
+        };
         assert!(compose_focus(&m, runs_off).is_some());
         // And a reminder never enters a run burst.
         let mut c = Coalescer::new(COALESCE_WINDOW);
         c.note(PushKind::Focus, Instant::now());
         assert_eq!(c.deadline(), None);
-        assert_eq!(compose(BurstCounts::one(PushKind::Focus), 0, ALL, None), None);
+        assert_eq!(
+            compose(BurstCounts::one(PushKind::Focus), 0, ALL, None),
+            None
+        );
     }
 
     #[test]
@@ -666,9 +884,25 @@ mod tests {
             serde_json::json!({ "v": 1, "t": "quota", "account": "work", "pct": 81, "window": "5h", "event": "warning" })
         );
         assert!(!m.is_focus());
-        assert_eq!(PushMessage::quota(&"a".repeat(200), 5, "week", "reset").account.unwrap().chars().count(), MAX_ACCOUNT_CHARS);
+        assert_eq!(
+            PushMessage::quota(&"a".repeat(200), 5, "week", "reset")
+                .account
+                .unwrap()
+                .chars()
+                .count(),
+            MAX_ACCOUNT_CHARS
+        );
         assert_eq!(compose_quota(&m, ALL), Some(m.clone()));
-        assert_eq!(compose_quota(&m, PushEvents { quota: false, ..ALL }), None);
+        assert_eq!(
+            compose_quota(
+                &m,
+                PushEvents {
+                    quota: false,
+                    ..ALL
+                }
+            ),
+            None
+        );
         // Never part of a run burst.
         let mut c = Coalescer::new(COALESCE_WINDOW);
         c.note(PushKind::Quota, Instant::now());
@@ -677,10 +911,15 @@ mod tests {
 
     #[test]
     fn the_quota_switch_defaults_on_and_round_trips() {
-        let old: PushEvents = serde_json::from_str(r#"{"pending":true,"done":true,"failed":true,"focus":false}"#).unwrap();
+        let old: PushEvents =
+            serde_json::from_str(r#"{"pending":true,"done":true,"failed":true,"focus":false}"#)
+                .unwrap();
         assert!(old.quota);
         assert!(PushEvents::from_list("pending,done,failed,-focus").quota);
-        let off = PushEvents { quota: false, ..PushEvents::default() };
+        let off = PushEvents {
+            quota: false,
+            ..PushEvents::default()
+        };
         assert_eq!(off.to_list(), "pending,done,failed,-quota");
         assert_eq!(PushEvents::from_list(&off.to_list()), off);
         assert!(!PushEvents::default().and(off).quota);
@@ -688,6 +927,9 @@ mod tests {
 
     #[test]
     fn test_message_has_no_counts() {
-        assert_eq!(serde_json::to_value(PushMessage::test()).unwrap(), serde_json::json!({ "v": 1, "t": "test" }));
+        assert_eq!(
+            serde_json::to_value(PushMessage::test()).unwrap(),
+            serde_json::json!({ "v": 1, "t": "test" })
+        );
     }
 }

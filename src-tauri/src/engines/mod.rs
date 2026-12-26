@@ -24,9 +24,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize, Serializer};
 
 #[allow(unused_imports)] // contract API (.workspace/docs/03-design/engine-manager.md)
-pub use manifest::{manifest, EngineSpec, Manifest, Source};
-#[allow(unused_imports)] // contract API (.workspace/docs/03-design/engine-manager.md)
 pub use lease::{disk_usage, gc, gc_all, EngineUsage, VersionUsage};
+#[allow(unused_imports)] // contract API (.workspace/docs/03-design/engine-manager.md)
+pub use manifest::{manifest, EngineSpec, Manifest, Source};
 
 /// The only supported platform key (manifest `platform`). Apple Silicon only.
 pub const PLATFORM: &str = "darwin-arm64";

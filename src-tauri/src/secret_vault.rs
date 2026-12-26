@@ -71,7 +71,10 @@ pub struct KdfParams {
     pub memlimit: usize,
 }
 
-pub const DEFAULT_KDF: KdfParams = KdfParams { opslimit: 3, memlimit: 64 * 1024 * 1024 };
+pub const DEFAULT_KDF: KdfParams = KdfParams {
+    opslimit: 3,
+    memlimit: 64 * 1024 * 1024,
+};
 
 /// Everything the Keychain holds for the vault. Sealed data only.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -172,7 +175,8 @@ impl VaultData {
 
     pub fn drop_unused_old_headers(&mut self) {
         let notes = &self.notes;
-        self.old_headers.retain(|h| notes.values().any(|n| n.vault_id == h.vault_id));
+        self.old_headers
+            .retain(|h| notes.values().any(|n| n.vault_id == h.vault_id));
     }
 }
 
@@ -182,10 +186,22 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-fn derive(password: &str, salt: &[u8], opslimit: u64, memlimit: usize) -> Result<Zeroizing<Key>, String> {
+fn derive(
+    password: &str,
+    salt: &[u8],
+    opslimit: u64,
+    memlimit: usize,
+) -> Result<Zeroizing<Key>, String> {
     let mut key = Zeroizing::new([0u8; 32]);
-    crypto_pwhash(key.as_mut(), password.as_bytes(), salt, opslimit, memlimit, PasswordHashAlgorithm::Argon2id13)
-        .map_err(|_| E_CORRUPT.to_string())?;
+    crypto_pwhash(
+        key.as_mut(),
+        password.as_bytes(),
+        salt,
+        opslimit,
+        memlimit,
+        PasswordHashAlgorithm::Argon2id13,
+    )
+    .map_err(|_| E_CORRUPT.to_string())?;
     Ok(key)
 }
 
@@ -199,7 +215,12 @@ fn seal(key: &Key, plain: &[u8], aad: &[u8]) -> Result<(String, String), String>
 }
 
 /// `None` when the key is wrong or the data was tampered with.
-fn open(key: &Key, nonce: &str, cipher: &str, aad: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+fn open(
+    key: &Key,
+    nonce: &str,
+    cipher: &str,
+    aad: &[u8],
+) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
     let nonce: Nonce = B64
         .decode(nonce)
         .ok()
@@ -255,14 +276,22 @@ fn parse_recovery(text: &str) -> Option<Zeroizing<Key>> {
 
 /// Bound the KDF cost a header may ask for: headers arrive in backups.
 fn check_params(h: &VaultHeader) -> Result<(), String> {
-    if h.kdf != KDF_NAME || !(1..=10).contains(&h.opslimit) || !(8 * 1024..=1024 * 1024 * 1024).contains(&h.memlimit) {
+    if h.kdf != KDF_NAME
+        || !(1..=10).contains(&h.opslimit)
+        || !(8 * 1024..=1024 * 1024 * 1024).contains(&h.memlimit)
+    {
         return Err(E_CORRUPT.into());
     }
     Ok(())
 }
 
 /// Seal `dek` under `password` into `h` (fresh salt and nonce).
-fn wrap_password(h: &mut VaultHeader, dek: &Key, password: &str, params: KdfParams) -> Result<(), String> {
+fn wrap_password(
+    h: &mut VaultHeader,
+    dek: &Key,
+    password: &str,
+    params: KdfParams,
+) -> Result<(), String> {
     let mut salt = [0u8; SALT_LEN];
     copy_randombytes(&mut salt);
     let kek = derive(password, &salt, params.opslimit, params.memlimit)?;
@@ -277,7 +306,10 @@ fn wrap_password(h: &mut VaultHeader, dek: &Key, password: &str, params: KdfPara
 }
 
 /// A new vault: its header, its DEK and the recovery key to show once.
-pub fn new_header(password: &str, params: KdfParams) -> Result<(VaultHeader, Zeroizing<Key>, String), String> {
+pub fn new_header(
+    password: &str,
+    params: KdfParams,
+) -> Result<(VaultHeader, Zeroizing<Key>, String), String> {
     if password.chars().count() < MIN_PASSWORD_LEN {
         return Err(E_WEAK_PASSWORD.into());
     }
@@ -286,7 +318,8 @@ pub fn new_header(password: &str, params: KdfParams) -> Result<(VaultHeader, Zer
     let mut recovery = Zeroizing::new([0u8; 32]);
     copy_randombytes(recovery.as_mut());
     let vault_id = uuid::Uuid::new_v4().simple().to_string();
-    let (recovery_nonce, recovery_wrapped) = seal(&recovery, dek.as_ref(), &recovery_aad(&vault_id))?;
+    let (recovery_nonce, recovery_wrapped) =
+        seal(&recovery, dek.as_ref(), &recovery_aad(&vault_id))?;
     let mut h = VaultHeader {
         vault_id,
         kdf: KDF_NAME.into(),
@@ -309,7 +342,8 @@ pub fn unwrap_password(h: &VaultHeader, password: &str) -> Result<Zeroizing<Key>
     check_params(h)?;
     let salt = B64.decode(&h.salt).map_err(|_| E_CORRUPT.to_string())?;
     let kek = derive(password, &salt, h.opslimit, h.memlimit)?;
-    let dek = open(&kek, &h.nonce, &h.wrapped, &header_aad(&h.vault_id))?.ok_or_else(|| E_WRONG_PASSWORD.to_string())?;
+    let dek = open(&kek, &h.nonce, &h.wrapped, &header_aad(&h.vault_id))?
+        .ok_or_else(|| E_WRONG_PASSWORD.to_string())?;
     as_key(&dek)
 }
 
@@ -318,19 +352,31 @@ pub fn unwrap_recovery(h: &VaultHeader, recovery: &str) -> Result<Zeroizing<Key>
         return Err(E_WRONG_RECOVERY.into());
     };
     let key = parse_recovery(recovery).ok_or_else(|| E_WRONG_RECOVERY.to_string())?;
-    let dek = open(&key, nonce, wrapped, &recovery_aad(&h.vault_id))?.ok_or_else(|| E_WRONG_RECOVERY.to_string())?;
+    let dek = open(&key, nonce, wrapped, &recovery_aad(&h.vault_id))?
+        .ok_or_else(|| E_WRONG_RECOVERY.to_string())?;
     as_key(&dek)
 }
 
-fn seal_note(dek: &Key, vault_id: &str, note_id: &str, title: &str, content: &str) -> Result<(String, String), String> {
+fn seal_note(
+    dek: &Key,
+    vault_id: &str,
+    note_id: &str,
+    title: &str,
+    content: &str,
+) -> Result<(String, String), String> {
     let plain = Zeroizing::new(
-        serde_json::to_vec(&NotePlain { title: title.into(), content: content.into() }).map_err(|_| E_CORRUPT.to_string())?,
+        serde_json::to_vec(&NotePlain {
+            title: title.into(),
+            content: content.into(),
+        })
+        .map_err(|_| E_CORRUPT.to_string())?,
     );
     seal(dek, &plain, &note_aad(vault_id, note_id))
 }
 
 fn open_note(dek: &Key, id: &str, n: &SealedNote) -> Result<NotePlain, String> {
-    let plain = open(dek, &n.nonce, &n.ciphertext, &note_aad(&n.vault_id, id))?.ok_or_else(|| E_CORRUPT.to_string())?;
+    let plain = open(dek, &n.nonce, &n.ciphertext, &note_aad(&n.vault_id, id))?
+        .ok_or_else(|| E_CORRUPT.to_string())?;
     serde_json::from_slice(&plain).map_err(|_| E_CORRUPT.to_string())
 }
 
@@ -357,7 +403,9 @@ fn meta(id: &str, n: &SealedNote, title: String) -> SecretNoteMeta {
 /// The current vault's notes, top first. Notes of other vaults are counted by
 /// the status, not listed.
 pub fn list(data: &VaultData, dek: &Key) -> Result<Vec<SecretNoteMeta>, String> {
-    let Some(vault_id) = data.current_id() else { return Ok(Vec::new()) };
+    let Some(vault_id) = data.current_id() else {
+        return Ok(Vec::new());
+    };
     let mut out = Vec::new();
     // A note that does not open (damaged, crafted import) is left out
     // rather than hiding every other one.
@@ -366,7 +414,11 @@ pub fn list(data: &VaultData, dek: &Key) -> Result<Vec<SecretNoteMeta>, String> 
             out.push(meta(id, n, plain.title));
         }
     }
-    out.sort_by(|a, b| a.position.cmp(&b.position).then_with(|| b.updated_at.cmp(&a.updated_at)));
+    out.sort_by(|a, b| {
+        a.position
+            .cmp(&b.position)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
     Ok(out)
 }
 
@@ -389,18 +441,40 @@ pub fn create(
     project_id: Option<String>,
 ) -> Result<SecretNoteMeta, String> {
     check_sizes(title, content)?;
-    let vault_id = data.current_id().ok_or_else(|| E_MISSING.to_string())?.to_string();
+    let vault_id = data
+        .current_id()
+        .ok_or_else(|| E_MISSING.to_string())?
+        .to_string();
     let id = uuid::Uuid::new_v4().to_string();
     let (nonce, ciphertext) = seal_note(dek, &vault_id, &id, title, content)?;
-    let position = data.notes.values().map(|n| n.position).min().map_or(0, |p| p - 1);
+    let position = data
+        .notes
+        .values()
+        .map(|n| n.position)
+        .min()
+        .map_or(0, |p| p - 1);
     let ts = now();
-    let note = SealedNote { vault_id, nonce, ciphertext, project_id, position, created_at: ts.clone(), updated_at: ts };
+    let note = SealedNote {
+        vault_id,
+        nonce,
+        ciphertext,
+        project_id,
+        position,
+        created_at: ts.clone(),
+        updated_at: ts,
+    };
     let out = meta(&id, &note, title.into());
     data.notes.insert(id, note);
     Ok(out)
 }
 
-pub fn update(data: &mut VaultData, dek: &Key, id: &str, title: &str, content: &str) -> Result<SecretNoteMeta, String> {
+pub fn update(
+    data: &mut VaultData,
+    dek: &Key,
+    id: &str,
+    title: &str,
+    content: &str,
+) -> Result<SecretNoteMeta, String> {
     check_sizes(title, content)?;
     let mut note = current_note(data, id)?.clone();
     let (nonce, ciphertext) = seal_note(dek, &note.vault_id, id, title, content)?;
@@ -412,7 +486,11 @@ pub fn update(data: &mut VaultData, dek: &Key, id: &str, title: &str, content: &
     Ok(out)
 }
 
-pub fn set_project(data: &mut VaultData, id: &str, project_id: Option<String>) -> Result<(), String> {
+pub fn set_project(
+    data: &mut VaultData,
+    id: &str,
+    project_id: Option<String>,
+) -> Result<(), String> {
     let mut note = current_note(data, id)?.clone();
     note.project_id = project_id;
     note.updated_at = now();
@@ -439,17 +517,29 @@ pub fn reorder(data: &mut VaultData, ids: &[String]) -> Result<(), String> {
 /// (their password or recovery key) opens. Slow (Argon2id per old header).
 /// Returns how many notes moved; a note that does not open stays where it is.
 pub fn merge_old(data: &mut VaultData, dek: &Key, secret: &str) -> Result<usize, String> {
-    let vault_id = data.current_id().ok_or_else(|| E_MISSING.to_string())?.to_string();
+    let vault_id = data
+        .current_id()
+        .ok_or_else(|| E_MISSING.to_string())?
+        .to_string();
     let mut merged = 0;
     let mut opened_any = false;
     for old in data.old_headers.clone() {
-        let Ok(old_dek) = unwrap_recovery(&old, secret).or_else(|_| unwrap_password(&old, secret)) else { continue };
+        let Ok(old_dek) = unwrap_recovery(&old, secret).or_else(|_| unwrap_password(&old, secret))
+        else {
+            continue;
+        };
         opened_any = true;
-        let ids: Vec<String> =
-            data.notes.iter().filter(|(_, n)| n.vault_id == old.vault_id).map(|(id, _)| id.clone()).collect();
+        let ids: Vec<String> = data
+            .notes
+            .iter()
+            .filter(|(_, n)| n.vault_id == old.vault_id)
+            .map(|(id, _)| id.clone())
+            .collect();
         for id in ids {
             let mut note = data.notes[&id].clone();
-            let Ok(plain) = open_note(&old_dek, &id, &note) else { continue };
+            let Ok(plain) = open_note(&old_dek, &id, &note) else {
+                continue;
+            };
             let (nonce, ciphertext) = seal_note(dek, &vault_id, &id, &plain.title, &plain.content)?;
             note.vault_id = vault_id.clone();
             note.nonce = nonce;
@@ -469,16 +559,36 @@ pub fn merge_old(data: &mut VaultData, dek: &Key, secret: &str) -> Result<usize,
 /// re-sealed under it. The old header is dropped once nothing uses it (notes
 /// changed on a peer meanwhile keep it, and merge with the old password).
 /// Returns the new DEK and recovery key. Slow (Argon2id).
-pub fn rotate(data: &mut VaultData, dek: &Key, password: &str, params: KdfParams) -> Result<(Zeroizing<Key>, String), String> {
+pub fn rotate(
+    data: &mut VaultData,
+    dek: &Key,
+    password: &str,
+    params: KdfParams,
+) -> Result<(Zeroizing<Key>, String), String> {
     let old = data.header.clone().ok_or_else(|| E_MISSING.to_string())?;
     let (mut header, new_dek, recovery) = new_header(password, params)?;
-    header.supersedes = std::iter::once(old.vault_id.clone()).chain(old.supersedes.iter().cloned()).take(SUPERSEDES_MAX).collect();
-    let ids: Vec<String> =
-        data.notes.iter().filter(|(_, n)| n.vault_id == old.vault_id).map(|(id, _)| id.clone()).collect();
+    header.supersedes = std::iter::once(old.vault_id.clone())
+        .chain(old.supersedes.iter().cloned())
+        .take(SUPERSEDES_MAX)
+        .collect();
+    let ids: Vec<String> = data
+        .notes
+        .iter()
+        .filter(|(_, n)| n.vault_id == old.vault_id)
+        .map(|(id, _)| id.clone())
+        .collect();
     for id in ids {
         let mut note = data.notes[&id].clone();
-        let Ok(plain) = open_note(dek, &id, &note) else { continue };
-        let (nonce, ciphertext) = seal_note(&new_dek, &header.vault_id, &id, &plain.title, &plain.content)?;
+        let Ok(plain) = open_note(dek, &id, &note) else {
+            continue;
+        };
+        let (nonce, ciphertext) = seal_note(
+            &new_dek,
+            &header.vault_id,
+            &id,
+            &plain.title,
+            &plain.content,
+        )?;
         note.vault_id = header.vault_id.clone();
         note.nonce = nonce;
         note.ciphertext = ciphertext;
@@ -496,7 +606,9 @@ pub fn rotate(data: &mut VaultData, dek: &Key, password: &str, params: KdfParams
 /// so notes still sealed under it merge with the old password), else parked as an old header
 /// (merge later with that vault's password). Returns the notes taken.
 pub fn import(data: &mut VaultData, incoming: VaultData) -> usize {
-    let Some(header) = incoming.header else { return 0 };
+    let Some(header) = incoming.header else {
+        return 0;
+    };
     let current = data.current_id().map(str::to_string);
     match current.as_deref() {
         None => data.header = Some(header),
@@ -515,7 +627,10 @@ pub fn import(data: &mut VaultData, incoming: VaultData) -> usize {
     }
     let mut taken = 0;
     for (id, note) in incoming.notes {
-        let newer = data.notes.get(&id).is_none_or(|local| local.updated_at < note.updated_at);
+        let newer = data
+            .notes
+            .get(&id)
+            .is_none_or(|local| local.updated_at < note.updated_at);
         if newer {
             data.notes.insert(id, note);
             taken += 1;
@@ -552,7 +667,12 @@ pub fn lock() {
 }
 
 pub fn set_unlocked(vault_id: &str, dek: Zeroizing<Key>, via_recovery: bool) {
-    *session() = Some(Unlocked { vault_id: vault_id.into(), dek, last_used: SystemTime::now(), via_recovery });
+    *session() = Some(Unlocked {
+        vault_id: vault_id.into(),
+        dek,
+        last_used: SystemTime::now(),
+        via_recovery,
+    });
 }
 
 /// Whether the session was opened with the recovery key.
@@ -658,7 +778,11 @@ pub fn clipboard_remember(change_count: isize) {
 
 /// Clear the pasteboard if it still holds the secret copied last.
 pub fn clipboard_clear_pending() {
-    if let Some(count) = CLIPBOARD_PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    if let Some(count) = CLIPBOARD_PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
         clipboard_clear_if(count);
     }
 }
@@ -674,7 +798,10 @@ pub fn clipboard_put(text: &str) -> Result<isize, String> {
     pb.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
     let ok = pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
     // nspasteboard.org convention honoured by clipboard managers.
-    pb.setString_forType(&NSString::from_str(""), &NSString::from_str("org.nspasteboard.ConcealedType"));
+    pb.setString_forType(
+        &NSString::from_str(""),
+        &NSString::from_str("org.nspasteboard.ConcealedType"),
+    );
     if !ok {
         return Err("clipboard_failed".into());
     }
@@ -696,7 +823,9 @@ pub fn clipboard_clear_if(change_count: isize) {
 #[cfg(target_os = "macos")]
 pub fn screen_locked() -> bool {
     use objc2_core_foundation::CFString;
-    let Some(dict) = objc2_core_graphics::CGSessionCopyCurrentDictionary() else { return false };
+    let Some(dict) = objc2_core_graphics::CGSessionCopyCurrentDictionary() else {
+        return false;
+    };
     let key = CFString::from_static_str("CGSSessionScreenIsLocked");
     // SAFETY: a CFString key looked up in a live CFDictionary; only the pointer is checked.
     !unsafe { dict.value((&*key as *const CFString).cast()) }.is_null()
@@ -719,17 +848,34 @@ pub fn clipboard_clear_if(_change_count: isize) {}
 mod tests {
     use super::*;
 
-    const CHEAP: KdfParams = KdfParams { opslimit: 1, memlimit: 64 * 1024 };
+    const CHEAP: KdfParams = KdfParams {
+        opslimit: 1,
+        memlimit: 64 * 1024,
+    };
 
     fn vault(password: &str) -> (VaultData, Zeroizing<Key>, String) {
         let (h, dek, recovery) = new_header(password, CHEAP).unwrap();
-        (VaultData { header: Some(h), ..Default::default() }, dek, recovery)
+        (
+            VaultData {
+                header: Some(h),
+                ..Default::default()
+            },
+            dek,
+            recovery,
+        )
     }
 
     #[test]
     fn notes_round_trip_and_nothing_is_in_clear() {
         let (mut data, dek, _) = vault("correct horse");
-        let m = create(&mut data, &dek, "AWS root", "AKIA-very-secret", Some("p1".into())).unwrap();
+        let m = create(
+            &mut data,
+            &dek,
+            "AWS root",
+            "AKIA-very-secret",
+            Some("p1".into()),
+        )
+        .unwrap();
         assert_eq!(list(&data, &dek).unwrap()[0].title, "AWS root");
         assert_eq!(reveal(&data, &dek, &m.id).unwrap(), "AKIA-very-secret");
         let stored = serde_json::to_string(&data).unwrap();
@@ -744,11 +890,28 @@ mod tests {
     fn password_and_recovery_open_the_vault() {
         let (data, dek, recovery) = vault("correct horse");
         let h = data.header.unwrap();
-        assert_eq!(unwrap_password(&h, "correct horse").unwrap().as_ref(), dek.as_ref());
-        assert_eq!(unwrap_password(&h, "wrong horse").err().as_deref(), Some(E_WRONG_PASSWORD));
-        assert_eq!(unwrap_recovery(&h, &recovery.to_lowercase()).unwrap().as_ref(), dek.as_ref());
-        assert_eq!(unwrap_recovery(&h, "00").err().as_deref(), Some(E_WRONG_RECOVERY));
-        assert_eq!(new_header("short", CHEAP).err().as_deref(), Some(E_WEAK_PASSWORD));
+        assert_eq!(
+            unwrap_password(&h, "correct horse").unwrap().as_ref(),
+            dek.as_ref()
+        );
+        assert_eq!(
+            unwrap_password(&h, "wrong horse").err().as_deref(),
+            Some(E_WRONG_PASSWORD)
+        );
+        assert_eq!(
+            unwrap_recovery(&h, &recovery.to_lowercase())
+                .unwrap()
+                .as_ref(),
+            dek.as_ref()
+        );
+        assert_eq!(
+            unwrap_recovery(&h, "00").err().as_deref(),
+            Some(E_WRONG_RECOVERY)
+        );
+        assert_eq!(
+            new_header("short", CHEAP).err().as_deref(),
+            Some(E_WEAK_PASSWORD)
+        );
         assert!(new_header("123456", CHEAP).is_ok());
     }
 
@@ -758,7 +921,10 @@ mod tests {
         let m = create(&mut data, &dek, "t", "c", None).unwrap();
         let note = data.notes.remove(&m.id).unwrap();
         data.notes.insert("other".into(), note);
-        assert_eq!(reveal(&data, &dek, "other").err().as_deref(), Some(E_CORRUPT));
+        assert_eq!(
+            reveal(&data, &dek, "other").err().as_deref(),
+            Some(E_CORRUPT)
+        );
     }
 
     #[test]
@@ -766,7 +932,10 @@ mod tests {
         let (data, _, _) = vault("correct horse");
         let mut h = data.header.unwrap();
         h.memlimit = usize::MAX;
-        assert_eq!(unwrap_password(&h, "correct horse").err().as_deref(), Some(E_CORRUPT));
+        assert_eq!(
+            unwrap_password(&h, "correct horse").err().as_deref(),
+            Some(E_CORRUPT)
+        );
     }
 
     #[test]
@@ -782,7 +951,10 @@ mod tests {
         assert!(data.old_headers.is_empty());
         assert_eq!(reveal(&data, &new_dek, &m.id).unwrap(), "secret");
         assert!(unwrap_recovery(&h, &old_recovery).is_err());
-        assert_eq!(unwrap_password(&h, "battery staple").unwrap().as_ref(), new_dek.as_ref());
+        assert_eq!(
+            unwrap_password(&h, "battery staple").unwrap().as_ref(),
+            new_dek.as_ref()
+        );
     }
 
     #[test]
@@ -791,7 +963,11 @@ mod tests {
         create(&mut data, &dek, "good", "g", None).unwrap();
         let bad = create(&mut data, &dek, "bad", "b", None).unwrap();
         data.notes.get_mut(&bad.id).unwrap().ciphertext = B64.encode([0u8; 40]);
-        let titles: Vec<String> = list(&data, &dek).unwrap().into_iter().map(|m| m.title).collect();
+        let titles: Vec<String> = list(&data, &dek)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.title)
+            .collect();
         assert_eq!(titles, vec!["good".to_string()]);
     }
 
@@ -829,13 +1005,23 @@ mod tests {
         let v2 = theirs.header.as_ref().unwrap().vault_id.clone();
         assert_eq!(theirs.header.as_ref().unwrap().supersedes, vec![v1.clone()]);
         // What a device sync sends first: the headers only.
-        let headers = VaultData { header: theirs.header.clone(), old_headers: theirs.old_headers.clone(), notes: Default::default() };
+        let headers = VaultData {
+            header: theirs.header.clone(),
+            old_headers: theirs.old_headers.clone(),
+            notes: Default::default(),
+        };
         import(&mut mine, headers);
         // The newer header is current here: the source's new password opens it, and the notes
         // re-sealed there (written by the sync) open with it.
         assert_eq!(mine.current_id(), Some(v2.as_str()));
-        assert_eq!(unwrap_password(mine.header.as_ref().unwrap(), "second password").unwrap().as_ref(), dek2.as_ref());
-        mine.notes.insert(kept.id.clone(), theirs.notes[&kept.id].clone());
+        assert_eq!(
+            unwrap_password(mine.header.as_ref().unwrap(), "second password")
+                .unwrap()
+                .as_ref(),
+            dek2.as_ref()
+        );
+        mine.notes
+            .insert(kept.id.clone(), theirs.notes[&kept.id].clone());
         assert_eq!(list(&mine, &dek2).unwrap().len(), 1);
         // The old header goes once no note uses it any more.
         mine.drop_unused_old_headers();
@@ -847,7 +1033,13 @@ mod tests {
         create(&mut stale, &d1, "stale", "s", None).unwrap();
         let mut h2 = new_header("second password", CHEAP).unwrap().0;
         h2.supersedes = vec![stale.current_id().unwrap().to_string()];
-        import(&mut stale, VaultData { header: Some(h2), ..Default::default() });
+        import(
+            &mut stale,
+            VaultData {
+                header: Some(h2),
+                ..Default::default()
+            },
+        );
         assert_eq!(stale.legacy_count(), 1);
         // An unrelated vault is still only parked.
         let (other, _, _) = vault("other password");

@@ -44,7 +44,10 @@ pub async fn start(app: AppHandle, conductor: ConductorState) -> std::io::Result
         conductor: conductor.clone(),
     };
     let router = Router::new()
-        .route("/mcp", post(handle_post).get(handle_get).delete(handle_delete))
+        .route(
+            "/mcp",
+            post(handle_post).get(handle_get).delete(handle_delete),
+        )
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
@@ -118,8 +121,7 @@ async fn handle_post(
     // periodic progress (keeping the client's tool call alive) and finally the
     // JSON-RPC result — instead of a single response the client aborts with "The
     // operation timed out." before it ever sees the real `waited_ms`.
-    if method == "tools/call"
-        && params.get("name").and_then(|n| n.as_str()) == Some("session_wait")
+    if method == "tools/call" && params.get("name").and_then(|n| n.as_str()) == Some("session_wait")
     {
         return session_wait_stream(&state, &conductor_run_id, id, &params).await;
     }
@@ -135,9 +137,7 @@ async fn handle_post(
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tool_specs() })),
-        "tools/call" => {
-            handle_tools_call(&state, &conductor_run_id, &params).await
-        }
+        "tools/call" => handle_tools_call(&state, &conductor_run_id, &params).await,
         other => Err(rpc_error(-32601, &format!("method not found: {}", other))),
     };
 
@@ -209,7 +209,10 @@ async fn session_wait_stream(
     id: Value,
     params: &Value,
 ) -> Response {
-    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     // The client's progress token (if any) must be echoed on every progress
     // notification so the client can correlate it with this call.
     let progress_token = params
@@ -268,7 +271,13 @@ async fn session_wait_stream(
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            let (done, pending) = match tools::wait_snapshot(&st.state, &st.conductor_run_id, &st.ids).await {
+            let (done, pending) = match tools::wait_snapshot(
+                &st.state,
+                &st.conductor_run_id,
+                &st.ids,
+            )
+            .await
+            {
                 Ok(snap) => snap,
                 Err(msg) => {
                     st.done = true;
@@ -466,20 +475,23 @@ mod tests {
         assert_eq!(body["error"]["engine"], "codex");
 
         let plain = tool_result_err("worker cap reached");
-        let body: Value = serde_json::from_str(plain["content"][0]["text"].as_str().unwrap()).unwrap();
+        let body: Value =
+            serde_json::from_str(plain["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(body["error"], "worker cap reached");
     }
 
     #[test]
     fn memory_pressure_refusals_keep_their_code() {
-        let err = json!({ "code": "memory_pressure", "level": "critical", "message": "m" }).to_string();
+        let err =
+            json!({ "code": "memory_pressure", "level": "critical", "message": "m" }).to_string();
         let v = tool_result_err(&err);
         let body: Value = serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(body["error"]["code"], "memory_pressure");
         assert_eq!(body["error"]["level"], "critical");
         // Other JSON-looking messages stay plain strings.
         let other = tool_result_err(r#"{"code":"x","message":"m"}"#);
-        let body: Value = serde_json::from_str(other["content"][0]["text"].as_str().unwrap()).unwrap();
+        let body: Value =
+            serde_json::from_str(other["content"][0]["text"].as_str().unwrap()).unwrap();
         assert!(body["error"].is_string());
         // The schema documents the override and the outcomes.
         let spawn = &tool_specs()[0];

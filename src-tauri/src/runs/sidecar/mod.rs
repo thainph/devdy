@@ -159,7 +159,8 @@ pub fn engine_error(e: EngineError) -> String {
 pub fn parse_engine_error(err: &str) -> Option<Value> {
     let v: Value = serde_json::from_str(err).ok()?;
     let code = v.get("code")?.as_str()?;
-    ((code.starts_with("engine_") || code.starts_with("codex_")) && v.get("message").is_some()).then_some(v)
+    ((code.starts_with("engine_") || code.starts_with("codex_")) && v.get("message").is_some())
+        .then_some(v)
 }
 
 /// [`engines::resolve`] with the error as [`engine_error`].
@@ -204,7 +205,11 @@ pub fn inherit_lease_fds(cmd: &mut tokio::process::Command, leases: &[&EngineLea
         if fds.is_empty() {
             return;
         }
-        let list = fds.iter().map(|f| f.as_raw_fd().to_string()).collect::<Vec<_>>().join(",");
+        let list = fds
+            .iter()
+            .map(|f| f.as_raw_fd().to_string())
+            .collect::<Vec<_>>()
+            .join(",");
         cmd.env(LEASE_FDS_ENV, list);
         // SAFETY: only `fcntl` runs in the child between fork and exec, which is
         // async-signal-safe; the copies stay open as long as `cmd` holds them.
@@ -252,7 +257,11 @@ pub fn prepend_extra_path(cmd: &mut tokio::process::Command, engine: &EngineLeas
         return;
     };
     let current = command_path(cmd);
-    let joined = if current.is_empty() { extra } else { format!("{extra}:{current}") };
+    let joined = if current.is_empty() {
+        extra
+    } else {
+        format!("{extra}:{current}")
+    };
     cmd.env("PATH", joined);
 }
 
@@ -293,7 +302,11 @@ pub fn resolve_sidecar(
     let script = resolve_sidecar_script(app, sidecar_override, env_var, rel_dir, label)?;
     let node = resolve_engine(Engine::Node)?;
     let engine = resolve_engine(engine)?;
-    Ok(SidecarLaunch { node, engine, script })
+    Ok(SidecarLaunch {
+        node,
+        engine,
+        script,
+    })
 }
 
 /// Best-effort path to the built-in `devdy` MCP server script
@@ -365,7 +378,10 @@ fn sidecar_script_override(setting: &str, env_var: &str) -> Option<PathBuf> {
     if !setting.is_empty() {
         return Some(PathBuf::from(setting));
     }
-    std::env::var(env_var).ok().filter(|p| !p.is_empty()).map(PathBuf::from)
+    std::env::var(env_var)
+        .ok()
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
 }
 
 fn resolve_sidecar_script(
@@ -411,7 +427,10 @@ type ShellEnv = Option<String>;
 /// processes run on the managed node (`engines::resolve`), never the user's.
 static SHELL_ENV: OnceLock<ShellEnv> = OnceLock::new();
 static SHELL_PROBE_STATE: std::sync::Mutex<ShellProbeState> =
-    std::sync::Mutex::new(ShellProbeState { failed_at: None, retrying: false });
+    std::sync::Mutex::new(ShellProbeState {
+        failed_at: None,
+        retrying: false,
+    });
 /// Serializes probes, so concurrent callers share one shell.
 static SHELL_PROBE_RUN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static NO_SHELL_ENV: ShellEnv = None;
@@ -426,7 +445,10 @@ struct RetryDone;
 
 impl Drop for RetryDone {
     fn drop(&mut self) {
-        SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner()).retrying = false;
+        SHELL_PROBE_STATE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retrying = false;
     }
 }
 
@@ -476,7 +498,12 @@ fn run_shell_probe_once(seen_failure: Option<std::time::Instant>) -> &'static Sh
     if let Some(env) = SHELL_ENV.get() {
         return env;
     }
-    if SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner()).failed_at != seen_failure {
+    if SHELL_PROBE_STATE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .failed_at
+        != seen_failure
+    {
         return &NO_SHELL_ENV;
     }
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
@@ -484,8 +511,10 @@ fn run_shell_probe_once(seen_failure: Option<std::time::Instant>) -> &'static Sh
     // are sourced. The marker brackets the value so rc-file noise is ignored.
     let script = "printf '\\n__DEVDY_PATH__:%s\\n' \"$PATH\"";
     let Some(s) = run_shell_probe(&shell, script, SHELL_PROBE_TIMEOUT) else {
-        SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner()).failed_at =
-            Some(std::time::Instant::now());
+        SHELL_PROBE_STATE
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .failed_at = Some(std::time::Instant::now());
         return &NO_SHELL_ENV;
     };
     let extract = |marker: &str| -> Option<String> {
@@ -580,7 +609,11 @@ fn apply_login_path(cmd: &mut tokio::process::Command, login: Option<&str>) {
 }
 
 fn merged_path(login: Option<&str>, current: &str) -> Option<String> {
-    let parts: Vec<&str> = login.into_iter().chain([current]).filter(|p| !p.is_empty()).collect();
+    let parts: Vec<&str> = login
+        .into_iter()
+        .chain([current])
+        .filter(|p| !p.is_empty())
+        .collect();
     (!parts.is_empty()).then(|| parts.join(":"))
 }
 
@@ -664,7 +697,11 @@ async fn release_turn_handles(
             kill_process_group(pgid);
         } else {
             // `kill_group_members_under` also matches the resolved roots.
-            let roots: Vec<PathBuf> = leases.iter().filter(|l| l.is_guarded()).map(|l| l.root.clone()).collect();
+            let roots: Vec<PathBuf> = leases
+                .iter()
+                .filter(|l| l.is_guarded())
+                .map(|l| l.root.clone())
+                .collect();
             killed = tokio::task::spawn_blocking(move || {
                 if process_group_alive(pgid) {
                     kill_group_members_under(pgid, &roots)
@@ -703,7 +740,9 @@ fn kill_group_members_under(pgid: u32, roots: &[PathBuf]) -> Vec<u32> {
         .collect();
     let mut killed = Vec::new();
     for pid in process_group_pids(pgid) {
-        let Some(exe) = pid_executable(pid) else { continue };
+        let Some(exe) = pid_executable(pid) else {
+            continue;
+        };
         if roots.iter().any(|r| exe.starts_with(r)) {
             // SAFETY: plain signal delivery to a pid we just listed.
             if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } == 0 {
@@ -717,7 +756,9 @@ fn kill_group_members_under(pgid: u32, roots: &[PathBuf]) -> Vec<u32> {
 /// Wait (bounded) until none of `pids` exists any more.
 async fn wait_pids_gone(pids: &[u32], limit: std::time::Duration) {
     let deadline = tokio::time::Instant::now() + limit;
-    while pids.iter().any(|p| engines::lease::pid_alive(*p)) && tokio::time::Instant::now() < deadline {
+    while pids.iter().any(|p| engines::lease::pid_alive(*p))
+        && tokio::time::Instant::now() < deadline
+    {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
@@ -744,7 +785,10 @@ fn process_group_pids(pgid: u32) -> Vec<u32> {
         )
     };
     buf.truncate(bytes.max(0) as usize / PID);
-    buf.into_iter().filter(|p| *p > 0).map(|p| p as u32).collect()
+    buf.into_iter()
+        .filter(|p| *p > 0)
+        .map(|p| p as u32)
+        .collect()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -758,7 +802,13 @@ fn pid_executable(pid: u32) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: `buf` is valid for its length.
-    let n = unsafe { libc::proc_pidpath(pid as libc::c_int, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    let n = unsafe {
+        libc::proc_pidpath(
+            pid as libc::c_int,
+            buf.as_mut_ptr().cast(),
+            buf.len() as u32,
+        )
+    };
     if n <= 0 {
         return None;
     }
@@ -807,7 +857,11 @@ const LOG_SYNC_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl LogFlusher {
     fn new(path: PathBuf, merge_existing: bool) -> Self {
-        let mut base = if merge_existing { std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) } else { 0 };
+        let mut base = if merge_existing {
+            std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+        } else {
+            0
+        };
         // A log that ends mid-line (its writer was killed) would glue the
         // resumed turn's first line onto the fragment: end that line first
         // (review-3 L2).
@@ -842,7 +896,10 @@ impl LogFlusher {
         if !self.needs_sync() {
             return;
         }
-        if std::fs::File::open(&self.path).and_then(|f| f.sync_data()).is_ok() {
+        if std::fs::File::open(&self.path)
+            .and_then(|f| f.sync_data())
+            .is_ok()
+        {
             self.unsynced = false;
             self.sync_due = false;
             self.last_sync = std::time::Instant::now();
@@ -912,7 +969,11 @@ impl LogFlusher {
     }
 
     fn replace(&self, bytes: &[u8]) -> std::io::Result<()> {
-        let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let tmp = self.path.with_file_name(format!(".{name}.flush-tmp"));
         // Durable from the first write: the temp's data, then the rename.
         let written = (|| -> std::io::Result<()> {
@@ -943,7 +1004,10 @@ impl LogFlusher {
 /// Returns the latest emit stamp as of taking the chunk, read under the
 /// buffer's lock: a writer outside the drain that logs and emits under that
 /// lock (see `input_stall_hook`) is then on both sides of it or on neither.
-async fn flush_log_off_thread(slot: &mut Option<LogFlusher>, log_buf: &Arc<TokioMutex<String>>) -> u64 {
+async fn flush_log_off_thread(
+    slot: &mut Option<LogFlusher>,
+    log_buf: &Arc<TokioMutex<String>>,
+) -> u64 {
     let (chunk, seq) = {
         let mut buf = log_buf.lock().await;
         (std::mem::take(&mut *buf), crate::runs::last_emit_seq())
@@ -952,7 +1016,12 @@ async fn flush_log_off_thread(slot: &mut Option<LogFlusher>, log_buf: &Arc<Tokio
         // Only after a panicked flush; the chunk is lost with it.
         return seq;
     };
-    if chunk.is_empty() && flusher.pending.is_empty() && !flusher.fresh && !flusher.torn && !flusher.needs_sync() {
+    if chunk.is_empty()
+        && flusher.pending.is_empty()
+        && !flusher.fresh
+        && !flusher.torn
+        && !flusher.needs_sync()
+    {
         *slot = Some(flusher);
         return seq;
     }
@@ -1006,7 +1075,11 @@ async fn sync_point(
     events.flush(app, run_id);
     let seq = flush_log_off_thread(slot, log_buf).await;
     match slot.as_ref() {
-        Some(f) => f.synced_end().map(|end| crate::runs::SyncPoint { seq, end, path: f.path.clone() }),
+        Some(f) => f.synced_end().map(|end| crate::runs::SyncPoint {
+            seq,
+            end,
+            path: f.path.clone(),
+        }),
         None => Err("log flush failed".to_string()),
     }
 }
@@ -1061,7 +1134,12 @@ struct EventBatch {
 
 impl EventBatch {
     fn new() -> Self {
-        Self { queue: Vec::new(), queued: 0, stderr: Vec::new(), deadline: None }
+        Self {
+            queue: Vec::new(),
+            queued: 0,
+            stderr: Vec::new(),
+            deadline: None,
+        }
     }
 
     /// Count an item in; arms the batch window on the first one.
@@ -1255,21 +1333,31 @@ impl ProjectWrites {
 /// links / unlinks repos.
 fn calls_project_write_tool(v: &Value) -> bool {
     v.get("type").and_then(|t| t.as_str()) == Some("assistant")
-        && v.pointer("/message/content").and_then(|c| c.as_array()).is_some_and(|blocks| {
-            blocks.iter().any(|b| {
-                b.get("type").and_then(|t| t.as_str()) == Some("tool_use")
-                    && matches!(
-                        b.get("name").and_then(|n| n.as_str()),
-                        Some("mcp__devdy__projects_create" | "mcp__devdy__repos_add" | "mcp__devdy__repos_remove")
-                    )
+        && v.pointer("/message/content")
+            .and_then(|c| c.as_array())
+            .is_some_and(|blocks| {
+                blocks.iter().any(|b| {
+                    b.get("type").and_then(|t| t.as_str()) == Some("tool_use")
+                        && matches!(
+                            b.get("name").and_then(|n| n.as_str()),
+                            Some(
+                                "mcp__devdy__projects_create"
+                                    | "mcp__devdy__repos_add"
+                                    | "mcp__devdy__repos_remove"
+                            )
+                        )
+                })
             })
-        })
 }
 
 /// The transcript line for a turn that tipped the global budget over — the
 /// line the transcript shows right after that turn's result.
 fn budget_notice(source: &str, percent: i64) -> String {
-    let what = if source == "plan" { "subscription plan" } else { "token budget" };
+    let what = if source == "plan" {
+        "subscription plan"
+    } else {
+        "token budget"
+    };
     format!("⚠ Budget reached: {percent}% of the {what} limit. New turns are blocked (override per turn to continue).")
 }
 
@@ -1292,7 +1380,12 @@ async fn persist_usage_snapshot(
     let is_codex = usage.get("provider").and_then(|p| p.as_str()) == Some("codex");
     let persisted = if is_codex {
         if let Some(rl) = usage.get("rate_limits") {
-            crate::commands::codex_sessions::persist_codex_plan_usage_at(db_pool, plan_usage_key, rl).await
+            crate::commands::codex_sessions::persist_codex_plan_usage_at(
+                db_pool,
+                plan_usage_key,
+                rl,
+            )
+            .await
         } else {
             false
         }
@@ -1300,7 +1393,10 @@ async fn persist_usage_snapshot(
         persist_plan_usage(db_pool, plan_usage_key, usage).await
     };
     if persisted {
-        let _ = app.emit("plan_usage_updated", serde_json::json!({ "run_id": run_id }));
+        let _ = app.emit(
+            "plan_usage_updated",
+            serde_json::json!({ "run_id": run_id }),
+        );
         // Fresh plan utilization → re-balance that engine's default account.
         if is_codex {
             crate::commands::codex_accounts::request_codex_balance_eval(app);
@@ -1339,9 +1435,17 @@ fn error_code(v: &Value) -> Option<String> {
 /// The sidecar reported the run's Codex login unusable: flag the account
 /// (`needs_login`, so balancing skips it) and tell the UI which account to
 /// sign in again. `account_id` None = the global `~/.codex` login.
-async fn codex_login_lost(app: &AppHandle, db_pool: &sqlx::SqlitePool, run_id: &str, account_id: Option<&str>) {
+async fn codex_login_lost(
+    app: &AppHandle,
+    db_pool: &sqlx::SqlitePool,
+    run_id: &str,
+    account_id: Option<&str>,
+) {
     flag_codex_login_lost(db_pool, account_id).await;
-    let _ = app.emit("codex_account_needs_login", needs_login_payload(run_id, account_id));
+    let _ = app.emit(
+        "codex_account_needs_login",
+        needs_login_payload(run_id, account_id),
+    );
 }
 
 /// `codex_account_needs_login` payload: the run and its account (`null` = the
@@ -1565,7 +1669,10 @@ async fn parked_line_is_benign(
         }
         ParkedLine::RateLimit => {
             if persist_plan_rate_limit_event(db_pool, plan_usage_key, &v).await {
-                let _ = app.emit("plan_usage_updated", serde_json::json!({ "run_id": run_id }));
+                let _ = app.emit(
+                    "plan_usage_updated",
+                    serde_json::json!({ "run_id": run_id }),
+                );
                 crate::commands::claude_accounts::request_balance_eval(app);
             }
             true
@@ -1605,15 +1712,14 @@ async fn consume_conductor_cancel(app: &AppHandle, db_pool: &sqlx::SqlitePool, r
     let Some(cst) = app.try_state::<crate::conductor::ConductorState>() else {
         return;
     };
-    let conductor: Option<String> = sqlx::query_scalar(
-        "SELECT conductor_run_id FROM runs WHERE id = ? AND role = 'worker'",
-    )
-    .bind(run_id)
-    .fetch_optional(db_pool)
-    .await
-    .ok()
-    .flatten()
-    .flatten();
+    let conductor: Option<String> =
+        sqlx::query_scalar("SELECT conductor_run_id FROM runs WHERE id = ? AND role = 'worker'")
+            .bind(run_id)
+            .fetch_optional(db_pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
     if let Some(conductor) = conductor {
         cst.take_finish_seen(&conductor, run_id, "");
     }
@@ -1665,8 +1771,7 @@ const STDOUT_BUF_KEEP: usize = 1024 * 1024;
 const STDERR_LINE_MAX: usize = 64 * 1024;
 
 fn utf8_lossy_owned(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// Lines of a pipe, each cut to `cap` bytes, decoded lossily (one bad UTF-8
@@ -1682,7 +1787,12 @@ struct CappedLines<R> {
 
 impl<R: tokio::io::AsyncBufRead + Unpin> CappedLines<R> {
     fn new(reader: R, cap: usize) -> Self {
-        Self { reader, buf: Vec::new(), dropped: 0, cap }
+        Self {
+            reader,
+            buf: Vec::new(),
+            dropped: 0,
+            cap,
+        }
     }
 
     /// The next line without its ending, or `None` at EOF.
@@ -1860,9 +1970,7 @@ fn is_partial_delta(value: &Value) -> bool {
 fn is_wake_activity(value: &Value) -> bool {
     match value.get("type").and_then(|t| t.as_str()) {
         Some("assistant") | Some("user") | Some("stream_event") => true,
-        Some("system") => {
-            value.get("subtype").and_then(|s| s.as_str()) == Some("init")
-        }
+        Some("system") => value.get("subtype").and_then(|s| s.as_str()) == Some("init"),
         _ => false,
     }
 }
@@ -2121,7 +2229,11 @@ pub(crate) async fn persist_plan_rate_limit_event(
         .unwrap_or_else(empty_plan_usage_snapshot);
 
     snapshot["rate_limits_available"] = serde_json::json!(true);
-    if snapshot.get("windows").and_then(|v| v.as_object()).is_none() {
+    if snapshot
+        .get("windows")
+        .and_then(|v| v.as_object())
+        .is_none()
+    {
         snapshot["windows"] = empty_plan_usage_snapshot()["windows"].clone();
     }
     if let Some(windows) = snapshot.get_mut("windows").and_then(|v| v.as_object_mut()) {
@@ -2163,13 +2275,12 @@ fn empty_plan_usage_snapshot() -> Value {
 
 /// Read the current plan-usage snapshot for `key` from settings, if any.
 async fn load_plan_usage_snapshot(db_pool: &sqlx::SqlitePool, key: &str) -> Option<Value> {
-    let stored: Option<String> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-            .bind(key)
-            .fetch_optional(db_pool)
-            .await
-            .ok()
-            .flatten();
+    let stored: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db_pool)
+        .await
+        .ok()
+        .flatten();
     stored
         .as_deref()
         .and_then(|json| serde_json::from_str::<Value>(json).ok())
@@ -2208,7 +2319,10 @@ fn merge_prior_window_status(snapshot: &mut Value, prior: &Option<Value>) {
 /// Map a raw `rate_limit_event` status string onto our tri-state severity.
 fn plan_status_severity(raw: &str) -> &'static str {
     let s = raw.to_ascii_lowercase();
-    if s.contains("reject") || s.contains("block") || s.contains("exceed") || s.contains("over_limit")
+    if s.contains("reject")
+        || s.contains("block")
+        || s.contains("exceed")
+        || s.contains("over_limit")
     {
         "blocked"
     } else if s.contains("warn") || s.contains("approach") || s.contains("near") {
@@ -2264,15 +2378,30 @@ async fn capture_usage(
     let created_at = chrono::Utc::now().to_rfc3339();
     let Some(cur) = mu::parse_model_usage(value) else {
         return insert_usage_from_result(
-            db_pool, run_id, project_id, project_name, engine, model, value, &created_at,
+            db_pool,
+            run_id,
+            project_id,
+            project_name,
+            engine,
+            model,
+            value,
+            &created_at,
         )
         .await;
     };
-    let per_model = mu::live_turn_usage(db_pool, run_id, &cur, cli_version, results_in_process).await;
+    let per_model =
+        mu::live_turn_usage(db_pool, run_id, &cur, cli_version, results_in_process).await;
     let mut recorded = false;
     if per_model.is_none() {
         recorded = insert_usage_from_result(
-            db_pool, run_id, project_id, project_name, engine, model, value, &created_at,
+            db_pool,
+            run_id,
+            project_id,
+            project_name,
+            engine,
+            model,
+            value,
+            &created_at,
         )
         .await;
     }
@@ -2284,7 +2413,10 @@ async fn capture_usage(
         created_at: &created_at,
         deleted_run: false,
     };
-    let baseline = mu::Baseline { usage: cur, carries_over: mu::carries_over(cli_version) };
+    let baseline = mu::Baseline {
+        usage: cur,
+        carries_over: mu::carries_over(cli_version),
+    };
     match mu::commit_live_turn(db_pool, &meta, per_model.as_ref(), value, &baseline).await {
         Ok(n) => recorded || n > 0,
         Err(e) => {
@@ -2403,7 +2535,10 @@ mod turn_end_input_tests {
         RunHandles {
             generation: crate::runs::next_generation(),
             pgid: None,
-            child: tokio::process::Command::new("true").kill_on_drop(true).spawn().unwrap(),
+            child: tokio::process::Command::new("true")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap(),
             stdin,
             session_id: Arc::new(Mutex::new(None)),
             log_buf: Arc::new(Mutex::new(String::new())),
@@ -2442,14 +2577,22 @@ mod turn_end_input_tests {
         let registry = crate::runs::new_registry();
         let stdin = input();
         stdin.note_prompt(); // the turn's own prompt
-        registry.lock().await.insert("r".into(), handles(Some(stdin)));
+        registry
+            .lock()
+            .await
+            .insert("r".into(), handles(Some(stdin)));
         // The follow-up lands before the drain reaches the turn's `result`.
-        let (_, to) = prompt_input(&registry, "r", WAIT, never_resume).await.unwrap();
+        let (_, to) = prompt_input(&registry, "r", WAIT, never_resume)
+            .await
+            .unwrap();
         to.enqueue("{}\n".into()).unwrap();
         let mut reg = registry.lock().await;
         let h = reg.get_mut("r").unwrap();
         assert!(end_turn_input(h, true, 0).is_none(), "not kept warm");
-        assert!(h.stdin.is_none(), "its input is closed: the process finishes what it holds");
+        assert!(
+            h.stdin.is_none(),
+            "its input is closed: the process finishes what it holds"
+        );
     }
 
     /// The same follow-up a moment later — once the drain decided to keep the
@@ -2460,7 +2603,10 @@ mod turn_end_input_tests {
         let registry = crate::runs::new_registry();
         let stdin = input();
         stdin.note_prompt();
-        registry.lock().await.insert("r".into(), handles(Some(stdin)));
+        registry
+            .lock()
+            .await
+            .insert("r".into(), handles(Some(stdin)));
         let held = {
             let mut reg = registry.lock().await;
             end_turn_input(reg.get_mut("r").unwrap(), true, 0)
@@ -2478,7 +2624,10 @@ mod turn_end_input_tests {
         let resume = move || {
             let (reg, count, next) = (reg3.clone(), count.clone(), next2.clone());
             async move {
-                assert!(!reg.lock().await.contains_key("r"), "only once that turn is over");
+                assert!(
+                    !reg.lock().await.contains_key("r"),
+                    "only once that turn is over"
+                );
                 count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 reg.lock().await.insert("r".into(), handles(Some(next)));
                 Ok(())
@@ -2506,7 +2655,9 @@ mod turn_end_input_tests {
             async move {
                 // Another resume (a conductor wake, the phone) got there first.
                 reg.lock().await.insert("r".into(), handles(Some(other)));
-                Err(format!("{RUN_ALREADY_ACTIVE} (another launch of it is under way)"))
+                Err(format!(
+                    "{RUN_ALREADY_ACTIVE} (another launch of it is under way)"
+                ))
             }
         };
         prompt_input(&registry, "r", WAIT, resume).await.unwrap();
@@ -2534,9 +2685,19 @@ mod turn_end_input_tests {
         });
         let next = input();
         let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (reg3, running3, next2, attempts2) = (registry.clone(), db_running.clone(), next.clone(), attempts.clone());
+        let (reg3, running3, next2, attempts2) = (
+            registry.clone(),
+            db_running.clone(),
+            next.clone(),
+            attempts.clone(),
+        );
         let resume = move || {
-            let (reg, running, next, attempts) = (reg3.clone(), running3.clone(), next2.clone(), attempts2.clone());
+            let (reg, running, next, attempts) = (
+                reg3.clone(),
+                running3.clone(),
+                next2.clone(),
+                attempts2.clone(),
+            );
             async move {
                 attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if running.load(std::sync::atomic::Ordering::SeqCst) {
@@ -2548,7 +2709,11 @@ mod turn_end_input_tests {
         };
         prompt_input(&registry, "r", WAIT, resume).await.unwrap();
         drain.await.unwrap();
-        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1, "resumed once, after the turn's end was written");
+        assert_eq!(
+            attempts.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "resumed once, after the turn's end was written"
+        );
         assert_eq!(next.prompts(), 1);
     }
 
@@ -2568,7 +2733,11 @@ mod turn_end_input_tests {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             reg2.lock().await.insert("r".into(), handles(Some(other2)));
         });
-        let resume = || async { Err(format!("{RUN_ALREADY_ACTIVE} (another launch of it is under way)")) };
+        let resume = || async {
+            Err(format!(
+                "{RUN_ALREADY_ACTIVE} (another launch of it is under way)"
+            ))
+        };
         prompt_input(&registry, "r", WAIT, resume).await.unwrap();
         assert_eq!(other.prompts(), 1);
     }
@@ -2577,26 +2746,41 @@ mod turn_end_input_tests {
     async fn a_turn_that_does_not_end_in_time_or_a_run_not_live_fails_loudly() {
         let registry = crate::runs::new_registry();
         assert_eq!(
-            prompt_input(&registry, "r", WAIT, never_resume).await.err().unwrap(),
+            prompt_input(&registry, "r", WAIT, never_resume)
+                .await
+                .err()
+                .unwrap(),
             "run not active",
             "not live at all: as before (the caller resumes it)",
         );
         registry.lock().await.insert("r".into(), handles(None));
-        let err = prompt_input(&registry, "r", std::time::Duration::from_millis(250), never_resume)
-            .await
-            .err()
-            .unwrap();
+        let err = prompt_input(
+            &registry,
+            "r",
+            std::time::Duration::from_millis(250),
+            never_resume,
+        )
+        .await
+        .err()
+        .unwrap();
         assert!(err.starts_with(TURN_ENDED), "{err}");
         // A failed resume says so too.
         let registry = crate::runs::new_registry();
         registry.lock().await.insert("r".into(), handles(None));
         let reg2 = registry.clone();
-        tokio::spawn(async move { reg2.lock().await.remove("r"); });
-        let err = prompt_input(&registry, "r", WAIT, || async { Err("BUDGET_EXCEEDED: no".to_string()) })
-            .await
-            .err()
-            .unwrap();
-        assert!(err.starts_with(TURN_ENDED) && err.contains("BUDGET_EXCEEDED"), "{err}");
+        tokio::spawn(async move {
+            reg2.lock().await.remove("r");
+        });
+        let err = prompt_input(&registry, "r", WAIT, || async {
+            Err("BUDGET_EXCEEDED: no".to_string())
+        })
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            err.starts_with(TURN_ENDED) && err.contains("BUDGET_EXCEEDED"),
+            "{err}"
+        );
     }
 
     #[tokio::test]
@@ -2612,15 +2796,17 @@ mod turn_end_input_tests {
 #[cfg(test)]
 mod log_flusher_tests {
     use super::{
-        answer_late_syncs, budget_notice, tagged_lines, calls_project_write_tool, ends_with_newline, events_payload,
-        flush_log_off_thread, sync_point, with_seq, EventBatch, LogFlusher, ProjectWrites, TranscriptEmitter, LOG_SYNC_EVERY,
+        answer_late_syncs, budget_notice, calls_project_write_tool, ends_with_newline,
+        events_payload, flush_log_off_thread, sync_point, tagged_lines, with_seq, EventBatch,
+        LogFlusher, ProjectWrites, TranscriptEmitter, LOG_SYNC_EVERY,
     };
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex as StdMutex};
     use tokio::sync::Mutex as TokioMutex;
 
     fn tmp(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("devdy-log-flush-{}", uuid::Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("devdy-log-flush-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(name)
     }
@@ -2639,7 +2825,12 @@ mod log_flusher_tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "line 1\n");
         // Unchanged buffer: the file is not touched (mtime/size stay).
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        std::fs::File::options().append(true).open(&p).unwrap().set_modified(old).unwrap();
+        std::fs::File::options()
+            .append(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         let before = stamp(&p);
         f.flush("");
         f.flush("");
@@ -2650,7 +2841,10 @@ mod log_flusher_tests {
         f.flush("line 2\n");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "line 1\nline 2\n");
         #[cfg(unix)]
-        assert_eq!(std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&p).unwrap()), ino);
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&p).unwrap()),
+            ino
+        );
         assert!(!p.with_file_name(".r1.log.flush-tmp").exists());
     }
 
@@ -2693,12 +2887,18 @@ mod log_flusher_tests {
         f.flush("");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "turn 1\n");
         f.flush("--- resumed ---\nturn 2\n");
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "turn 1\n--- resumed ---\nturn 2\n");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "turn 1\n--- resumed ---\nturn 2\n"
+        );
         // A torn append is cut back to what was flushed, then redone.
         f.torn = true;
         std::fs::write(&p, "turn 1\n--- resumed ---\nturn 2\ngarbage").unwrap();
         f.flush("turn 3\n");
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "turn 1\n--- resumed ---\nturn 2\nturn 3\n");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "turn 1\n--- resumed ---\nturn 2\nturn 3\n"
+        );
     }
 
     /// A failed write keeps its bytes: they are written on the next flush,
@@ -2727,11 +2927,17 @@ mod log_flusher_tests {
         std::fs::write(&p, "turn 1\n{\"type\":\"assi").unwrap();
         let mut f = LogFlusher::new(p.clone(), true);
         f.flush("--- resumed ---\n");
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "turn 1\n{\"type\":\"assi\n--- resumed ---\n");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "turn 1\n{\"type\":\"assi\n--- resumed ---\n"
+        );
         // The cut-back of a torn append keeps that newline.
         f.torn = true;
         f.flush("turn 2\n");
-        assert_eq!(std::fs::read_to_string(&p).unwrap(), "turn 1\n{\"type\":\"assi\n--- resumed ---\nturn 2\n");
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "turn 1\n{\"type\":\"assi\n--- resumed ---\nturn 2\n"
+        );
         // A complete log or an empty / missing one gets nothing added.
         let q = tmp("r4.log");
         std::fs::write(&q, "turn 1\n").unwrap();
@@ -2752,25 +2958,51 @@ mod log_flusher_tests {
     impl TranscriptEmitter for Recorder {
         fn emit_events(&self, _run_id: &str, payload: String) {
             let v: Value = serde_json::from_str(&payload).unwrap();
-            let events = v["events"].as_array().unwrap().iter().map(|e| e.to_string()).collect();
-            self.0.lock().unwrap().push((v["seq"].as_u64().unwrap(), events));
+            let events = v["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e.to_string())
+                .collect();
+            self.0
+                .lock()
+                .unwrap()
+                .push((v["seq"].as_u64().unwrap(), events));
         }
         fn emit_output(&self, _run_id: &str, payload: Value) {
             let line = payload["line"].as_str().unwrap().to_string();
-            self.0.lock().unwrap().push((payload["seq"].as_u64().unwrap(), vec![line]));
+            self.0
+                .lock()
+                .unwrap()
+                .push((payload["seq"].as_u64().unwrap(), vec![line]));
         }
     }
 
     #[test]
     fn transcript_emits_carry_their_seq() {
-        let lines = vec![r#"{"type":"assistant","n":1.50}"#.to_string(), r#"{"type":"result"}"#.to_string()];
+        let lines = vec![
+            r#"{"type":"assistant","n":1.50}"#.to_string(),
+            r#"{"type":"result"}"#.to_string(),
+        ];
         let payload = events_payload(42, &lines);
-        assert_eq!(payload, r#"{"seq":42,"events":[{"type":"assistant","n":1.50},{"type":"result"}]}"#);
+        assert_eq!(
+            payload,
+            r#"{"seq":42,"events":[{"type":"assistant","n":1.50},{"type":"result"}]}"#
+        );
         let v: Value = serde_json::from_str(&payload).unwrap();
-        assert_eq!(v, json!({ "seq": 42, "events": [{ "type": "assistant", "n": 1.5 }, { "type": "result" }] }));
+        assert_eq!(
+            v,
+            json!({ "seq": 42, "events": [{ "type": "assistant", "n": 1.5 }, { "type": "result" }] })
+        );
 
-        let out = with_seq(json!({ "run_id": "r", "line": "x", "is_stderr": false, "level": "info" }), 43);
-        assert_eq!(out, json!({ "run_id": "r", "line": "x", "is_stderr": false, "level": "info", "seq": 43 }));
+        let out = with_seq(
+            json!({ "run_id": "r", "line": "x", "is_stderr": false, "level": "info" }),
+            43,
+        );
+        assert_eq!(
+            out,
+            json!({ "run_id": "r", "line": "x", "is_stderr": false, "level": "info", "seq": 43 })
+        );
 
         // A flush stamps each emit in order, stream events and output lines alike.
         let rec = Recorder::default();
@@ -2785,7 +3017,10 @@ mod log_flusher_tests {
         assert_eq!(got.len(), 4);
         assert_eq!(got[0].1, vec![r#"{"type":"a"}"#, r#"{"type":"b"}"#]);
         assert_eq!(got[3].1, vec!["err"]);
-        assert!(got.windows(2).all(|w| w[0].0 < w[1].0), "stamps increase: {got:?}");
+        assert!(
+            got.windows(2).all(|w| w[0].0 < w[1].0),
+            "stamps increase: {got:?}"
+        );
     }
 
     /// After a sync, every line the webview got stamped `seq` or lower is in
@@ -2800,26 +3035,47 @@ mod log_flusher_tests {
         let mut batch = EventBatch::new();
         // As the drain does: logged first, then queued. Partial deltas are
         // queued only.
-        async fn line(buf: &Arc<TokioMutex<String>>, batch: &mut EventBatch, raw: &str, logged: bool) {
+        async fn line(
+            buf: &Arc<TokioMutex<String>>,
+            batch: &mut EventBatch,
+            raw: &str,
+            logged: bool,
+        ) {
             if logged {
                 buf.lock().await.push_str(&format!("{raw}\n"));
             }
             batch.push(raw.to_string());
         }
-        line(&log_buf, &mut batch, r#"{"type":"system","subtype":"init"}"#, true).await;
-        line(&log_buf, &mut batch, r#"{"type":"stream_event","d":1}"#, false).await;
+        line(
+            &log_buf,
+            &mut batch,
+            r#"{"type":"system","subtype":"init"}"#,
+            true,
+        )
+        .await;
+        line(
+            &log_buf,
+            &mut batch,
+            r#"{"type":"stream_event","d":1}"#,
+            false,
+        )
+        .await;
         batch.flush(&rec, "r");
         flush_log_off_thread(&mut slot, &log_buf).await;
         line(&log_buf, &mut batch, r#"{"type":"assistant","n":1}"#, true).await;
         log_buf.lock().await.push_str("[log:info] note\n");
-        batch.push_output(json!({ "run_id": "r", "line": "note", "is_stderr": false, "level": "info" }));
+        batch.push_output(
+            json!({ "run_id": "r", "line": "note", "is_stderr": false, "level": "info" }),
+        );
         batch.flush(&rec, "r");
         // Still queued (not emitted) and still only in the pending tail.
         line(&log_buf, &mut batch, r#"{"type":"assistant","n":2}"#, true).await;
         log_buf.lock().await.push_str("[stderr] boom\n");
         batch.push_stderr("boom".to_string());
 
-        let point = sync_point(&mut batch, &rec, "r", &mut slot, &log_buf).await.unwrap();
+        let point = sync_point(&mut batch, &rec, "r", &mut slot, &log_buf)
+            .await
+            .unwrap();
         assert_eq!(point.path, p);
         line(&log_buf, &mut batch, r#"{"type":"result"}"#, true).await;
         batch.flush(&rec, "r");
@@ -2830,7 +3086,10 @@ mod log_flusher_tests {
         let (before, after) = disk.split_at(point.end as usize);
         // Stream events by value (the recorder re-serialized them), output lines
         // by text after their `[…]` tag.
-        let same = |x: &str, l: &str| match (serde_json::from_str::<Value>(x), serde_json::from_str::<Value>(l)) {
+        let same = |x: &str, l: &str| match (
+            serde_json::from_str::<Value>(x),
+            serde_json::from_str::<Value>(l),
+        ) {
             (Ok(a), Ok(b)) => a == b,
             _ => x.ends_with(&format!("] {l}")),
         };
@@ -2844,7 +3103,10 @@ mod log_flusher_tests {
                 } else if *seq <= point.seq {
                     assert!(in_log(l, before), "{l} (seq {seq}) is before end");
                 } else {
-                    assert!(!in_log(l, before) && in_log(l, after), "{l} (seq {seq}) is after end");
+                    assert!(
+                        !in_log(l, before) && in_log(l, after),
+                        "{l} (seq {seq}) is after end"
+                    );
                 }
             }
         }
@@ -2861,16 +3123,25 @@ mod log_flusher_tests {
         let mut slot = Some(f);
         let log_buf = Arc::new(TokioMutex::new("b\n".to_string()));
         let mut batch = EventBatch::new();
-        assert!(sync_point(&mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await.is_err());
+        assert!(
+            sync_point(&mut batch, &Recorder::default(), "r", &mut slot, &log_buf)
+                .await
+                .is_err()
+        );
         slot.as_mut().unwrap().path = p.clone();
-        let point = sync_point(&mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await.unwrap();
+        let point = sync_point(&mut batch, &Recorder::default(), "r", &mut slot, &log_buf)
+            .await
+            .unwrap();
         assert_eq!(point.end, 4);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\n");
     }
 
     #[test]
     fn multi_line_text_is_one_tagged_record_per_line() {
-        assert_eq!(tagged_lines("[stderr]", "a\r\nb\n"), "[stderr] a\n[stderr] b\n");
+        assert_eq!(
+            tagged_lines("[stderr]", "a\r\nb\n"),
+            "[stderr] a\n[stderr] b\n"
+        );
         assert_eq!(tagged_lines("[stderr]", ""), "[stderr] \n");
         assert_eq!(tagged_lines("[log:warn]", "one"), "[log:warn] one\n");
     }
@@ -2901,7 +3172,15 @@ mod log_flusher_tests {
         tx.send(crate::runs::RunCtl::Sync(r1)).unwrap();
         tx.send(crate::runs::RunCtl::Sync(r2)).unwrap();
         let mut batch = EventBatch::new();
-        answer_late_syncs(&mut rx, &mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await;
+        answer_late_syncs(
+            &mut rx,
+            &mut batch,
+            &Recorder::default(),
+            "r",
+            &mut slot,
+            &log_buf,
+        )
+        .await;
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\nc\n");
         for a in [a1, a2] {
             let point = a.await.unwrap().unwrap();
@@ -2909,7 +3188,15 @@ mod log_flusher_tests {
         }
         // None left over: nothing blocks, a dropped request is just skipped.
         drop(tx);
-        answer_late_syncs(&mut rx, &mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await;
+        answer_late_syncs(
+            &mut rx,
+            &mut batch,
+            &Recorder::default(),
+            "r",
+            &mut slot,
+            &log_buf,
+        )
+        .await;
     }
 
     #[test]
@@ -2939,11 +3226,17 @@ mod log_flusher_tests {
                 { "type": "text", "text": "x" }, { "type": "tool_use", "id": "t", "name": name, "input": {} },
             ]}})
         };
-        assert!(calls_project_write_tool(&call("mcp__devdy__projects_create")));
+        assert!(calls_project_write_tool(&call(
+            "mcp__devdy__projects_create"
+        )));
         assert!(calls_project_write_tool(&call("mcp__devdy__repos_add")));
         assert!(calls_project_write_tool(&call("mcp__devdy__repos_remove")));
-        assert!(!calls_project_write_tool(&call("mcp__devdy__projects_list")));
-        assert!(!calls_project_write_tool(&json!({ "type": "user", "message": { "content": [] } })));
+        assert!(!calls_project_write_tool(&call(
+            "mcp__devdy__projects_list"
+        )));
+        assert!(!calls_project_write_tool(
+            &json!({ "type": "user", "message": { "content": [] } })
+        ));
     }
 }
 
@@ -2988,7 +3281,10 @@ mod plan_usage_tests {
             "windows": { "five_hour": { "utilization": 5.0, "status": null } }
         });
         merge_prior_window_status(&mut fresh, &None);
-        assert_eq!(fresh["windows"]["five_hour"]["utilization"].as_f64(), Some(5.0));
+        assert_eq!(
+            fresh["windows"]["five_hour"]["utilization"].as_f64(),
+            Some(5.0)
+        );
     }
 }
 
@@ -3073,7 +3369,9 @@ mod turn_end_tests {
             "origin": { "kind": "task-notification" },
         });
         assert!(!result_ends_user_turn(&wake));
-        assert!(result_should_close_stdin(&wake, 0, /* user_turn_ended */ true));
+        assert!(result_should_close_stdin(
+            &wake, 0, /* user_turn_ended */ true
+        ));
     }
 
     // Regression: publishing an Artifact auto-arms an `ambient` monitor_ws that
@@ -3189,7 +3487,9 @@ mod turn_end_tests {
 
         let mut cmd = tokio::process::Command::new("sh");
         cmd.arg("-c")
-            .arg(format!("for f in $(echo ${LEASE_FDS_ENV} | tr , ' '); do stat -L -f %i /dev/fd/$f; done"))
+            .arg(format!(
+                "for f in $(echo ${LEASE_FDS_ENV} | tr , ' '); do stat -L -f %i /dev/fd/$f; done"
+            ))
             .stdout(std::process::Stdio::piped());
         inherit_lease_fds(&mut cmd, &[&held, &unguarded]);
         let out = cmd.output().await.unwrap();
@@ -3203,7 +3503,11 @@ mod turn_end_tests {
             .unwrap()
             .unwrap()
             .path();
-        assert_eq!(inodes, vec![std::fs::metadata(&file).unwrap().ino()], "one fd: the guarded lease's");
+        assert_eq!(
+            inodes,
+            vec![std::fs::metadata(&file).unwrap().ino()],
+            "one fd: the guarded lease's"
+        );
         drop(held);
         std::fs::remove_dir_all(&root).ok();
     }
@@ -3234,10 +3538,14 @@ mod turn_end_tests {
         detach_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let pgid = child.id().unwrap();
-        assert!(!child.wait().await.unwrap().success(), "the sidecar \"crashed\"");
+        assert!(
+            !child.wait().await.unwrap().success(),
+            "the sidecar \"crashed\""
+        );
         let pids = std::fs::read_to_string(&pids_file).unwrap();
         let (engine_pid, other_pid) = pids.trim().split_once(' ').unwrap();
-        let (engine_pid, other_pid): (u32, u32) = (engine_pid.parse().unwrap(), other_pid.parse().unwrap());
+        let (engine_pid, other_pid): (u32, u32) =
+            (engine_pid.parse().unwrap(), other_pid.parse().unwrap());
         assert!(process_group_alive(pgid));
         // `$!` is known at fork time: under load the engine may not have exec'd
         // yet (it still reads as `sh`), so wait until it really is the engine.
@@ -3262,8 +3570,14 @@ mod turn_end_tests {
             ctl: None,
         };
         drop_turn_handles(Some(handles), true, std::slice::from_ref(&lease)).await;
-        assert!(!lease::pid_alive(engine_pid), "the engine process is gone before the leases go");
-        assert!(lease::pid_alive(other_pid), "a non-engine member is left running");
+        assert!(
+            !lease::pid_alive(engine_pid),
+            "the engine process is gone before the leases go"
+        );
+        assert!(
+            lease::pid_alive(other_pid),
+            "a non-engine member is left running"
+        );
         kill_process_group(pgid);
         drop(lease);
         std::fs::remove_dir_all(&root).ok();
@@ -3284,8 +3598,14 @@ mod turn_end_tests {
         detach_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let pgid = child.id();
-        let mut stdout = CappedLines::new(BufReader::new(child.stdout.take().unwrap()), STDERR_LINE_MAX);
-        let mut stderr = CappedLines::new(BufReader::new(child.stderr.take().unwrap()), STDERR_LINE_MAX);
+        let mut stdout = CappedLines::new(
+            BufReader::new(child.stdout.take().unwrap()),
+            STDERR_LINE_MAX,
+        );
+        let mut stderr = CappedLines::new(
+            BufReader::new(child.stderr.take().unwrap()),
+            STDERR_LINE_MAX,
+        );
         assert!(child.wait().await.unwrap().success());
         assert_eq!(child.id(), None, "reaped child has no id any more");
 
@@ -3347,7 +3667,10 @@ mod turn_end_tests {
         detach_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let pgid = child.id();
-        let mut stdout = CappedLines::new(BufReader::new(child.stdout.take().unwrap()), STDERR_LINE_MAX);
+        let mut stdout = CappedLines::new(
+            BufReader::new(child.stdout.take().unwrap()),
+            STDERR_LINE_MAX,
+        );
         assert!(child.wait().await.unwrap().success());
         // Poll rather than sleep a fixed time: perl may not have written its pid
         // yet on a slow CI runner (the file can also exist but still be empty).
@@ -3410,7 +3733,10 @@ mod turn_end_tests {
     fn a_failed_shell_probe_is_retried_later() {
         let now = std::time::Instant::now();
         assert!(shell_probe_due(None, now));
-        assert!(!shell_probe_due(Some(now), now + std::time::Duration::from_secs(1)));
+        assert!(!shell_probe_due(
+            Some(now),
+            now + std::time::Duration::from_secs(1)
+        ));
         assert!(shell_probe_due(Some(now), now + SHELL_PROBE_RETRY));
         assert!(shell_probe_complete(b"a\n__DEVDY_PATH__:/p\n"));
         assert!(!shell_probe_complete(b"__DEVDY_PATH__:/p"));
@@ -3444,7 +3770,10 @@ mod turn_end_tests {
         assert!(launch.node.bin.starts_with("/e/node/26.15.0"));
         assert_eq!(
             cmd.as_std().get_args().collect::<Vec<_>>(),
-            vec![std::ffi::OsStr::new("--max-semi-space-size=1"), std::ffi::OsStr::new("/app/sidecar/index.mjs")]
+            vec![
+                std::ffi::OsStr::new("--max-semi-space-size=1"),
+                std::ffi::OsStr::new("/app/sidecar/index.mjs")
+            ]
         );
         assert_eq!(env_of(&cmd, "DEVDY_NODE_BIN"), Some(launch.node_bin()));
         assert_eq!(env_of(&cmd, "DISABLE_AUTOUPDATER").as_deref(), Some("1"));
@@ -3455,8 +3784,19 @@ mod turn_end_tests {
         assert_eq!(env_of(&cmd, "DEVDY_CODEX_PATH"), None);
         let path = env_of(&cmd, "PATH").unwrap();
         assert!(path.starts_with("/opt/homebrew/bin:/usr/bin"), "{path}");
-        let node_dir = launch.node.bin.parent().unwrap().to_string_lossy().into_owned();
-        assert!(!path.split(':').any(|d| d == node_dir || d.starts_with("/e/")), "{path}");
+        let node_dir = launch
+            .node
+            .bin
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            !path
+                .split(':')
+                .any(|d| d == node_dir || d.starts_with("/e/")),
+            "{path}"
+        );
         assert_eq!(launch.leases().len(), 2);
     }
 
@@ -3464,7 +3804,11 @@ mod turn_end_tests {
     fn a_codex_sidecar_gets_its_binary_and_extra_path() {
         let launch = SidecarLaunch {
             node: fake_lease(Engine::Node, "/e/node/26.15.0", &[]),
-            engine: fake_lease(Engine::Codex, "/e/codex/0.177.4", &["/e/codex/0.177.4/codex-path", "/x"]),
+            engine: fake_lease(
+                Engine::Codex,
+                "/e/codex/0.177.4",
+                &["/e/codex/0.177.4/codex-path", "/x"],
+            ),
             script: PathBuf::from("/app/sidecar-codex/index.mjs"),
         };
         let cmd = launch.command_with_login_path(None);
@@ -3484,7 +3828,9 @@ mod turn_end_tests {
         );
         assert_eq!(env_of(&cmd, "DEVDY_CLAUDE_PATH"), None);
         // `rg` goes to the codex process (sidecar-codex), not the sidecar's PATH.
-        assert!(!env_of(&cmd, "PATH").unwrap_or_default().contains("/e/codex"));
+        assert!(!env_of(&cmd, "PATH")
+            .unwrap_or_default()
+            .contains("/e/codex"));
 
         let mut direct = tokio::process::Command::new(&launch.engine.bin);
         direct.env("PATH", "/usr/bin");
@@ -3497,7 +3843,10 @@ mod turn_end_tests {
 
     #[test]
     fn login_path_merges_without_empty_parts() {
-        assert_eq!(merged_path(Some("/a:/b"), "/usr/bin").as_deref(), Some("/a:/b:/usr/bin"));
+        assert_eq!(
+            merged_path(Some("/a:/b"), "/usr/bin").as_deref(),
+            Some("/a:/b:/usr/bin")
+        );
         assert_eq!(merged_path(None, "/usr/bin").as_deref(), Some("/usr/bin"));
         assert_eq!(merged_path(Some(""), ""), None);
     }
@@ -3505,7 +3854,9 @@ mod turn_end_tests {
     #[test]
     fn a_failed_resolve_is_a_coded_error() {
         let root = std::env::temp_dir().join(format!("devdy-u4-{}", uuid::Uuid::new_v4()));
-        let err = engines::resolve_in(&root, Engine::Claude).map_err(engine_error).unwrap_err();
+        let err = engines::resolve_in(&root, Engine::Claude)
+            .map_err(engine_error)
+            .unwrap_err();
         let v = parse_engine_error(&err).expect("structured");
         assert_eq!(v["code"], "engine_missing");
         assert_eq!(v["engine"], "claude");
@@ -3520,11 +3871,20 @@ mod turn_end_tests {
     fn codex_account_failures_carry_their_code() {
         use crate::commands::codex_accounts::{account_error, ERR_NOT_LOGGED_IN};
         let err = account_error(ERR_NOT_LOGGED_IN, "sign in");
-        assert_eq!(parse_engine_error(&err).expect("structured")["code"], ERR_NOT_LOGGED_IN);
+        assert_eq!(
+            parse_engine_error(&err).expect("structured")["code"],
+            ERR_NOT_LOGGED_IN
+        );
         let line = serde_json::json!({ "type": "_devdy_error", "error": "Not logged in", "code": "codex_not_logged_in" });
         assert_eq!(error_code(&line).as_deref(), Some(ERR_NOT_LOGGED_IN));
-        assert_eq!(error_code(&serde_json::json!({ "type": "_devdy_error", "error": "boom" })), None);
-        assert_eq!(error_code(&serde_json::json!({ "type": "_devdy_error", "code": "" })), None);
+        assert_eq!(
+            error_code(&serde_json::json!({ "type": "_devdy_error", "error": "boom" })),
+            None
+        );
+        assert_eq!(
+            error_code(&serde_json::json!({ "type": "_devdy_error", "code": "" })),
+            None
+        );
     }
 
     /// `codex_not_logged_in` from a run's sidecar flags that run's account
@@ -3545,19 +3905,26 @@ mod turn_end_tests {
         }
         flag_codex_login_lost(&db, Some("c1")).await;
         flag_codex_login_lost(&db, None).await; // global ~/.codex: nothing to flag
-        let statuses: Vec<(String, String)> = sqlx::query_as("SELECT id, status FROM codex_accounts ORDER BY id")
-            .fetch_all(&db)
-            .await
-            .unwrap();
+        let statuses: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, status FROM codex_accounts ORDER BY id")
+                .fetch_all(&db)
+                .await
+                .unwrap();
         assert_eq!(
             statuses,
-            vec![("c1".to_string(), "needs_login".to_string()), ("c2".to_string(), "ready".to_string())]
+            vec![
+                ("c1".to_string(), "needs_login".to_string()),
+                ("c2".to_string(), "ready".to_string())
+            ]
         );
     }
 
     #[test]
     fn live_plan_usage_goes_to_the_runs_own_account_key() {
-        assert_eq!(run_plan_usage_key("codex", Some("c1")), "plan_usage_codex:c1");
+        assert_eq!(
+            run_plan_usage_key("codex", Some("c1")),
+            "plan_usage_codex:c1"
+        );
         assert_eq!(run_plan_usage_key("codex", None), "plan_usage_codex");
         assert_eq!(run_plan_usage_key("claude", Some("a1")), "plan_usage:a1");
         assert_eq!(run_plan_usage_key("claude", None), "plan_usage");
@@ -3580,8 +3947,15 @@ mod turn_end_tests {
             prepend_extra_path(&mut cmd, &lease);
             let out = cmd.output().await.unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success() && text.contains(want), "{engine}: {text}");
-            assert!(text.contains(&lease.version), "{engine}: {text} vs {}", lease.version);
+            assert!(
+                out.status.success() && text.contains(want),
+                "{engine}: {text}"
+            );
+            assert!(
+                text.contains(&lease.version),
+                "{engine}: {text} vs {}",
+                lease.version
+            );
             eprintln!("{engine} {} → {}", lease.bin.display(), text.trim());
         }
     }
@@ -3618,7 +3992,9 @@ mod turn_end_tests {
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), value);
         assert!(is_init_event(Some(&init)));
         assert!(is_init_event(Some(&value)));
-        assert!(!is_init_event(Some(&serde_json::json!({ "type": "system", "subtype": "status" }))));
+        assert!(!is_init_event(Some(
+            &serde_json::json!({ "type": "system", "subtype": "status" })
+        )));
         assert!(!is_init_event(None));
     }
 
@@ -3635,11 +4011,23 @@ mod turn_end_tests {
     fn a_parked_process_is_let_go_on_anything_turn_like() {
         let kind = |v: Value| parked_line_kind(&v);
         use serde_json::json;
-        assert_eq!(kind(json!({ "type": "_devdy_heartbeat" })), ParkedLine::Ignore);
+        assert_eq!(
+            kind(json!({ "type": "_devdy_heartbeat" })),
+            ParkedLine::Ignore
+        );
         assert_eq!(kind(json!({ "type": "_devdy_done" })), ParkedLine::Ignore);
-        assert_eq!(kind(json!({ "type": "_devdy_log", "text": "x" })), ParkedLine::Ignore);
-        assert_eq!(kind(json!({ "type": "_devdy_usage", "usage": {} })), ParkedLine::Usage);
-        assert_eq!(kind(json!({ "type": "rate_limit_event" })), ParkedLine::RateLimit);
+        assert_eq!(
+            kind(json!({ "type": "_devdy_log", "text": "x" })),
+            ParkedLine::Ignore
+        );
+        assert_eq!(
+            kind(json!({ "type": "_devdy_usage", "usage": {} })),
+            ParkedLine::Usage
+        );
+        assert_eq!(
+            kind(json!({ "type": "rate_limit_event" })),
+            ParkedLine::RateLimit
+        );
         assert_eq!(
             kind(json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [] })),
             ParkedLine::Ignore
@@ -3687,9 +4075,15 @@ mod turn_end_tests {
             lines.next_line().await.unwrap().as_deref(),
             Some("xxxxxxxxxx … [90 more bytes]")
         );
-        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("bad \u{fffd} byte … [2 more bytes]"));
+        assert_eq!(
+            lines.next_line().await.unwrap().as_deref(),
+            Some("bad \u{fffd} byte … [2 more bytes]")
+        );
         assert_eq!(lines.next_line().await.unwrap().as_deref(), Some(""));
-        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("no newline … [7 more bytes]"));
+        assert_eq!(
+            lines.next_line().await.unwrap().as_deref(),
+            Some("no newline … [7 more bytes]")
+        );
         assert_eq!(lines.next_line().await.unwrap(), None);
     }
 
@@ -3697,10 +4091,15 @@ mod turn_end_tests {
     async fn a_cancelled_stderr_read_keeps_its_partial_line() {
         let (mut tx, rx) = tokio::io::duplex(64);
         let mut lines = CappedLines::new(BufReader::new(rx), STDERR_LINE_MAX);
-        tokio::io::AsyncWriteExt::write_all(&mut tx, b"par").await.unwrap();
-        let timed_out = tokio::time::timeout(std::time::Duration::from_millis(50), lines.next_line()).await;
+        tokio::io::AsyncWriteExt::write_all(&mut tx, b"par")
+            .await
+            .unwrap();
+        let timed_out =
+            tokio::time::timeout(std::time::Duration::from_millis(50), lines.next_line()).await;
         assert!(timed_out.is_err(), "no full line yet");
-        tokio::io::AsyncWriteExt::write_all(&mut tx, b"tial\nnext\n").await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut tx, b"tial\nnext\n")
+            .await
+            .unwrap();
         assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("partial"));
         assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("next"));
     }
@@ -3708,11 +4107,15 @@ mod turn_end_tests {
     #[test]
     fn raw_event_batch_is_the_array_of_the_parsed_events() {
         let lines = vec![
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hé \"q\"  "}]}}"#.to_string(),
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hé \"q\"  "}]}}"#
+                .to_string(),
             r#"{"z":1,"a":[1.5,-2e3,null,true]}"#.to_string(),
             "  {\"type\":\"result\"}  ".to_string(),
         ];
-        let parsed: Vec<Value> = lines.iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let parsed: Vec<Value> = lines
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
         let batch: Value = serde_json::from_str(&json_array(&lines)).unwrap();
         assert_eq!(batch, Value::Array(parsed));
         assert_eq!(json_array(&[]), "[]");
@@ -3723,14 +4126,22 @@ mod turn_end_tests {
         let few: Vec<String> = (0..3).map(|i| i.to_string()).collect();
         let out = stderr_payloads("r", few);
         assert_eq!(out.len(), 3);
-        assert_eq!(out[0], serde_json::json!({ "run_id": "r", "line": "0", "is_stderr": true }));
+        assert_eq!(
+            out[0],
+            serde_json::json!({ "run_id": "r", "line": "0", "is_stderr": true })
+        );
 
         let many: Vec<String> = (0..100).map(|i| i.to_string()).collect();
         let out = stderr_payloads("r", many);
         assert_eq!(out.len(), STDERR_LINES_PER_FLUSH);
-        assert_eq!(out[STDERR_LINES_PER_FLUSH - 2]["line"], (STDERR_LINES_PER_FLUSH - 2).to_string());
+        assert_eq!(
+            out[STDERR_LINES_PER_FLUSH - 2]["line"],
+            (STDERR_LINES_PER_FLUSH - 2).to_string()
+        );
         let folded = out.last().unwrap()["line"].as_str().unwrap().to_string();
-        let expected: Vec<String> = (STDERR_LINES_PER_FLUSH - 1..100).map(|i| i.to_string()).collect();
+        let expected: Vec<String> = (STDERR_LINES_PER_FLUSH - 1..100)
+            .map(|i| i.to_string())
+            .collect();
         assert_eq!(folded, expected.join("\n"));
     }
 
@@ -3875,8 +4286,12 @@ mod turn_end_tests {
     // signal — it must fire for turn content but NOT for the drain event itself.
     #[test]
     fn only_stream_events_are_partial_deltas() {
-        assert!(is_partial_delta(&serde_json::json!({ "type": "stream_event" })));
-        assert!(!is_partial_delta(&serde_json::json!({ "type": "assistant" })));
+        assert!(is_partial_delta(
+            &serde_json::json!({ "type": "stream_event" })
+        ));
+        assert!(!is_partial_delta(
+            &serde_json::json!({ "type": "assistant" })
+        ));
         assert!(!is_partial_delta(&serde_json::json!({ "type": "result" })));
     }
 
@@ -3886,10 +4301,19 @@ mod turn_end_tests {
         assert_eq!(partial_delta_head(main), Some(true));
         let sub = r#"{"type":"stream_event","event":{},"parent_tool_use_id":"toolu_1"}"#;
         assert_eq!(partial_delta_head(sub), Some(false));
-        assert_eq!(partial_delta_head(r#"{"event":{},"type":"stream_event"}"#), Some(true));
+        assert_eq!(
+            partial_delta_head(r#"{"event":{},"type":"stream_event"}"#),
+            Some(true)
+        );
         // Other kinds (even mentioning it) and malformed lines take the full path.
-        assert_eq!(partial_delta_head(r#"{"type":"assistant","text":"stream_event"}"#), None);
-        assert_eq!(partial_delta_head(r#"{"type":"stream_event","event":"#), None);
+        assert_eq!(
+            partial_delta_head(r#"{"type":"assistant","text":"stream_event"}"#),
+            None
+        );
+        assert_eq!(
+            partial_delta_head(r#"{"type":"stream_event","event":"#),
+            None
+        );
         assert_eq!(partial_delta_head(r#"["stream_event"]"#), None);
         assert_eq!(partial_delta_head("stream_event"), None);
         // Agrees with the full-parse predicates.
@@ -3903,9 +4327,13 @@ mod turn_end_tests {
     #[test]
     fn wake_activity_disarms_but_drain_signal_does_not() {
         // Wake-turn content → disarm.
-        assert!(is_wake_activity(&serde_json::json!({ "type": "assistant" })));
+        assert!(is_wake_activity(
+            &serde_json::json!({ "type": "assistant" })
+        ));
         assert!(is_wake_activity(&serde_json::json!({ "type": "user" })));
-        assert!(is_wake_activity(&serde_json::json!({ "type": "stream_event" })));
+        assert!(is_wake_activity(
+            &serde_json::json!({ "type": "stream_event" })
+        ));
         assert!(is_wake_activity(
             &serde_json::json!({ "type": "system", "subtype": "init" })
         ));

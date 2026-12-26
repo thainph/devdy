@@ -95,7 +95,9 @@ pub fn slugify_alias(label: &str, existing: &mut HashSet<String>) -> String {
 pub fn id_alias(server_id: &str) -> Option<String> {
     let ok = !server_id.is_empty()
         && server_id.len() <= 64
-        && server_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        && server_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     ok.then(|| format!("devdy-{server_id}"))
 }
 
@@ -191,9 +193,7 @@ pub fn build_ssh_context(servers: &[MappedServer]) -> String {
             s.alias, s.host, s.username
         ));
     }
-    out.push_str(
-        "\nRun `ssh <alias> '<command>'` (e.g. `ssh ",
-    );
+    out.push_str("\nRun `ssh <alias> '<command>'` (e.g. `ssh ");
     // Safe: servers is non-empty here.
     out.push_str(&servers[0].alias);
     out.push_str(
@@ -236,7 +236,10 @@ pub(crate) fn key_material(server_id: &str, key: &KeyRef) -> Option<KeyMaterial>
         if !meta.is_file() || meta.len() as usize > crate::ssh_keys::MAX_KEY_BYTES {
             return None;
         }
-        (Zeroizing::new(std::fs::read(path).ok()?), Some(path.to_string()))
+        (
+            Zeroizing::new(std::fs::read(path).ok()?),
+            Some(path.to_string()),
+        )
     };
     let info = crate::ssh_keys::inspect(&data).ok();
     let public_key = key
@@ -563,7 +566,10 @@ pub(crate) async fn load_key(
             let node = match crate::engines::resolve(crate::engines::Engine::Node) {
                 Ok(lease) => lease,
                 Err(e) => {
-                    eprintln!("devdy: managed node unavailable ({}); key with passphrase not loaded", e.code());
+                    eprintln!(
+                        "devdy: managed node unavailable ({}); key with passphrase not loaded",
+                        e.code()
+                    );
                     return Err(KeyLoad::Unavailable);
                 }
             };
@@ -573,7 +579,9 @@ pub(crate) async fn load_key(
     };
     let mut cmd = ssh_add_command(
         sock_path,
-        askpass.as_ref().map(|(helper, pass, node)| (helper.as_path(), pass.as_str(), node)),
+        askpass
+            .as_ref()
+            .map(|(helper, pass, node)| (helper.as_path(), pass.as_str(), node)),
         lifetime,
     );
     let ok = run_ssh_add(&mut cmd, &material.data).await;
@@ -599,7 +607,9 @@ pub(crate) async fn load_key(
 /// Spawn `cmd` (an `ssh-add -`), write the key to its stdin and close it; true when it
 /// exited 0 within [`SSH_ADD_TIMEOUT`].
 async fn run_ssh_add(cmd: &mut Command, key: &[u8]) -> bool {
-    let Ok(mut child) = cmd.spawn() else { return false };
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
     let fed = match child.stdin.take() {
         Some(mut stdin) => {
             let r = stdin.write_all(key).await;
@@ -666,15 +676,24 @@ impl ProbeAgent {
             .app_data_dir()
             .map_err(|_| KeyLoad::Unavailable)?
             .join("ssh-runs")
-            .join(format!("probe-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]));
+            .join(format!(
+                "probe-{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..12]
+            ));
         make_private_dir(&dir).map_err(|_| KeyLoad::Unavailable)?;
         let sock = dir.join("agent.sock");
         let agent_pid = spawn_agent(&sock).await;
         let proc = crate::procs::track(
-            crate::procs::ProcSpec::new(crate::procs::ProcKind::SshAgent, "ssh-agent (test)").no_group(),
+            crate::procs::ProcSpec::new(crate::procs::ProcKind::SshAgent, "ssh-agent (test)")
+                .no_group(),
             agent_pid,
         );
-        let agent = ProbeAgent { sock, dir, agent_pid, _proc: proc };
+        let agent = ProbeAgent {
+            sock,
+            dir,
+            agent_pid,
+            _proc: proc,
+        };
         if agent.agent_pid.is_none() {
             return Err(KeyLoad::Unavailable);
         }
@@ -684,21 +703,31 @@ impl ProbeAgent {
     /// Write `public_key` next to the agent as an `IdentityFile` for ssh.
     pub(crate) fn write_public_key(&self, public_key: &str) -> Option<PathBuf> {
         let path = self.dir.join("id.pub");
-        write_private_file(&path, &format!("{public_key}\n")).ok().map(|_| path)
+        write_private_file(&path, &format!("{public_key}\n"))
+            .ok()
+            .map(|_| path)
     }
 }
 
 /// The public key line of a key whose public half cannot be read in-process (legacy PEM),
 /// by loading it into a throwaway agent. The passphrase comes from the server's Keychain entry.
-pub(crate) async fn public_key_via_agent(app: &AppHandle, server_id: &str, data: &[u8]) -> Option<String> {
+pub(crate) async fn public_key_via_agent(
+    app: &AppHandle,
+    server_id: &str,
+    data: &[u8],
+) -> Option<String> {
     let agent = ProbeAgent::start(app).await.ok()?;
     let material = KeyMaterial {
         data: Zeroizing::new(data.to_vec()),
         public_key: None,
-        encrypted: crate::ssh_keys::inspect(data).ok().and_then(|i| i.encrypted),
+        encrypted: crate::ssh_keys::inspect(data)
+            .ok()
+            .and_then(|i| i.encrypted),
         file: None,
     };
-    load_key(app, &agent.sock, server_id, &material, Some(30)).await.ok()
+    load_key(app, &agent.sock, server_id, &material, Some(30))
+        .await
+        .ok()
 }
 
 /// `ssh-add [-t <secs>] -` against `sock_path`: the key comes on stdin. With `askpass`
@@ -727,7 +756,8 @@ fn ssh_add_command(
                 .env("DEVDY_ASKPASS_PASS", passphrase);
         }
         None => {
-            cmd.env("SSH_ASKPASS", "/usr/bin/false").env_remove("DEVDY_ASKPASS_PASS");
+            cmd.env("SSH_ASKPASS", "/usr/bin/false")
+                .env_remove("DEVDY_ASKPASS_PASS");
         }
     }
     cmd.stdin(std::process::Stdio::piped())
@@ -793,22 +823,48 @@ mod tests {
             Some(30),
         );
         // The key comes on stdin (`-`), never a path on argv.
-        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(args, ["-t", "30", "-"]);
-        assert_eq!(env_of(&cmd, "DEVDY_NODE_BIN").as_deref(), Some(node.bin.to_str().unwrap()));
-        assert_eq!(env_of(&cmd, "SSH_ASKPASS").as_deref(), Some("/r/devdy-askpass"));
-        assert_eq!(env_of(&cmd, "SSH_ASKPASS_REQUIRE").as_deref(), Some("force"));
+        assert_eq!(
+            env_of(&cmd, "DEVDY_NODE_BIN").as_deref(),
+            Some(node.bin.to_str().unwrap())
+        );
+        assert_eq!(
+            env_of(&cmd, "SSH_ASKPASS").as_deref(),
+            Some("/r/devdy-askpass")
+        );
+        assert_eq!(
+            env_of(&cmd, "SSH_ASKPASS_REQUIRE").as_deref(),
+            Some("force")
+        );
         assert_eq!(env_of(&cmd, "DEVDY_ASKPASS_PASS").as_deref(), Some("pw"));
-        assert_eq!(env_of(&cmd, "SSH_AUTH_SOCK").as_deref(), Some("/tmp/agent.sock"));
+        assert_eq!(
+            env_of(&cmd, "SSH_AUTH_SOCK").as_deref(),
+            Some("/tmp/agent.sock")
+        );
     }
 
     #[test]
     fn ssh_add_without_a_passphrase_never_prompts() {
         let cmd = ssh_add_command(std::path::Path::new("/tmp/agent.sock"), None, None);
-        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(args, ["-"]);
-        assert_eq!(env_of(&cmd, "SSH_ASKPASS").as_deref(), Some("/usr/bin/false"));
-        assert_eq!(env_of(&cmd, "SSH_ASKPASS_REQUIRE").as_deref(), Some("force"));
+        assert_eq!(
+            env_of(&cmd, "SSH_ASKPASS").as_deref(),
+            Some("/usr/bin/false")
+        );
+        assert_eq!(
+            env_of(&cmd, "SSH_ASKPASS_REQUIRE").as_deref(),
+            Some("force")
+        );
         assert_eq!(env_of(&cmd, "DEVDY_ASKPASS_PASS"), None);
     }
 
@@ -816,7 +872,10 @@ mod tests {
     /// its public half (what a legacy PEM key's `.pub` is derived from).
     #[tokio::test]
     async fn a_key_fed_over_stdin_loads_into_an_agent() {
-        let dir = PathBuf::from(format!("/tmp/dvk-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+        let dir = PathBuf::from(format!(
+            "/tmp/dvk-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let (private, public) =
             crate::ssh_keys::tests::keygen(&dir, "k", "rsa", Some("2048"), "", &["-m", "PEM"]);
@@ -826,9 +885,13 @@ mod tests {
         let mut cmd = ssh_add_command(&sock, None, Some(30));
         assert!(run_ssh_add(&mut cmd, &private).await);
         let keys = agent_public_keys(&sock).await;
-        assert_eq!(keys, vec![crate::ssh_keys::normalize_public_key(&public).unwrap()]);
+        assert_eq!(
+            keys,
+            vec![crate::ssh_keys::normalize_public_key(&public).unwrap()]
+        );
         // A passphrase-protected key without a passphrase fails at once (no prompt, no hang).
-        let (locked, _) = crate::ssh_keys::tests::keygen(&dir, "l", "ed25519", None, "secret-pw", &[]);
+        let (locked, _) =
+            crate::ssh_keys::tests::keygen(&dir, "l", "ed25519", None, "secret-pw", &[]);
         let mut cmd = ssh_add_command(&sock, None, None);
         assert!(!run_ssh_add(&mut cmd, &locked).await);
         unsafe {
@@ -865,10 +928,21 @@ mod tests {
 
     #[test]
     fn paths_with_spaces_are_quoted() {
-        let s = key_server("s1", "h", Some("/Users/u/Library/Application Support/k"), false);
-        let cfg = build_ssh_config(&[s], None, Some("/Users/u/Library/Application Support/agent.sock"));
+        let s = key_server(
+            "s1",
+            "h",
+            Some("/Users/u/Library/Application Support/k"),
+            false,
+        );
+        let cfg = build_ssh_config(
+            &[s],
+            None,
+            Some("/Users/u/Library/Application Support/agent.sock"),
+        );
         assert!(cfg.contains("    IdentityFile \"/Users/u/Library/Application Support/k\"\n"));
-        assert!(cfg.contains("    IdentityAgent \"/Users/u/Library/Application Support/agent.sock\"\n"));
+        assert!(
+            cfg.contains("    IdentityAgent \"/Users/u/Library/Application Support/agent.sock\"\n")
+        );
     }
 
     #[test]
@@ -913,7 +987,12 @@ mod tests {
 
     #[test]
     fn build_ssh_config_points_key_hosts_at_the_runs_pub_file_and_the_per_run_agent() {
-        let mut s = key_server("web", "203.0.113.10", Some("/run/ssh-runs/r1/web.pub"), false);
+        let mut s = key_server(
+            "web",
+            "203.0.113.10",
+            Some("/run/ssh-runs/r1/web.pub"),
+            false,
+        );
         s.id_alias = id_alias("0b7e4c1a-3c2d-4f51-9a0e-6f1d2c3b4a59");
         let cfg = build_ssh_config(&[s], None, Some("/run/ssh-runs/r1/agent.sock"));
         assert!(cfg.contains("Host web devdy-0b7e4c1a-3c2d-4f51-9a0e-6f1d2c3b4a59\n"));
@@ -925,7 +1004,10 @@ mod tests {
 
     #[test]
     fn id_alias_only_for_ids_safe_in_ssh_config() {
-        assert_eq!(id_alias("abc-123_x.y").as_deref(), Some("devdy-abc-123_x.y"));
+        assert_eq!(
+            id_alias("abc-123_x.y").as_deref(),
+            Some("devdy-abc-123_x.y")
+        );
         assert_eq!(id_alias(""), None);
         assert_eq!(id_alias("a b"), None);
         assert_eq!(id_alias("a*"), None);
@@ -1021,8 +1103,14 @@ mod tests {
     #[test]
     fn slugify_alias_strips_exotic_chars_and_collapses_dashes() {
         let mut seen = HashSet::new();
-        assert_eq!(slugify_alias("Prod  Web!!Server", &mut seen), "prod-web-server");
-        assert_eq!(slugify_alias("  leading/trailing  ", &mut seen), "leading-trailing");
+        assert_eq!(
+            slugify_alias("Prod  Web!!Server", &mut seen),
+            "prod-web-server"
+        );
+        assert_eq!(
+            slugify_alias("  leading/trailing  ", &mut seen),
+            "leading-trailing"
+        );
         // Only a-z0-9- survive.
         assert_eq!(slugify_alias("héllo_wörld", &mut seen), "h-llo-w-rld");
     }
@@ -1101,12 +1189,10 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query(
-            "CREATE TABLE project_servers (project_id TEXT, server_id TEXT, role TEXT)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        sqlx::query("CREATE TABLE project_servers (project_id TEXT, server_id TEXT, role TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
         pool
     }
 
@@ -1166,6 +1252,10 @@ mod tests {
             .await
             .unwrap();
         let list = mapped_servers_for_project(&db, "p1").await.unwrap();
-        assert_eq!(list.len(), 1, "multi-role mapping must de-dupe to one server");
+        assert_eq!(
+            list.len(),
+            1,
+            "multi-role mapping must de-dupe to one server"
+        );
     }
 }

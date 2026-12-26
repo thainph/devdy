@@ -95,14 +95,19 @@ async fn google_token(req: &BrokerRequest, db: &Db) -> Result<BrokerResponse, St
     let pick = match req.account.as_deref().filter(|a| !a.is_empty()) {
         Some(sel) => rows.iter().find(|r| {
             r.get::<String, _>("label") == sel
-                || r.try_get::<String, _>("email").map(|e| e == sel).unwrap_or(false)
+                || r.try_get::<String, _>("email")
+                    .map(|e| e == sel)
+                    .unwrap_or(false)
         }),
         None => rows.first(),
     };
     let Some(row) = pick else {
         // Labels only — no secret.
         let labels: Vec<String> = rows.iter().map(|r| r.get::<String, _>("label")).collect();
-        return Err(format!("unknown Google account; connected: {}", labels.join(", ")));
+        return Err(format!(
+            "unknown Google account; connected: {}",
+            labels.join(", ")
+        ));
     };
     let id: String = row.get("id");
     let client = crate::http::client();
@@ -138,7 +143,10 @@ async fn user_server(req: &BrokerRequest, db: &Db, id: &str) -> Result<BrokerRes
 
 /// The conductor's bearer header. The session is keyed by the conductor's own
 /// run id, so a run can only ever obtain its own token.
-fn conductor_headers(req: &BrokerRequest, app: Option<&AppHandle>) -> Result<BrokerResponse, String> {
+fn conductor_headers(
+    req: &BrokerRequest,
+    app: Option<&AppHandle>,
+) -> Result<BrokerResponse, String> {
     let run_id = req.run_id.as_deref().ok_or("missing run")?;
     let cst = app
         .and_then(|a| a.try_state::<crate::conductor::ConductorState>())
@@ -148,7 +156,10 @@ fn conductor_headers(req: &BrokerRequest, app: Option<&AppHandle>) -> Result<Bro
         return Err("not a conductor run".into());
     }
     let mut headers = HashMap::new();
-    headers.insert("Authorization".to_string(), format!("Bearer {}", session.token));
+    headers.insert(
+        "Authorization".to_string(),
+        format!("Bearer {}", session.token),
+    );
     Ok(BrokerResponse::allow_mcp(HashMap::new(), headers))
 }
 
@@ -252,7 +263,9 @@ mod tests {
     #[tokio::test]
     async fn conductor_token_needs_a_conductor_session() {
         let db = db().await;
-        let r = req(r#"{"project_id":"p1","run_id":"r1","tool":"mcp","argv":[],"server":"@conductor"}"#);
+        let r = req(
+            r#"{"project_id":"p1","run_id":"r1","tool":"mcp","argv":[],"server":"@conductor"}"#,
+        );
         assert_denied(&process(&r, &db, &Live, None).await);
     }
 }

@@ -43,7 +43,13 @@ pub fn project_backup_dir(project_root: &Path) -> PathBuf {
         .to_string_lossy()
         .trim_start_matches(['/', '\\'])
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     backup_root().join(key)
 }
@@ -69,13 +75,17 @@ pub enum Linked {
 /// Whether `path` lies inside a Devdy app data dir (`vn.papay.devdy`, `vn.papay.devdy.dev`, …) —
 /// i.e. a link to it was made by Devdy, possibly from another build or an older location.
 fn in_devdy_library(path: &Path) -> bool {
-    path.ancestors()
-        .any(|a| a.file_name().is_some_and(|n| n.to_string_lossy().starts_with("vn.papay.devdy")))
+    path.ancestors().any(|a| {
+        a.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("vn.papay.devdy"))
+    })
 }
 
 /// Whether git tracks anything at `dest` (a file, or files under a folder) in the project's repo.
 fn git_tracked(root: &Path, dest: &Path) -> bool {
-    let Ok(rel) = dest.strip_prefix(root) else { return false };
+    let Ok(rel) = dest.strip_prefix(root) else {
+        return false;
+    };
     // Reached from async commands (apply / sync of skills and rules) through
     // these sync helpers: keep the async worker free while git runs.
     crate::blocking::off_worker(|| {
@@ -121,8 +131,12 @@ fn inspect(dest: &Path) -> Result<Existing, String> {
 /// Whether every folder between `root` and `dest` is a real directory (no symlinked component).
 /// Folders that don't exist yet count as real — `create_dir_all` will make them so.
 fn parent_is_real(root: &Path, dest: &Path) -> Result<bool, String> {
-    let Some(parent) = dest.parent() else { return Ok(false) };
-    let Ok(rel) = parent.strip_prefix(root) else { return Ok(false) };
+    let Some(parent) = dest.parent() else {
+        return Ok(false);
+    };
+    let Ok(rel) = parent.strip_prefix(root) else {
+        return Ok(false);
+    };
     let mut dir = root.to_path_buf();
     for part in rel.components() {
         dir.push(part);
@@ -157,7 +171,11 @@ fn back_up(root: &Path, dest: &Path) -> Result<PathBuf, String> {
 /// the way, so a skill/rule can take its name. Kept under `legacy-backups/_library/`.
 pub fn back_up_library_orphan(path: &Path, kind: &str) -> Result<PathBuf, String> {
     let name = path.file_name().map(PathBuf::from).unwrap_or_default();
-    move_to_backup(&backup_root().join("_library"), path, &Path::new(kind).join(name))
+    move_to_backup(
+        &backup_root().join("_library"),
+        path,
+        &Path::new(kind).join(name),
+    )
 }
 
 /// Move `src` to `<base>/<timestamp>/<rel>`.
@@ -178,13 +196,19 @@ fn move_to_backup(base: &Path, src: &Path, rel: &Path) -> Result<PathBuf, String
         copy_tree(dest, &target)?;
         remove_copy(dest)?;
     }
-    tracing::info!("moved legacy copy {} to {}", dest.display(), target.display());
+    tracing::info!(
+        "moved legacy copy {} to {}",
+        dest.display(),
+        target.display()
+    );
     Ok(target)
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     if from.is_file() {
-        return fs::copy(from, to).map(|_| ()).map_err(|e| format!("{}: {}", to.display(), e));
+        return fs::copy(from, to)
+            .map(|_| ())
+            .map_err(|e| format!("{}: {}", to.display(), e));
     }
     for entry in walkdir::WalkDir::new(from).follow_links(false) {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -214,7 +238,12 @@ fn clear_copy(root: &Path, dest: &Path, known: impl Known) -> Result<(), String>
 ///   repointed; a link to anything else → error (not ours to repoint);
 /// * a real file/dir git tracks → left alone (`Linked::TrackedByGit`);
 /// * any other real file/dir (legacy copy) → deleted if `known(dest)`, else moved to the backups.
-pub fn ensure_symlink(root: &Path, dest: &Path, target: &Path, known: impl Known) -> Result<Linked, String> {
+pub fn ensure_symlink(
+    root: &Path,
+    dest: &Path,
+    target: &Path,
+    known: impl Known,
+) -> Result<Linked, String> {
     require_project_dir(root)?;
     if !target.exists() {
         return Err(format!("Source not found: {}", target.display()));
@@ -252,7 +281,12 @@ pub fn ensure_symlink(root: &Path, dest: &Path, target: &Path, known: impl Known
 /// library, or a legacy copy (deleted if `known`, else moved to the backups). Other links and
 /// anything git tracks are left alone. Missing is fine, and so is a symlinked parent folder (then
 /// `dest` isn't ours — nothing is touched).
-pub fn remove_installed(root: &Path, dest: &Path, target: &Path, known: impl Known) -> Result<(), String> {
+pub fn remove_installed(
+    root: &Path,
+    dest: &Path,
+    target: &Path,
+    known: impl Known,
+) -> Result<(), String> {
     if !parent_is_real(root, dest)? {
         return Ok(());
     }
@@ -312,11 +346,16 @@ pub fn same_tree_except(copy: &Path, source: &Path, skip: Option<&Path>) -> bool
         out.sort();
         Some(out)
     }
-    let (Some(a), Some(b)) = (files(copy, skip), files(source, skip)) else { return false };
-    a == b && a.iter().all(|rel| match (fs::read(copy.join(rel)), fs::read(source.join(rel))) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => false,
-    })
+    let (Some(a), Some(b)) = (files(copy, skip), files(source, skip)) else {
+        return false;
+    };
+    a == b
+        && a.iter().all(
+            |rel| match (fs::read(copy.join(rel)), fs::read(source.join(rel))) {
+                (Ok(x), Ok(y)) => x == y,
+                _ => false,
+            },
+        )
 }
 
 /// Slack for files written in the same sync pass as the copy's SKILL.md.
@@ -334,7 +373,9 @@ pub fn untouched_since(dir: &Path, reference: &Path) -> bool {
 }
 
 fn untouched_since_within(dir: &Path, reference: &Path, slack: std::time::Duration) -> bool {
-    let Some(limit) = fs::metadata(reference).ok().and_then(|m| written_at(&m)) else { return false };
+    let Some(limit) = fs::metadata(reference).ok().and_then(|m| written_at(&m)) else {
+        return false;
+    };
     let limit = limit + slack;
     for entry in walkdir::WalkDir::new(dir).follow_links(false) {
         let Ok(entry) = entry else { return false };
@@ -372,14 +413,24 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 fn remove_copy(dest: &Path) -> Result<(), String> {
-    let result = if dest.is_dir() { fs::remove_dir_all(dest) } else { fs::remove_file(dest) };
+    let result = if dest.is_dir() {
+        fs::remove_dir_all(dest)
+    } else {
+        fs::remove_file(dest)
+    };
     result.map_err(|e| format!("{}: {}", dest.display(), e))
 }
 
 #[cfg(unix)]
 fn create_symlink(target: &Path, dest: &Path) -> Result<(), String> {
-    std::os::unix::fs::symlink(target, dest)
-        .map_err(|e| format!("Cannot create symlink {} → {}: {}", dest.display(), target.display(), e))
+    std::os::unix::fs::symlink(target, dest).map_err(|e| {
+        format!(
+            "Cannot create symlink {} → {}: {}",
+            dest.display(),
+            target.display(),
+            e
+        )
+    })
 }
 
 #[cfg(windows)]
@@ -415,7 +466,8 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("devdy-links-{}-{}", name, uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("devdy-links-{}-{}", name, uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -453,19 +505,27 @@ mod tests {
         fs::write(&edited, "local edit").unwrap();
         ensure_symlink(&root, &edited, &src, content_is("synced")).unwrap();
         assert!(is_symlink(&edited));
-        assert_eq!(backed_up(&root, "edited.md"), vec!["local edit".to_string()]);
+        assert_eq!(
+            backed_up(&root, "edited.md"),
+            vec!["local edit".to_string()]
+        );
 
         // Removal follows the same rule.
         let removed = root.join("removed.md");
         fs::write(&removed, "another edit").unwrap();
         remove_installed(&root, &removed, &src, content_is("synced")).unwrap();
         assert!(!removed.exists());
-        assert_eq!(backed_up(&root, "removed.md"), vec!["another edit".to_string()]);
+        assert_eq!(
+            backed_up(&root, "removed.md"),
+            vec!["another edit".to_string()]
+        );
     }
 
     /// Contents of every backup of `rel` taken for project `root`.
     fn backed_up(root: &Path, rel: &str) -> Vec<String> {
-        let Ok(stamps) = fs::read_dir(project_backup_dir(root)) else { return Vec::new() };
+        let Ok(stamps) = fs::read_dir(project_backup_dir(root)) else {
+            return Vec::new();
+        };
         stamps
             .flatten()
             .filter_map(|e| fs::read_to_string(e.path().join(rel)).ok())
@@ -516,7 +576,8 @@ mod tests {
         ensure_symlink(&root, &claude, &src, no_copies).unwrap();
         // `.agents/skills` is the same folder as `.claude/skills`.
         fs::create_dir_all(root.join(".agents")).unwrap();
-        std::os::unix::fs::symlink(root.join(".claude/skills"), root.join(".agents/skills")).unwrap();
+        std::os::unix::fs::symlink(root.join(".claude/skills"), root.join(".agents/skills"))
+            .unwrap();
         let codex = root.join(".agents/skills/skill");
 
         assert!(ensure_symlink(&root, &codex, &src, no_copies).is_err());
@@ -553,12 +614,21 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(&md, "s").unwrap();
         let none = std::time::Duration::ZERO;
-        assert!(untouched_since_within(&root, &md, none), "older files are fine");
+        assert!(
+            untouched_since_within(&root, &md, none),
+            "older files are fine"
+        );
 
         std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(&reference, "edited ref").unwrap();
-        assert!(!untouched_since_within(&root, &md, none), "a later write is caught");
-        assert!(untouched_since(&root, &md), "within the sync-pass slack it still counts as one pass");
+        assert!(
+            !untouched_since_within(&root, &md, none),
+            "a later write is caught"
+        );
+        assert!(
+            untouched_since(&root, &md),
+            "within the sync-pass slack it still counts as one pass"
+        );
     }
 
     #[test]
@@ -571,14 +641,27 @@ mod tests {
         fs::create_dir_all(&dest).unwrap();
         fs::write(dest.join("SKILL.md"), "team version").unwrap();
         let git = |args: &[&str]| {
-            assert!(std::process::Command::new("git").arg("-C").arg(&root).args(args).output().unwrap().status.success());
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success());
         };
         git(&["init", "-q"]);
         git(&["add", ".claude"]);
 
-        assert_eq!(ensure_symlink(&root, &dest, &src, no_copies).unwrap(), Linked::TrackedByGit);
+        assert_eq!(
+            ensure_symlink(&root, &dest, &src, no_copies).unwrap(),
+            Linked::TrackedByGit
+        );
         remove_installed(&root, &dest, &src, |_: &Path| true).unwrap();
-        assert_eq!(fs::read_to_string(dest.join("SKILL.md")).unwrap(), "team version");
+        assert_eq!(
+            fs::read_to_string(dest.join("SKILL.md")).unwrap(),
+            "team version"
+        );
         assert!(!is_symlink(&dest));
     }
 
@@ -587,7 +670,8 @@ mod tests {
         let root = tmp("gone").join("project");
         let src = tmp("gone-lib").join("x.md");
         fs::write(&src, "x").unwrap();
-        let err = ensure_symlink(&root, &root.join(".claude/rules/x.md"), &src, no_copies).unwrap_err();
+        let err =
+            ensure_symlink(&root, &root.join(".claude/rules/x.md"), &src, no_copies).unwrap_err();
         assert!(err.contains("Project folder not found"), "{err}");
         assert!(!root.exists());
     }
@@ -605,7 +689,10 @@ mod tests {
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&old_lib, &dest).unwrap();
 
-        assert_eq!(ensure_symlink(&root, &dest, &src, no_copies).unwrap(), Linked::Yes);
+        assert_eq!(
+            ensure_symlink(&root, &dest, &src, no_copies).unwrap(),
+            Linked::Yes
+        );
         assert_eq!(fs::read_link(&dest).unwrap(), src);
     }
 
@@ -624,7 +711,8 @@ mod tests {
     #[test]
     fn missing_source_is_an_error() {
         let root = tmp("missing");
-        let err = ensure_symlink(&root, &root.join("d"), &root.join("nope"), no_copies).unwrap_err();
+        let err =
+            ensure_symlink(&root, &root.join("d"), &root.join("nope"), no_copies).unwrap_err();
         assert!(err.contains("Source not found"), "{err}");
     }
 }

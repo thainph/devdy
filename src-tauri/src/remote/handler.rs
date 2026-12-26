@@ -31,14 +31,16 @@ use crate::remote::forwarder::{
     send_slash_command_list, SeqCounter,
 };
 use crate::remote::outbound::OutboundTx;
+use crate::remote::protocol::{
+    CmdPayload, Envelope, FrameType, ImageAttachmentWire, StreamPayload,
+};
 use crate::remote::{FocusRun, RunSubscriptions};
-use crate::remote::protocol::{CmdPayload, Envelope, FrameType, ImageAttachmentWire, StreamPayload};
 use crate::runs::{BrokerApprovals, RunRegistry};
 use remote_e2e::Session;
+use serde::Serialize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
-use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex as TokioMutex;
 
@@ -371,7 +373,12 @@ async fn permission_resolved_full(
 
 /// Audit a rejection with a machine-readable reason (AC-14) and notify the
 /// Controller so it can surface the refusal.
-pub(super) async fn reject(ctx: &HandlerCtx, action: &str, run_id: Option<&str>, reason: RejectReason) {
+pub(super) async fn reject(
+    ctx: &HandlerCtx,
+    action: &str,
+    run_id: Option<&str>,
+    reason: RejectReason,
+) {
     audit::audit(
         &ctx.db,
         None,
@@ -703,7 +710,12 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
 /// ([`crate::remote::command::READ_ONLY_ACTIONS`]: browsing lists, reading
 /// files…) are not recorded — they change nothing and would flood the table on
 /// every screen the phone opens. Rejections are always recorded by [`reject`].
-pub(super) async fn accept(ctx: &HandlerCtx, action: &str, run_id: Option<&str>, reason: Option<&str>) {
+pub(super) async fn accept(
+    ctx: &HandlerCtx,
+    action: &str,
+    run_id: Option<&str>,
+    reason: Option<&str>,
+) {
     if !should_audit_accepted(action) {
         return;
     }
@@ -733,7 +745,9 @@ const IMAGE_MEDIA_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "i
 fn attachments_are_images(attachments: &Option<Vec<ImageAttachmentWire>>) -> bool {
     attachments.as_deref().unwrap_or(&[]).iter().all(|a| {
         let mime = a.mime.trim();
-        IMAGE_MEDIA_TYPES.iter().any(|t| mime.eq_ignore_ascii_case(t))
+        IMAGE_MEDIA_TYPES
+            .iter()
+            .any(|t| mime.eq_ignore_ascii_case(t))
     })
 }
 
@@ -797,7 +811,9 @@ async fn handle_respond_permission(ctx: &HandlerCtx, cmd: &CmdPayload) {
     if remember {
         let broker = ctx.broker_approvals.lock().await.contains_key(&request_id);
         let pending = crate::runs::permission::peek_pending(&run_id, &request_id);
-        let pending = pending.as_ref().map(|p| (p.event.tool_name.as_str(), p.event.once_only));
+        let pending = pending
+            .as_ref()
+            .map(|p| (p.event.tool_name.as_str(), p.event.once_only));
         if remember_refused(broker, pending) {
             reject(ctx, action, Some(&run_id), RejectReason::RememberNotAllowed).await;
             permission_resolved(
@@ -913,14 +929,7 @@ async fn handle_respond_permission(ctx: &HandlerCtx, cmd: &CmdPayload) {
             // generic reason — NEVER echo secret/plaintext into the reason.
             tracing::debug!(event = "remote_respond_permission_failed", error = %e);
             reject(ctx, action, Some(&run_id), RejectReason::Malformed).await;
-            permission_resolved(
-                ctx,
-                run_id,
-                request_id,
-                false,
-                Some("delivery_failed"),
-            )
-            .await;
+            permission_resolved(ctx, run_id, request_id, false, Some("delivery_failed")).await;
         }
     }
 }
@@ -933,11 +942,21 @@ async fn handle_turn(ctx: &HandlerCtx, cmd: &CmdPayload) {
     // Only real images reach the engine (checked before the message is claimed,
     // so nothing is created or delivered for a refused turn).
     if !attachments_are_images(&cmd.attachments) {
-        reject(ctx, &cmd.action, cmd.run_id.as_deref(), RejectReason::Malformed).await;
+        reject(
+            ctx,
+            &cmd.action,
+            cmd.run_id.as_deref(),
+            RejectReason::Malformed,
+        )
+        .await;
         command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
         return;
     }
-    let key = cmd.client_msg_id.as_deref().filter(|id| !id.is_empty()).map(|id| format!("msg:{id}"));
+    let key = cmd
+        .client_msg_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(|id| format!("msg:{id}"));
     if let Some(key) = &key {
         match message_claim(ctx, cmd, key).await {
             MessageClaim::Fresh => {}
@@ -995,7 +1014,9 @@ pub(super) async fn message_claim_as(
             };
             send_command_ack(ctx, cmd, true, duplicate, run_id, item_id, None).await
         }
-        MessageClaim::InFlight => command_ack(ctx, cmd, false, Some(RejectReason::InFlight.as_str())).await,
+        MessageClaim::InFlight => {
+            command_ack(ctx, cmd, false, Some(RejectReason::InFlight.as_str())).await
+        }
     }
     claim
 }
@@ -1073,7 +1094,11 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
                 .is_some_and(|t| !t.trim().is_empty())
                 || cmd.attachments.as_ref().is_some_and(|a| !a.is_empty());
             if !ctx.multi_run || !has_input {
-                let reason = if ctx.multi_run { RejectReason::Malformed } else { RejectReason::NotAllowed };
+                let reason = if ctx.multi_run {
+                    RejectReason::Malformed
+                } else {
+                    RejectReason::NotAllowed
+                };
                 reject(ctx, action, None, reason).await;
                 command_ack(ctx, cmd, false, Some(reason.as_str())).await;
                 return false;
@@ -1185,7 +1210,16 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
             override_budget: override_budget(cmd),
             resume_permission_mode: permission_mode.clone(),
         };
-        return match send_delivered(crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await) {
+        return match send_delivered(
+            crate::commands::runs::send_user_message_inner(
+                &ctx.app,
+                &ctx.db,
+                &ctx.registry,
+                payload,
+                true,
+            )
+            .await,
+        ) {
             Ok(()) => {
                 crate::remote::live_lists::emit_runs_changed(&ctx.app);
                 accept(ctx, action, Some(&run_id), None).await;
@@ -1269,7 +1303,11 @@ async fn handle_set_run_meta(ctx: &HandlerCtx, cmd: &CmdPayload) {
         return;
     };
     // `Some("")` clears the per-run override; non-blank sets it; None/whitespace = no-op.
-    if cmd.permission_mode.as_deref().is_some_and(|m| m.is_empty() || !m.trim().is_empty()) {
+    if cmd
+        .permission_mode
+        .as_deref()
+        .is_some_and(|m| m.is_empty() || !m.trim().is_empty())
+    {
         publish_run_meta(ctx, &run_id, cmd.permission_mode.clone());
     }
     accept(ctx, action, Some(&run_id), None).await;
@@ -1294,7 +1332,11 @@ async fn handle_set_run_model_pin(ctx: &HandlerCtx, cmd: &CmdPayload) {
 /// audited and acked) when it is not a model id ([`crate::remote::is_model_id`])
 /// or belongs to another engine.
 async fn pin_model(ctx: &HandlerCtx, cmd: &CmdPayload, action: &str, run_id: &str) -> bool {
-    let pin = if cmd.model.as_deref().is_some_and(|m| !crate::remote::is_model_id(m.trim())) {
+    let pin = if cmd
+        .model
+        .as_deref()
+        .is_some_and(|m| !crate::remote::is_model_id(m.trim()))
+    {
         Err("not a model id".to_string())
     } else {
         crate::commands::runs::set_run_model_pin_inner(&ctx.db, run_id, cmd.model.clone()).await
@@ -1392,7 +1434,16 @@ async fn handle_send_chat(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
         override_budget: override_budget(cmd),
         resume_permission_mode: None,
     };
-    match send_delivered(crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await) {
+    match send_delivered(
+        crate::commands::runs::send_user_message_inner(
+            &ctx.app,
+            &ctx.db,
+            &ctx.registry,
+            payload,
+            true,
+        )
+        .await,
+    ) {
         Ok(()) => {
             crate::remote::live_lists::emit_runs_changed(&ctx.app);
             accept(ctx, action, Some(&run_id), None).await;
@@ -1420,15 +1471,35 @@ async fn handle_request_history(ctx: &HandlerCtx, cmd: &CmdPayload) {
         return;
     };
     let sent = replay_for(ctx, cmd, &run_id, &path).await;
-    accept(ctx, action, Some(&run_id), Some(&format!("replayed={sent}"))).await;
+    accept(
+        ctx,
+        action,
+        Some(&run_id),
+        Some(&format!("replayed={sent}")),
+    )
+    .await;
 }
 
 /// Replay `run_id`'s log: the page `cmd.history` asks for, else the full tail
 /// an older Controller expects.
-async fn replay_for(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str, path: &std::path::Path) -> usize {
+async fn replay_for(
+    ctx: &HandlerCtx,
+    cmd: &CmdPayload,
+    run_id: &str,
+    path: &std::path::Path,
+) -> usize {
     match cmd.history.clone() {
         Some(q) => {
-            replay_history_page(&ctx.session, &ctx.room_id, run_id, path, q, &ctx.out, &ctx.seq).await
+            replay_history_page(
+                &ctx.session,
+                &ctx.room_id,
+                run_id,
+                path,
+                q,
+                &ctx.out,
+                &ctx.seq,
+            )
+            .await
         }
         None => replay_history(&ctx.session, &ctx.room_id, run_id, path, &ctx.out, &ctx.seq).await,
     }
@@ -1478,7 +1549,8 @@ async fn handle_list_pending(ctx: &HandlerCtx, cmd: &CmdPayload) {
         if only.is_some_and(|rid| rid != ev.run_id) {
             continue;
         }
-        let conductor_run_id = crate::remote::conductor_workers::worker_parent(&ctx.db, &ev.run_id).await;
+        let conductor_run_id =
+            crate::remote::conductor_workers::worker_parent(&ctx.db, &ev.run_id).await;
         send_payload(
             ctx,
             StreamPayload::PermissionRequest {
@@ -1528,7 +1600,15 @@ async fn handle_open_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
     send_run_meta_for(ctx, &run_id).await;
     // The Controller dropped this run's notices when it asked: re-send the live ones.
     send_active_attention(ctx, Some(&run_id)).await;
-    send_plan_usage(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq, &run_id).await;
+    send_plan_usage(
+        &ctx.db,
+        &ctx.session,
+        &ctx.room_id,
+        &ctx.out,
+        &ctx.seq,
+        &run_id,
+    )
+    .await;
     send_project_file_list(
         &ctx.db,
         &ctx.session,
@@ -1605,7 +1685,15 @@ async fn send_run_meta_for(ctx: &HandlerCtx, run_id: &str) {
 /// Send the Controller the list of projects (kept for parity).
 async fn handle_list_projects(ctx: &HandlerCtx) {
     let action = "list_projects";
-    send_project_list(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq, ctx.data).await;
+    send_project_list(
+        &ctx.db,
+        &ctx.session,
+        &ctx.room_id,
+        &ctx.out,
+        &ctx.seq,
+        ctx.data,
+    )
+    .await;
     accept(ctx, action, None, None).await;
 }
 
@@ -1699,7 +1787,10 @@ async fn handle_list_project_files(ctx: &HandlerCtx, cmd: &CmdPayload) {
 
 /// Create a session run remotely (mirrors `create_session_run`) on the
 /// Settings' default engine. Returns the new run id.
-pub(super) async fn create_session_run_for_remote(db: &Db, project_id: &str) -> Result<String, String> {
+pub(super) async fn create_session_run_for_remote(
+    db: &Db,
+    project_id: &str,
+) -> Result<String, String> {
     let engine = crate::commands::settings::resolve_default_engine(db).await;
     let new_id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -1744,7 +1835,13 @@ async fn handle_run_action(ctx: &HandlerCtx, cmd: &CmdPayload) {
 }
 
 /// Refuse a run action with a stable code; the raw error only goes to the log.
-async fn run_action_failed(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str, reason: RejectReason, detail: &str) {
+async fn run_action_failed(
+    ctx: &HandlerCtx,
+    cmd: &CmdPayload,
+    run_id: &str,
+    reason: RejectReason,
+    detail: &str,
+) {
     tracing::debug!(event = "remote_run_action_failed", action = %cmd.action, reason = reason.as_str(), detail = %detail);
     reject(ctx, cmd.action.as_str(), Some(run_id), reason).await;
     command_ack(ctx, cmd, false, Some(reason.as_str())).await;
@@ -1762,7 +1859,11 @@ fn delete_reject_reason(err: &str) -> RejectReason {
 }
 
 async fn handle_run_rename(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
-    let title: Option<String> = cmd.title.as_deref().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let title: Option<String> = cmd
+        .title
+        .as_deref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let result = sqlx::query("UPDATE runs SET title = ? WHERE id = ?")
         .bind(title)
         .bind(run_id)
@@ -1777,7 +1878,9 @@ async fn handle_run_rename(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
             accept(ctx, cmd.action.as_str(), Some(run_id), None).await;
             command_ack(ctx, cmd, true, None).await;
         }
-        Err(e) => run_action_failed(ctx, cmd, run_id, RejectReason::ActionFailed, &e.to_string()).await,
+        Err(e) => {
+            run_action_failed(ctx, cmd, run_id, RejectReason::ActionFailed, &e.to_string()).await
+        }
     }
 }
 
@@ -1794,13 +1897,18 @@ async fn handle_run_set_pinned(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str)
             accept(ctx, cmd.action.as_str(), Some(run_id), None).await;
             command_ack(ctx, cmd, true, None).await;
         }
-        Err(e) => run_action_failed(ctx, cmd, run_id, RejectReason::ActionFailed, &e.to_string()).await,
+        Err(e) => {
+            run_action_failed(ctx, cmd, run_id, RejectReason::ActionFailed, &e.to_string()).await
+        }
     }
 }
 
 /// How many runs of `run_id`'s tree (the run and its conductor workers) are
 /// protected, or None when the run does not exist.
-async fn protected_in_tree(db: &sqlx::SqlitePool, run_id: &str) -> Result<Option<i64>, sqlx::Error> {
+async fn protected_in_tree(
+    db: &sqlx::SqlitePool,
+    run_id: &str,
+) -> Result<Option<i64>, sqlx::Error> {
     let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM runs WHERE id = ?")
         .bind(run_id)
         .fetch_optional(db)
@@ -1808,12 +1916,14 @@ async fn protected_in_tree(db: &sqlx::SqlitePool, run_id: &str) -> Result<Option
     if exists.is_none() {
         return Ok(None);
     }
-    sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE (id = ? OR conductor_run_id = ?) AND protected != 0")
-        .bind(run_id)
-        .bind(run_id)
-        .fetch_one(db)
-        .await
-        .map(Some)
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM runs WHERE (id = ? OR conductor_run_id = ?) AND protected != 0",
+    )
+    .bind(run_id)
+    .bind(run_id)
+    .fetch_one(db)
+    .await
+    .map(Some)
 }
 
 async fn handle_run_delete(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
@@ -1821,14 +1931,23 @@ async fn handle_run_delete(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
     // run or any of them is protected (the desktop's bulk delete keeps those).
     match protected_in_tree(&ctx.db, run_id).await {
         Ok(None) => {
-            return run_action_failed(ctx, cmd, run_id, RejectReason::NotFound, "no such run").await;
+            return run_action_failed(ctx, cmd, run_id, RejectReason::NotFound, "no such run")
+                .await;
         }
         Ok(Some(n)) if n > 0 => {
-            return run_action_failed(ctx, cmd, run_id, RejectReason::Protected, "protected run in tree").await;
+            return run_action_failed(
+                ctx,
+                cmd,
+                run_id,
+                RejectReason::Protected,
+                "protected run in tree",
+            )
+            .await;
         }
         Ok(Some(_)) => {}
         Err(e) => {
-            return run_action_failed(ctx, cmd, run_id, RejectReason::ActionFailed, &e.to_string()).await;
+            return run_action_failed(ctx, cmd, run_id, RejectReason::ActionFailed, &e.to_string())
+                .await;
         }
     }
     use tauri::Manager;
@@ -1868,8 +1987,13 @@ async fn handle_run_rerun(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
         append_system_prompt: None,
         conductor_token: None,
     };
-    if let Err(e) =
-        crate::commands::runs::start_run_inner(ctx.app.clone(), ctx.db.clone(), ctx.registry.clone(), payload).await
+    if let Err(e) = crate::commands::runs::start_run_inner(
+        ctx.app.clone(),
+        ctx.db.clone(),
+        ctx.registry.clone(),
+        payload,
+    )
+    .await
     {
         // The clone stays (as on the desktop, where it is listed as fetched and
         // can be started again); report the failed start.
@@ -1901,23 +2025,36 @@ mod tests {
         for a in crate::remote::command::READ_ONLY_ACTIONS {
             assert!(!should_audit_accepted(a), "{a} is read-only");
         }
-        for a in ["start_run", "send_message", "delete_run", "respond_permission"] {
+        for a in [
+            "start_run",
+            "send_message",
+            "delete_run",
+            "respond_permission",
+        ] {
             assert!(should_audit_accepted(a), "{a} changes data");
         }
     }
 
     #[test]
     fn delete_refusals_map_to_codes_not_messages() {
-        assert_eq!(delete_reject_reason("run not found"), RejectReason::NotFound);
+        assert_eq!(
+            delete_reject_reason("run not found"),
+            RejectReason::NotFound
+        );
         assert_eq!(
             delete_reject_reason("Run is still active — cancel it before deleting"),
             RejectReason::RunActive
         );
         assert_eq!(
-            delete_reject_reason("A worker of this session is still running — cancel it before deleting"),
+            delete_reject_reason(
+                "A worker of this session is still running — cancel it before deleting"
+            ),
             RejectReason::RunActive
         );
-        assert_eq!(delete_reject_reason("disk I/O error at /Users/x/.devdy"), RejectReason::ActionFailed);
+        assert_eq!(
+            delete_reject_reason("disk I/O error at /Users/x/.devdy"),
+            RejectReason::ActionFailed
+        );
     }
 
     #[test]
@@ -1925,18 +2062,33 @@ mod tests {
         let over = "BUDGET_EXCEEDED: plan usage at 104% of the 5h limit";
         assert_eq!(turn_failure_reason(over), RejectReason::OverBudget);
         assert_eq!(RejectReason::OverBudget.as_str(), "over_budget");
-        assert_eq!(turn_failure_reason("empty message"), RejectReason::Malformed);
+        assert_eq!(
+            turn_failure_reason("empty message"),
+            RejectReason::Malformed
+        );
         // A message that raced its turn's end: retried by the Controller when it
         // just wasn't resolved in time; a resume refused for the budget is the
         // budget code; any other failed resume is the Host's.
-        assert_eq!(turn_failure_reason(crate::commands::runs::TURN_ENDED), RejectReason::InFlight);
+        assert_eq!(
+            turn_failure_reason(crate::commands::runs::TURN_ENDED),
+            RejectReason::InFlight
+        );
         let budget = format!("{} ({over})", crate::commands::runs::TURN_ENDED);
         assert_eq!(turn_failure_reason(&budget), RejectReason::OverBudget);
-        let other = format!("{} (This run has no captured session id)", crate::commands::runs::TURN_ENDED);
+        let other = format!(
+            "{} (This run has no captured session id)",
+            crate::commands::runs::TURN_ENDED
+        );
         assert_eq!(turn_failure_reason(&other), RejectReason::ActionFailed);
         // Queued for a session not reading yet: delivered, not refused.
-        assert_eq!(send_delivered(Err(crate::runs::stdin_writer::INPUT_QUEUED.to_string())), Ok(()));
-        assert_eq!(send_delivered(Err("run not active".into())), Err("run not active".to_string()));
+        assert_eq!(
+            send_delivered(Err(crate::runs::stdin_writer::INPUT_QUEUED.to_string())),
+            Ok(())
+        );
+        assert_eq!(
+            send_delivered(Err("run not active".into())),
+            Err("run not active".to_string())
+        );
         assert_eq!(send_delivered(Ok(())), Ok(()));
     }
 
@@ -1946,8 +2098,18 @@ mod tests {
             serde_json::json!({"code": code, "engine": engine, "message": msg}).to_string()
         };
         // Public engine codes must round-trip exactly.
-        for code in ["engine_missing", "engine_broken", "engine_installing", "engine_outdated", "engine_unsupported_platform"] {
-            let err = make(code, "claude", "some internal message that must not leave the host");
+        for code in [
+            "engine_missing",
+            "engine_broken",
+            "engine_installing",
+            "engine_outdated",
+            "engine_unsupported_platform",
+        ] {
+            let err = make(
+                code,
+                "claude",
+                "some internal message that must not leave the host",
+            );
             assert_eq!(
                 turn_failure_reason(&err),
                 RejectReason::Engine(code),
@@ -1958,30 +2120,50 @@ mod tests {
         }
         // Unknown engine_* codes fall back to action_failed (not malformed or the raw message).
         let unknown = make("engine_io", "claude", "disk error");
-        assert_eq!(turn_failure_reason(&unknown), RejectReason::Engine("action_failed"));
+        assert_eq!(
+            turn_failure_reason(&unknown),
+            RejectReason::Engine("action_failed")
+        );
         // Non-engine JSON does not match.
         let other = serde_json::json!({"code": "some_other_code", "message": "..."}).to_string();
         assert_eq!(turn_failure_reason(&other), RejectReason::Malformed);
         // Plain text does not match.
-        assert_eq!(turn_failure_reason("plain error message"), RejectReason::Malformed);
+        assert_eq!(
+            turn_failure_reason("plain error message"),
+            RejectReason::Malformed
+        );
     }
 
     #[test]
     fn only_an_explicit_true_overrides_the_budget() {
         let parse = |v: serde_json::Value| serde_json::from_value::<CmdPayload>(v).unwrap();
-        assert!(override_budget(&parse(serde_json::json!({"action": "start_run", "override_budget": true}))));
-        assert!(!override_budget(&parse(serde_json::json!({"action": "start_run", "override_budget": false}))));
-        assert!(!override_budget(&parse(serde_json::json!({"action": "start_run"}))));
+        assert!(override_budget(&parse(
+            serde_json::json!({"action": "start_run", "override_budget": true})
+        )));
+        assert!(!override_budget(&parse(
+            serde_json::json!({"action": "start_run", "override_budget": false})
+        )));
+        assert!(!override_budget(&parse(
+            serde_json::json!({"action": "start_run"})
+        )));
     }
 
     #[tokio::test]
     async fn protected_in_tree_counts_protected_workers() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().connect("sqlite::memory:").await.unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE runs (id TEXT PRIMARY KEY, conductor_run_id TEXT, protected INTEGER NOT NULL DEFAULT 0)")
             .execute(&pool)
             .await
             .unwrap();
-        for (id, parent, protected) in [("c", None, 0), ("w1", Some("c"), 0), ("w2", Some("c"), 1), ("solo", None, 0)] {
+        for (id, parent, protected) in [
+            ("c", None, 0),
+            ("w1", Some("c"), 0),
+            ("w2", Some("c"), 1),
+            ("solo", None, 0),
+        ] {
             sqlx::query("INSERT INTO runs (id, conductor_run_id, protected) VALUES (?, ?, ?)")
                 .bind(id)
                 .bind(parent)
@@ -1990,7 +2172,11 @@ mod tests {
                 .await
                 .unwrap();
         }
-        assert_eq!(protected_in_tree(&pool, "c").await.unwrap(), Some(1), "a protected worker blocks its session");
+        assert_eq!(
+            protected_in_tree(&pool, "c").await.unwrap(),
+            Some(1),
+            "a protected worker blocks its session"
+        );
         assert_eq!(protected_in_tree(&pool, "solo").await.unwrap(), Some(0));
         assert_eq!(protected_in_tree(&pool, "w1").await.unwrap(), Some(0));
         assert_eq!(protected_in_tree(&pool, "w2").await.unwrap(), Some(1));
@@ -2004,19 +2190,31 @@ mod tests {
         for tool in ["MCP", "AskUserQuestion", "ExitPlanMode"] {
             assert!(!remember_applies(tool, false), "{tool}");
         }
-        assert!(!remember_applies("gh", true), "broker prompts are once-only");
+        assert!(
+            !remember_applies("gh", true),
+            "broker prompts are once-only"
+        );
     }
 
     #[test]
     fn always_is_refused_where_it_does_not_apply() {
         assert!(!remember_refused(false, Some(("Bash", false))));
-        assert!(!remember_refused(false, Some(("mcp__devdy__notes_list", false))));
+        assert!(!remember_refused(
+            false,
+            Some(("mcp__devdy__notes_list", false))
+        ));
         for tool in ["MCP", "AskUserQuestion", "ExitPlanMode"] {
             assert!(remember_refused(false, Some((tool, false))), "{tool}");
         }
-        assert!(remember_refused(false, Some(("Bash", true))), "once-only pending prompt");
+        assert!(
+            remember_refused(false, Some(("Bash", true))),
+            "once-only pending prompt"
+        );
         assert!(remember_refused(true, None), "broker prompt");
-        assert!(!remember_refused(false, None), "unknown request is settled downstream");
+        assert!(
+            !remember_refused(false, None),
+            "unknown request is settled downstream"
+        );
     }
 
     #[test]
@@ -2034,7 +2232,14 @@ mod tests {
             att("IMAGE/GIF"),
             att("image/webp"),
         ])));
-        for bad in ["application/zip", "application/pdf", "image/svg+xml", "image/heic", "", "text/plain"] {
+        for bad in [
+            "application/zip",
+            "application/pdf",
+            "image/svg+xml",
+            "image/heic",
+            "",
+            "text/plain",
+        ] {
             assert!(!attachments_are_images(&Some(vec![att(bad)])), "{bad}");
         }
         assert!(
@@ -2051,7 +2256,10 @@ mod tests {
             tool_name: Some("Bash".into()),
         })
         .unwrap();
-        assert_eq!(v, serde_json::json!({ "request_id": "r1", "remember": "allow", "tool_name": "Bash" }));
+        assert_eq!(
+            v,
+            serde_json::json!({ "request_id": "r1", "remember": "allow", "tool_name": "Bash" })
+        );
         let once = serde_json::to_value(PermissionResolved {
             request_id: "r2".into(),
             remember: None,

@@ -53,7 +53,11 @@ pub async fn remote_push_set_away_only(
 /// Send the test notification to one device. `Err` carries a short reason
 /// (`not_found` when the push service no longer knows it — it is then removed).
 #[tauri::command]
-pub async fn remote_push_test(db: State<'_, Db>, state: State<'_, RemoteState>, id: String) -> Result<(), String> {
+pub async fn remote_push_test(
+    db: State<'_, Db>,
+    state: State<'_, RemoteState>,
+    id: String,
+) -> Result<(), String> {
     let sub = store::by_id(db.inner(), &id).await.ok_or("not_found")?;
     match super::send_test(&state.push, db.inner(), &sub).await {
         Outcome::Delivered => Ok(()),

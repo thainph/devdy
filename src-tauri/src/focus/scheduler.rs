@@ -138,7 +138,10 @@ fn line(kind: Kind, it: &SchedItem, now: NaiveDateTime, lang: &str) -> String {
     let v = vi(lang);
     match kind {
         Kind::StartBy => {
-            let due = it.effective_due.map(|d| due_label(d, now)).unwrap_or_default();
+            let due = it
+                .effective_due
+                .map(|d| due_label(d, now))
+                .unwrap_or_default();
             if v {
                 format!("Nên bắt đầu: {t} (~{}, hạn {due})", hm(it.estimate_min))
             } else {
@@ -237,7 +240,11 @@ pub fn decide(
     let missed = |at: NaiveDateTime| now - at > Duration::minutes(MISSED_AFTER_MIN);
     let mut out: Vec<Notice> = Vec::new();
     let mut push = |kind: Kind, todo_id: &str, fire_key: String, line: String| {
-        let k = (todo_id.to_string(), kind.as_str().to_string(), fire_key.clone());
+        let k = (
+            todo_id.to_string(),
+            kind.as_str().to_string(),
+            fire_key.clone(),
+        );
         if kind.enabled(settings) && !fired.contains(&k) {
             out.push(Notice {
                 kind,
@@ -271,19 +278,34 @@ pub fn decide(
                     (false, Some(f)) => format!("Today: {n} tasks · {m} overdue · start with: {f}"),
                     (false, None) => format!("Today: {n} tasks · {m} overdue"),
                 };
-                push(Kind::Morning, MORNING_ID, at.date().format("%Y-%m-%d").to_string(), body);
+                push(
+                    Kind::Morning,
+                    MORNING_ID,
+                    at.date().format("%Y-%m-%d").to_string(),
+                    body,
+                );
             }
         }
     }
 
     for it in &open {
         if let Some(r) = it.remind_at.filter(|r| *r <= now && !missed(*r)) {
-            push(Kind::Remind, &it.id, key(r), line(Kind::Remind, it, now, lang));
+            push(
+                Kind::Remind,
+                &it.id,
+                key(r),
+                line(Kind::Remind, it, now, lang),
+            );
         }
         let snoozed = it.bucket == Bucket::Snoozed;
         if let Some(due) = it.effective_due.filter(|d| !snoozed && *d <= now) {
             if overdue_due_now(due, now, &wh) {
-                push(Kind::Overdue, &it.id, key(due), line(Kind::Overdue, it, now, lang));
+                push(
+                    Kind::Overdue,
+                    &it.id,
+                    key(due),
+                    line(Kind::Overdue, it, now, lang),
+                );
             }
         }
         if !working {
@@ -294,17 +316,32 @@ pub fn decide(
             if due > now {
                 let soon = due - Duration::minutes(DUE_SOON_MIN);
                 if it.has_due_time && soon <= now && !missed(soon) {
-                    push(Kind::DueSoon, &it.id, fk.clone(), line(Kind::DueSoon, it, now, lang));
+                    push(
+                        Kind::DueSoon,
+                        &it.id,
+                        fk.clone(),
+                        line(Kind::DueSoon, it, now, lang),
+                    );
                 }
                 let start_now = it.start_by.is_some_and(|sb| sb <= now && !missed(sb));
                 if start_now && it.status == "todo" {
-                    push(Kind::StartBy, &it.id, fk, line(Kind::StartBy, it, now, lang));
+                    push(
+                        Kind::StartBy,
+                        &it.id,
+                        fk,
+                        line(Kind::StartBy, it, now, lang),
+                    );
                 }
             }
         }
         if let Some(s) = it.snoozed_until.filter(|s| *s <= now && !missed(*s)) {
             if it.in_top {
-                push(Kind::SnoozeEnd, &it.id, key(s), line(Kind::SnoozeEnd, it, now, lang));
+                push(
+                    Kind::SnoozeEnd,
+                    &it.id,
+                    key(s),
+                    line(Kind::SnoozeEnd, it, now, lang),
+                );
             }
         }
     }
@@ -319,7 +356,11 @@ pub fn compose(notices: &[Notice], lang: &str) -> Option<(String, String, Option
     let todo_of = |n: &Notice| (n.todo_id != MORNING_ID).then(|| n.todo_id.clone());
     if notices.len() == 1 {
         let title = if first.kind == Kind::Morning {
-            if vi(lang) { "Focus · Hôm nay" } else { "Focus · Today" }
+            if vi(lang) {
+                "Focus · Hôm nay"
+            } else {
+                "Focus · Today"
+            }
         } else {
             "Focus"
         };
@@ -334,7 +375,11 @@ pub fn compose(notices: &[Notice], lang: &str) -> Option<(String, String, Option
     // The morning summary leads; the rest in decision order.
     let mut sorted: Vec<&Notice> = notices.iter().collect();
     sorted.sort_by_key(|x| x.kind != Kind::Morning);
-    let mut lines: Vec<String> = sorted.iter().take(MAX_LINES).map(|x| x.line.clone()).collect();
+    let mut lines: Vec<String> = sorted
+        .iter()
+        .take(MAX_LINES)
+        .map(|x| x.line.clone())
+        .collect();
     if n > MAX_LINES {
         lines.push(if vi(lang) {
             format!("… và {} việc khác", n - MAX_LINES)
@@ -447,7 +492,9 @@ fn last_signature() -> &'static std::sync::Mutex<Option<String>> {
 
 /// Whether the table changed since the previous call (false on the first).
 pub fn signature_changed(sig: String) -> bool {
-    let Ok(mut last) = last_signature().lock() else { return false };
+    let Ok(mut last) = last_signature().lock() else {
+        return false;
+    };
     let changed = last.as_ref().is_some_and(|l| *l != sig);
     *last = Some(sig);
     changed
@@ -495,7 +542,13 @@ pub async fn tick(app: &tauri::AppHandle, db: &crate::db::Db) -> Result<usize, S
         })
         .collect();
     let lang = language(db).await;
-    let notices = decide(now.naive_local(), &settings, &items, &fired_set(db).await?, &lang);
+    let notices = decide(
+        now.naive_local(),
+        &settings,
+        &items,
+        &fired_set(db).await?,
+        &lang,
+    );
     let Some((title, body, open)) = compose(&notices, &lang) else {
         return Ok(0);
     };
@@ -563,12 +616,20 @@ mod tests {
     }
 
     fn kinds(n: &[Notice]) -> Vec<(&str, &str)> {
-        n.iter().map(|x| (x.kind.as_str(), x.todo_id.as_str())).collect()
+        n.iter()
+            .map(|x| (x.kind.as_str(), x.todo_id.as_str()))
+            .collect()
     }
 
     fn fired(n: &[Notice]) -> Fired {
         n.iter()
-            .map(|x| (x.todo_id.clone(), x.kind.as_str().to_string(), x.fire_key.clone()))
+            .map(|x| {
+                (
+                    x.todo_id.clone(),
+                    x.kind.as_str().to_string(),
+                    x.fire_key.clone(),
+                )
+            })
             .collect()
     }
 
@@ -582,25 +643,88 @@ mod tests {
     #[test]
     fn morning_once_per_working_day_and_late_same_day() {
         let items = vec![
-            SchedItem { bucket: Bucket::Overdue, in_top: true, ..item("a") },
-            SchedItem { bucket: Bucket::Later, ..item("b") },
+            SchedItem {
+                bucket: Bucket::Overdue,
+                in_top: true,
+                ..item("a")
+            },
+            SchedItem {
+                bucket: Bucket::Later,
+                ..item("b")
+            },
         ];
         // Before the morning time: nothing.
-        assert!(decide(at("2026-10-28 08:59"), &settings(), &items, &Fired::new(), "vi").is_empty());
-        let n = decide(at("2026-10-28 09:00"), &settings(), &items, &Fired::new(), "vi");
+        assert!(decide(
+            at("2026-10-28 08:59"),
+            &settings(),
+            &items,
+            &Fired::new(),
+            "vi"
+        )
+        .is_empty());
+        let n = decide(
+            at("2026-10-28 09:00"),
+            &settings(),
+            &items,
+            &Fired::new(),
+            "vi",
+        );
         assert_eq!(kinds(&n), vec![("morning", MORNING_ID)]);
         assert_eq!(n[0].fire_key, "2026-10-28");
-        assert_eq!(n[0].line, "Hôm nay 1 việc · 1 quá hạn · bắt đầu với: Task a");
+        assert_eq!(
+            n[0].line,
+            "Hôm nay 1 việc · 1 quá hạn · bắt đầu với: Task a"
+        );
         // Fired: not again today.
-        assert!(decide(at("2026-10-28 10:00"), &settings(), &items, &fired(&n), "vi").is_empty());
+        assert!(decide(
+            at("2026-10-28 10:00"),
+            &settings(),
+            &items,
+            &fired(&n),
+            "vi"
+        )
+        .is_empty());
         // Missed by the sleeping machine: still sent later that day (> 2 h).
-        let late = decide(at("2026-10-28 15:00"), &settings(), &items, &Fired::new(), "en");
-        assert_eq!(late[0].line, "Today: 1 tasks · 1 overdue · start with: Task a");
+        let late = decide(
+            at("2026-10-28 15:00"),
+            &settings(),
+            &items,
+            &Fired::new(),
+            "en",
+        );
+        assert_eq!(
+            late[0].line,
+            "Today: 1 tasks · 1 overdue · start with: Task a"
+        );
         // Weekend / after hours: no morning. No open todo: no morning.
-        assert!(decide(at("2026-10-31 10:00"), &settings(), &items, &Fired::new(), "vi").is_empty());
-        assert!(decide(at("2026-10-28 18:30"), &settings(), &items, &Fired::new(), "vi").is_empty());
-        let done = vec![SchedItem { bucket: Bucket::Done, ..item("a") }];
-        assert!(decide(at("2026-10-28 10:00"), &settings(), &done, &Fired::new(), "vi").is_empty());
+        assert!(decide(
+            at("2026-10-31 10:00"),
+            &settings(),
+            &items,
+            &Fired::new(),
+            "vi"
+        )
+        .is_empty());
+        assert!(decide(
+            at("2026-10-28 18:30"),
+            &settings(),
+            &items,
+            &Fired::new(),
+            "vi"
+        )
+        .is_empty());
+        let done = vec![SchedItem {
+            bucket: Bucket::Done,
+            ..item("a")
+        }];
+        assert!(decide(
+            at("2026-10-28 10:00"),
+            &settings(),
+            &done,
+            &Fired::new(),
+            "vi"
+        )
+        .is_empty());
     }
 
     #[test]
@@ -613,24 +737,73 @@ mod tests {
             ..item("a")
         };
         let s = quiet();
-        assert!(decide(at("2026-10-28 15:44"), &s, std::slice::from_ref(&it), &Fired::new(), "vi").is_empty());
-        let n = decide(at("2026-10-28 15:45"), &s, std::slice::from_ref(&it), &Fired::new(), "vi");
+        assert!(decide(
+            at("2026-10-28 15:44"),
+            &s,
+            std::slice::from_ref(&it),
+            &Fired::new(),
+            "vi"
+        )
+        .is_empty());
+        let n = decide(
+            at("2026-10-28 15:45"),
+            &s,
+            std::slice::from_ref(&it),
+            &Fired::new(),
+            "vi",
+        );
         assert_eq!(kinds(&n), vec![("start_by", "a")]);
         assert_eq!(n[0].line, "Nên bắt đầu: Task a (~1h, hạn 17:00)");
         assert_eq!(n[0].fire_key, "2026-10-28T17:00");
         let f = fired(&n);
-        assert!(decide(at("2026-10-28 16:00"), &s, std::slice::from_ref(&it), &f, "vi").is_empty());
-        let n = decide(at("2026-10-28 16:30"), &s, std::slice::from_ref(&it), &f, "en");
+        assert!(decide(
+            at("2026-10-28 16:00"),
+            &s,
+            std::slice::from_ref(&it),
+            &f,
+            "vi"
+        )
+        .is_empty());
+        let n = decide(
+            at("2026-10-28 16:30"),
+            &s,
+            std::slice::from_ref(&it),
+            &f,
+            "en",
+        );
         assert_eq!(kinds(&n), vec![("due_soon", "a")]);
         assert_eq!(n[0].line, "30 min left: Task a");
-        let overdue = decide(at("2026-10-28 17:00"), &s, std::slice::from_ref(&it), &f, "en");
+        let overdue = decide(
+            at("2026-10-28 17:00"),
+            &s,
+            std::slice::from_ref(&it),
+            &f,
+            "en",
+        );
         assert_eq!(kinds(&overdue), vec![("overdue", "a")]);
         let f = fired(&overdue);
-        assert!(decide(at("2026-10-28 17:10"), &s, std::slice::from_ref(&it), &f, "en").is_empty());
+        assert!(decide(
+            at("2026-10-28 17:10"),
+            &s,
+            std::slice::from_ref(&it),
+            &f,
+            "en"
+        )
+        .is_empty());
         // Overdue only "just after": skipped once more than 2 h late.
-        assert!(decide(at("2026-10-28 19:01"), &s, std::slice::from_ref(&it), &Fired::new(), "en").is_empty());
+        assert!(decide(
+            at("2026-10-28 19:01"),
+            &s,
+            std::slice::from_ref(&it),
+            &Fired::new(),
+            "en"
+        )
+        .is_empty());
         // A moved deadline is a new fire_key: may remind again.
-        let moved = SchedItem { effective_due: Some(at("2026-10-28 17:30")), ..it };
+        let moved = SchedItem {
+            effective_due: Some(at("2026-10-28 17:30")),
+            ..it
+        };
         let n = decide(at("2026-10-28 17:30"), &s, &[moved], &f, "en");
         assert_eq!(kinds(&n), vec![("overdue", "a")]);
     }
@@ -639,7 +812,10 @@ mod tests {
     fn overdue_fires_for_date_only_and_off_hours_deadlines() {
         let s = quiet();
         // Date-only: due at the end of work (18:00).
-        let it = SchedItem { effective_due: Some(at("2026-10-28 18:00")), ..item("a") };
+        let it = SchedItem {
+            effective_due: Some(at("2026-10-28 18:00")),
+            ..item("a")
+        };
         let tick = |now: &str, f: &Fired| decide(at(now), &s, std::slice::from_ref(&it), f, "en");
         assert!(tick("2026-10-28 17:59", &Fired::new()).is_empty());
         let n = tick("2026-10-28 18:00", &Fired::new());
@@ -649,19 +825,39 @@ mod tests {
         assert!(tick("2026-10-29 09:00", &f).is_empty(), "sent once");
         // Missed at 18:00 (machine asleep): late evening stays quiet, the
         // next working morning reports it once, within 2 h.
-        assert_eq!(kinds(&tick("2026-10-28 18:01", &Fired::new())), vec![("overdue", "a")]);
+        assert_eq!(
+            kinds(&tick("2026-10-28 18:01", &Fired::new())),
+            vec![("overdue", "a")]
+        );
         assert!(tick("2026-10-28 22:00", &Fired::new()).is_empty());
-        assert_eq!(kinds(&tick("2026-10-29 09:00", &Fired::new())), vec![("overdue", "a")]);
+        assert_eq!(
+            kinds(&tick("2026-10-29 09:00", &Fired::new())),
+            vec![("overdue", "a")]
+        );
         assert!(tick("2026-10-29 11:01", &Fired::new()).is_empty());
         // An evening deadline waits for the next working morning (Fri 20:00 → Mon).
-        let eve = SchedItem { effective_due: Some(at("2026-10-30 20:00")), has_due_time: true, ..item("b") };
+        let eve = SchedItem {
+            effective_due: Some(at("2026-10-30 20:00")),
+            has_due_time: true,
+            ..item("b")
+        };
         let tick = |now: &str| decide(at(now), &s, std::slice::from_ref(&eve), &Fired::new(), "en");
         assert!(tick("2026-10-30 20:00").is_empty());
         assert!(tick("2026-10-31 10:00").is_empty());
         assert_eq!(kinds(&tick("2026-11-02 09:00")), vec![("overdue", "b")]);
         // Before work starts: reported at 09:00.
-        let early = SchedItem { effective_due: Some(at("2026-10-28 08:00")), has_due_time: true, ..item("c") };
-        let n = decide(at("2026-10-28 09:00"), &s, std::slice::from_ref(&early), &Fired::new(), "en");
+        let early = SchedItem {
+            effective_due: Some(at("2026-10-28 08:00")),
+            has_due_time: true,
+            ..item("c")
+        };
+        let n = decide(
+            at("2026-10-28 09:00"),
+            &s,
+            std::slice::from_ref(&early),
+            &Fired::new(),
+            "en",
+        );
         assert_eq!(kinds(&n), vec![("overdue", "c")]);
     }
 
@@ -699,10 +895,22 @@ mod tests {
     #[test]
     fn next_work_start_skips_nights_and_weekends() {
         let wh = WorkHours::default();
-        assert_eq!(next_work_start(at("2026-10-28 10:00"), &wh), Some(at("2026-10-28 10:00")));
-        assert_eq!(next_work_start(at("2026-10-28 18:00"), &wh), Some(at("2026-10-29 09:00")));
-        assert_eq!(next_work_start(at("2026-10-28 07:00"), &wh), Some(at("2026-10-28 09:00")));
-        assert_eq!(next_work_start(at("2026-10-30 19:00"), &wh), Some(at("2026-11-02 09:00")));
+        assert_eq!(
+            next_work_start(at("2026-10-28 10:00"), &wh),
+            Some(at("2026-10-28 10:00"))
+        );
+        assert_eq!(
+            next_work_start(at("2026-10-28 18:00"), &wh),
+            Some(at("2026-10-29 09:00"))
+        );
+        assert_eq!(
+            next_work_start(at("2026-10-28 07:00"), &wh),
+            Some(at("2026-10-28 09:00"))
+        );
+        assert_eq!(
+            next_work_start(at("2026-10-30 19:00"), &wh),
+            Some(at("2026-11-02 09:00"))
+        );
     }
 
     #[test]
@@ -740,10 +948,19 @@ mod tests {
             in_top: true,
             ..item("a")
         };
-        let n = decide(at("2026-10-28 14:01"), &s, std::slice::from_ref(&back), &Fired::new(), "vi");
+        let n = decide(
+            at("2026-10-28 14:01"),
+            &s,
+            std::slice::from_ref(&back),
+            &Fired::new(),
+            "vi",
+        );
         assert_eq!(kinds(&n), vec![("snooze_end", "a")]);
         assert_eq!(n[0].line, "Quay lại: Task a");
-        let not_top = SchedItem { in_top: false, ..back };
+        let not_top = SchedItem {
+            in_top: false,
+            ..back
+        };
         assert!(decide(at("2026-10-28 14:01"), &s, &[not_top], &Fired::new(), "vi").is_empty());
     }
 
@@ -758,7 +975,13 @@ mod tests {
             ..item("a")
         };
         // Saturday: overdue / due_soon / start_by are held back.
-        let n = decide(at("2026-10-31 10:00"), &s, std::slice::from_ref(&it), &Fired::new(), "en");
+        let n = decide(
+            at("2026-10-31 10:00"),
+            &s,
+            std::slice::from_ref(&it),
+            &Fired::new(),
+            "en",
+        );
         assert_eq!(kinds(&n), vec![("remind", "a")]);
         assert_eq!(n[0].fire_key, "2026-10-31T09:50");
         // A remind missed by more than 2 h is dropped.
@@ -767,10 +990,20 @@ mod tests {
 
     #[test]
     fn master_switch_and_kind_switches() {
-        let it = SchedItem { remind_at: Some(at("2026-10-28 10:00")), ..item("a") };
+        let it = SchedItem {
+            remind_at: Some(at("2026-10-28 10:00")),
+            ..item("a")
+        };
         let mut s = quiet();
         s.notify_enabled = false;
-        assert!(decide(at("2026-10-28 10:00"), &s, std::slice::from_ref(&it), &Fired::new(), "en").is_empty());
+        assert!(decide(
+            at("2026-10-28 10:00"),
+            &s,
+            std::slice::from_ref(&it),
+            &Fired::new(),
+            "en"
+        )
+        .is_empty());
         let mut s = quiet();
         s.notify_kinds.remind = false;
         assert!(decide(at("2026-10-28 10:00"), &s, &[it], &Fired::new(), "en").is_empty());
@@ -795,9 +1028,16 @@ mod tests {
             fire_key: "d".into(),
             line: "Today: 2 tasks".into(),
         };
-        assert_eq!(compose(std::slice::from_ref(&morning), "vi").unwrap().2, None);
+        assert_eq!(
+            compose(std::slice::from_ref(&morning), "vi").unwrap().2,
+            None
+        );
         let many: Vec<Notice> = (0..6)
-            .map(|i| Notice { todo_id: format!("t{i}"), line: format!("L{i}"), ..one.clone() })
+            .map(|i| Notice {
+                todo_id: format!("t{i}"),
+                line: format!("L{i}"),
+                ..one.clone()
+            })
             .chain([morning])
             .collect();
         let (title, body, open) = compose(&many, "vi").unwrap();

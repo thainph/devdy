@@ -168,22 +168,30 @@ async fn accounts(db: &Db) -> Result<Vec<(String, String, Option<String>)>, Stri
             .await
             .map_err(db_err)?;
     if rows.is_empty() {
-        return Ok(vec![(CLI_ACCOUNT_ID.into(), CLI_ACCOUNT_LABEL.into(), None)]);
+        return Ok(vec![(
+            CLI_ACCOUNT_ID.into(),
+            CLI_ACCOUNT_LABEL.into(),
+            None,
+        )]);
     }
-    Ok(rows.into_iter().map(|(id, label, dir)| (id, label, Some(dir))).collect())
+    Ok(rows
+        .into_iter()
+        .map(|(id, label, dir)| (id, label, Some(dir)))
+        .collect())
 }
 
 /// Per connector, the status on every current account (`unknown` when never seen).
 async fn statuses(db: &Db) -> Result<impl Fn(&str) -> Vec<ConnectorAccountStatus>, String> {
     let accounts = accounts(db).await?;
-    let known: HashMap<(String, String), String> =
-        sqlx::query_as::<_, (String, String, String)>("SELECT connector_id, account_id, status FROM claude_connector_accounts")
-            .fetch_all(db)
-            .await
-            .map_err(db_err)?
-            .into_iter()
-            .map(|(c, a, s)| ((c, a), s))
-            .collect();
+    let known: HashMap<(String, String), String> = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT connector_id, account_id, status FROM claude_connector_accounts",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(db_err)?
+    .into_iter()
+    .map(|(c, a, s)| ((c, a), s))
+    .collect();
     Ok(move |connector: &str| {
         accounts
             .iter()
@@ -210,14 +218,17 @@ fn access_of(raw: &str) -> Access {
 
 async fn list(db: &Db) -> Result<ClaudeConnectorList, String> {
     let accounts_of = statuses(db).await?;
-    let rows = sqlx::query("SELECT id, name, access, tools FROM claude_connectors ORDER BY name COLLATE NOCASE, id")
-        .fetch_all(db)
-        .await
-        .map_err(db_err)?;
-    let refreshed_at = sqlx::query_scalar("SELECT MAX(refreshed_at) FROM claude_connector_refreshes")
-        .fetch_one(db)
-        .await
-        .map_err(db_err)?;
+    let rows = sqlx::query(
+        "SELECT id, name, access, tools FROM claude_connectors ORDER BY name COLLATE NOCASE, id",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(db_err)?;
+    let refreshed_at =
+        sqlx::query_scalar("SELECT MAX(refreshed_at) FROM claude_connector_refreshes")
+            .fetch_one(db)
+            .await
+            .map_err(db_err)?;
     Ok(ClaudeConnectorList {
         connectors: rows
             .iter()
@@ -275,7 +286,12 @@ const CONNECTED: &str = "EXISTS (SELECT 1 FROM claude_connector_accounts a \
 
 /// Refuse to raise a connector's level while no account is connected to it.
 /// Lowering it always works.
-async fn check_raise(db: &Db, id: &str, project_id: Option<&str>, access: Access) -> Result<(), String> {
+async fn check_raise(
+    db: &Db,
+    id: &str,
+    project_id: Option<&str>,
+    access: Access,
+) -> Result<(), String> {
     let row = sqlx::query(&format!(
         "SELECT COALESCE(p.access, c.access) AS level, {CONNECTED} AS connected \
          FROM claude_connectors c \
@@ -310,23 +326,36 @@ async fn set_access(db: &Db, id: &str, access: &str) -> Result<(), String> {
 /// connector left on would come back to life once its account reconnects.
 async fn set_all_access(db: &Db, access: &str) -> Result<(), String> {
     let access = Access::from_input(access)?;
-    let scope = if access == Access::Off { "1" } else { CONNECTED };
-    sqlx::query(&format!("UPDATE claude_connectors AS c SET access = ? WHERE {scope}"))
-        .bind(access.as_str())
-        .execute(db)
-        .await
-        .map_err(db_err)?;
+    let scope = if access == Access::Off {
+        "1"
+    } else {
+        CONNECTED
+    };
+    sqlx::query(&format!(
+        "UPDATE claude_connectors AS c SET access = ? WHERE {scope}"
+    ))
+    .bind(access.as_str())
+    .execute(db)
+    .await
+    .map_err(db_err)?;
     Ok(())
 }
 
-async fn set_project_access(db: &Db, project_id: &str, id: &str, access: Option<&str>) -> Result<(), String> {
+async fn set_project_access(
+    db: &Db,
+    project_id: &str,
+    id: &str,
+    access: Option<&str>,
+) -> Result<(), String> {
     let Some(access) = access else {
-        sqlx::query("DELETE FROM project_claude_connectors WHERE project_id = ? AND connector_id = ?")
-            .bind(project_id)
-            .bind(id)
-            .execute(db)
-            .await
-            .map_err(db_err)?;
+        sqlx::query(
+            "DELETE FROM project_claude_connectors WHERE project_id = ? AND connector_id = ?",
+        )
+        .bind(project_id)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(db_err)?;
         return Ok(());
     };
     let access = Access::from_input(access)?;
@@ -378,7 +407,8 @@ pub async fn run_connectors(db: &Db, project_id: &str, strict: bool) -> Option<S
             let (read, other): (Vec<_>, Vec<_>) = parse_tools(r.get("tools"))
                 .into_iter()
                 .partition(|t| t.read_only && !t.destructive);
-            let names = |tools: Vec<ConnectorTool>| tools.into_iter().map(|t| t.name).collect::<Vec<_>>();
+            let names =
+                |tools: Vec<ConnectorTool>| tools.into_iter().map(|t| t.name).collect::<Vec<_>>();
             Some(serde_json::json!({
                 "id": r.get::<String, _>("id"),
                 "name": r.get::<String, _>("name"),
@@ -447,7 +477,11 @@ fn next_report(
     let now: Vec<Unavailable> = seen
         .iter()
         .filter_map(|s| match s.reason() {
-            Some(reason) => Some(Unavailable { id: s.id.clone(), name: s.name.clone(), reason }),
+            Some(reason) => Some(Unavailable {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                reason,
+            }),
             None if s.status == "pending" => before.iter().find(|u| u.id == s.id).cloned(),
             None => None,
         })
@@ -461,7 +495,9 @@ fn next_report(
 /// Record what a run saw on its account.
 async fn record_run_status(db: &Db, account_id: &str, seen: &[RunStatus]) {
     for s in seen {
-        let Some(status) = stored_status(&s.status) else { continue };
+        let Some(status) = stored_status(&s.status) else {
+            continue;
+        };
         // Guarded like a refresh: the connector or the account may be gone.
         let _ = sqlx::query(
             "INSERT INTO claude_connector_accounts (connector_id, account_id, status, checked_at) \
@@ -480,7 +516,13 @@ async fn record_run_status(db: &Db, account_id: &str, seen: &[RunStatus]) {
 }
 
 /// A run reported how its connectors really are (`_devdy_connectors`).
-pub async fn on_run_status(app: &AppHandle, db: &Db, run_id: &str, account_id: Option<&str>, line: &Value) {
+pub async fn on_run_status(
+    app: &AppHandle,
+    db: &Db,
+    run_id: &str,
+    account_id: Option<&str>,
+    line: &Value,
+) {
     let seen: Vec<RunStatus> = line
         .get("connectors")
         .and_then(|c| serde_json::from_value(c.clone()).ok())
@@ -497,7 +539,11 @@ pub async fn on_run_without(app: &AppHandle, db: &Db, run_id: &str) {
 }
 
 async fn report(app: &AppHandle, db: &Db, run_id: &str, account_id: &str, seen: &[RunStatus]) {
-    let next = next_report(&mut REPORTED.lock().unwrap_or_else(|e| e.into_inner()), run_id, seen);
+    let next = next_report(
+        &mut REPORTED.lock().unwrap_or_else(|e| e.into_inner()),
+        run_id,
+        seen,
+    );
     let Some(unavailable) = next else { return };
     let label = sqlx::query_scalar::<_, String>("SELECT label FROM claude_accounts WHERE id = ?")
         .bind(account_id)
@@ -521,7 +567,10 @@ async fn report(app: &AppHandle, db: &Db, run_id: &str, account_id: &str, seen: 
 
 /// Ask the CLI logged in at `config_dir` for its connectors, through the same
 /// sidecar, node and claude a run uses. No model turn.
-async fn probe(launch: SidecarLaunch, config_dir: Option<String>) -> Result<Vec<Found>, &'static str> {
+async fn probe(
+    launch: SidecarLaunch,
+    config_dir: Option<String>,
+) -> Result<Vec<Found>, &'static str> {
     let cwd = std::env::temp_dir();
     let mut cmd = launch.command();
     cmd.current_dir(&cwd);
@@ -542,11 +591,16 @@ async fn probe(launch: SidecarLaunch, config_dir: Option<String>) -> Result<Vec<
         let mut stdin = child.stdin.take().ok_or("stdin")?;
         let stdout = child.stdout.take().ok_or("stdout")?;
         let req = serde_json::json!({ "type": "list_connectors", "options": { "cwd": cwd.to_string_lossy() } });
-        stdin.write_all(format!("{req}\n").as_bytes()).await.map_err(|_| "write")?;
+        stdin
+            .write_all(format!("{req}\n").as_bytes())
+            .await
+            .map_err(|_| "write")?;
         stdin.flush().await.map_err(|_| "write")?;
         let mut lines = BufReader::new(stdout).lines();
         while let Some(line) = lines.next_line().await.map_err(|_| "read")? {
-            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
             match v.get("type").and_then(|t| t.as_str()) {
                 Some("_devdy_connector_list") => {
                     let found: Vec<Found> = v
@@ -562,7 +616,9 @@ async fn probe(launch: SidecarLaunch, config_dir: Option<String>) -> Result<Vec<
         }
         Err("closed")
     };
-    let result = tokio::time::timeout(PROBE_TIMEOUT, answer).await.unwrap_or(Err("timeout"));
+    let result = tokio::time::timeout(PROBE_TIMEOUT, answer)
+        .await
+        .unwrap_or(Err("timeout"));
     // The CLI runs in the sidecar's group: take the whole group down.
     if let Some(pid) = child.id() {
         crate::runs::sidecar::kill_process_group(pid);
@@ -596,7 +652,13 @@ async fn store(db: &Db, answers: &[(String, Option<Vec<Found>>)]) -> Result<(), 
         .await?
         .into_iter()
         .collect();
-    let is_current = |id: &str| if id.is_empty() { managed.is_empty() } else { managed.contains(id) };
+    let is_current = |id: &str| {
+        if id.is_empty() {
+            managed.is_empty()
+        } else {
+            managed.contains(id)
+        }
+    };
 
     let mut tools: HashMap<&str, BTreeMap<String, ConnectorTool>> = HashMap::new();
     // Connectors some account gave no verdict on (still connecting).
@@ -668,13 +730,15 @@ async fn store(db: &Db, answers: &[(String, Option<Vec<Found>>)]) -> Result<(), 
     }
     for (id, mut tools) in tools {
         if !complete || undecided.contains(id) {
-            let stored: String = sqlx::query_scalar("SELECT tools FROM claude_connectors WHERE id = ?")
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await?;
+            let stored: String =
+                sqlx::query_scalar("SELECT tools FROM claude_connectors WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?;
             merge_tools(&mut tools, &parse_tools(&stored));
         }
-        let json = serde_json::to_string(&tools.into_values().collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into());
+        let json = serde_json::to_string(&tools.into_values().collect::<Vec<_>>())
+            .unwrap_or_else(|_| "[]".into());
         sqlx::query("UPDATE claude_connectors SET tools = ? WHERE id = ?")
             .bind(json)
             .bind(id)
@@ -684,7 +748,9 @@ async fn store(db: &Db, answers: &[(String, Option<Vec<Found>>)]) -> Result<(), 
     // The CLI login's rows are stale once managed accounts exist.
     if !managed.is_empty() {
         for table in ["claude_connector_accounts", "claude_connector_refreshes"] {
-            sqlx::query(&format!("DELETE FROM {table} WHERE account_id = ''")).execute(&mut *tx).await?;
+            sqlx::query(&format!("DELETE FROM {table} WHERE account_id = ''"))
+                .execute(&mut *tx)
+                .await?;
         }
     }
     // A connector no account has any more goes away only if the user never chose
@@ -710,11 +776,12 @@ static LAST_AUTO: AtomicI64 = AtomicI64::new(0);
 /// rows; only all of them failing is an error.
 async fn refresh(app: &AppHandle, db: &Db) -> Result<(), String> {
     let _one = REFRESHING.lock().await;
-    let sidecar_path = sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'sidecar_path'")
-        .fetch_optional(db)
-        .await
-        .map_err(db_err)?
-        .unwrap_or_default();
+    let sidecar_path =
+        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'sidecar_path'")
+            .fetch_optional(db)
+            .await
+            .map_err(db_err)?
+            .unwrap_or_default();
     // A missing engine keeps its own `{ code, engine, message }`.
     let launch = resolve_sidecar(app, Engine::Claude, &sidecar_path)?;
     let mut answers: Vec<(String, Option<Vec<Found>>)> = Vec::new();
@@ -737,20 +804,25 @@ async fn refresh(app: &AppHandle, db: &Db) -> Result<(), String> {
     if answers.iter().all(|(_, found)| found.is_none()) {
         return Err(ERR_REFRESH_FAILED.into());
     }
-    store(db, &answers).await.map_err(|_| ERR_REFRESH_FAILED.to_string())?;
+    store(db, &answers)
+        .await
+        .map_err(|_| ERR_REFRESH_FAILED.to_string())?;
     let _ = app.emit(CHANGED_EVENT, ());
     Ok(())
 }
 
 /// Whether some current account was never asked, or too long ago.
 async fn is_stale(db: &Db, now: chrono::DateTime<chrono::Utc>) -> bool {
-    let Ok(accounts) = accounts(db).await else { return false };
-    let seen: HashMap<String, String> = sqlx::query_as("SELECT account_id, refreshed_at FROM claude_connector_refreshes")
-        .fetch_all(db)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
+    let Ok(accounts) = accounts(db).await else {
+        return false;
+    };
+    let seen: HashMap<String, String> =
+        sqlx::query_as("SELECT account_id, refreshed_at FROM claude_connector_refreshes")
+            .fetch_all(db)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
     accounts.iter().any(|(id, _, _)| {
         seen.get(id)
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
@@ -769,7 +841,9 @@ pub fn refresh_if_stale(app: &AppHandle, db: &Db) {
         }
         let last = LAST_AUTO.load(Ordering::SeqCst);
         if now.timestamp() - last < AUTO_GAP_SECS
-            || LAST_AUTO.compare_exchange(last, now.timestamp(), Ordering::SeqCst, Ordering::SeqCst).is_err()
+            || LAST_AUTO
+                .compare_exchange(last, now.timestamp(), Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
         {
             return;
         }
@@ -780,25 +854,38 @@ pub fn refresh_if_stale(app: &AppHandle, db: &Db) {
 // ---- Commands --------------------------------------------------------------
 
 #[tauri::command]
-pub async fn list_claude_connectors(app: AppHandle, db: State<'_, Db>) -> Result<ClaudeConnectorList, String> {
+pub async fn list_claude_connectors(
+    app: AppHandle,
+    db: State<'_, Db>,
+) -> Result<ClaudeConnectorList, String> {
     refresh_if_stale(&app, db.inner());
     list(db.inner()).await
 }
 
 #[tauri::command]
-pub async fn refresh_claude_connectors(app: AppHandle, db: State<'_, Db>) -> Result<ClaudeConnectorList, String> {
+pub async fn refresh_claude_connectors(
+    app: AppHandle,
+    db: State<'_, Db>,
+) -> Result<ClaudeConnectorList, String> {
     refresh(&app, db.inner()).await?;
     list(db.inner()).await
 }
 
 #[tauri::command]
-pub async fn set_claude_connector_access(db: State<'_, Db>, id: String, access: String) -> Result<(), String> {
+pub async fn set_claude_connector_access(
+    db: State<'_, Db>,
+    id: String,
+    access: String,
+) -> Result<(), String> {
     let _sync = crate::sync_freeze::shared().await?;
     set_access(db.inner(), &id, &access).await
 }
 
 #[tauri::command]
-pub async fn set_all_claude_connectors_access(db: State<'_, Db>, access: String) -> Result<(), String> {
+pub async fn set_all_claude_connectors_access(
+    db: State<'_, Db>,
+    access: String,
+) -> Result<(), String> {
     let _sync = crate::sync_freeze::shared().await?;
     set_all_access(db.inner(), &access).await
 }
@@ -854,7 +941,11 @@ mod tests {
     }
 
     fn tool(name: &str, read_only: bool) -> ConnectorTool {
-        ConnectorTool { name: name.into(), read_only, destructive: false }
+        ConnectorTool {
+            name: name.into(),
+            read_only,
+            destructive: false,
+        }
     }
 
     fn found(id: &str, status: &str) -> Found {
@@ -863,7 +954,11 @@ mod tests {
             name: format!("N {id}"),
             url: format!("https://example.test/{id}"),
             status: status.into(),
-            tools: if status == "connected" { vec![tool("create", false), tool("read", true)] } else { vec![] },
+            tools: if status == "connected" {
+                vec![tool("create", false), tool("read", true)]
+            } else {
+                vec![]
+            },
         }
     }
 
@@ -873,32 +968,66 @@ mod tests {
 
     /// `{ id: access }` of what a run of `project` would load.
     async fn levels(db: &Db, project: &str) -> BTreeMap<String, String> {
-        let Some(raw) = run_connectors(db, project, true).await else { return BTreeMap::new() };
+        let Some(raw) = run_connectors(db, project, true).await else {
+            return BTreeMap::new();
+        };
         let list: Vec<Value> = serde_json::from_str(&raw).unwrap();
         list.iter()
-            .map(|c| (c["id"].as_str().unwrap().into(), c["access"].as_str().unwrap().into()))
+            .map(|c| {
+                (
+                    c["id"].as_str().unwrap().into(),
+                    c["access"].as_str().unwrap().into(),
+                )
+            })
             .collect()
     }
 
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
     }
 
     async fn count(db: &Db, table: &str) -> i64 {
-        sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}")).fetch_one(db).await.unwrap()
+        sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(db)
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
     async fn levels_start_off_and_a_project_overrides_the_default() {
         let db = db().await;
-        store_one(&db, "", vec![found("a", "connected"), found("b", "connected")]).await;
-        assert_eq!(run_connectors(&db, "p1", true).await, None, "everything starts off");
+        store_one(
+            &db,
+            "",
+            vec![found("a", "connected"), found("b", "connected")],
+        )
+        .await;
+        assert_eq!(
+            run_connectors(&db, "p1", true).await,
+            None,
+            "everything starts off"
+        );
 
         set_access(&db, "a", "read").await.unwrap();
-        set_project_access(&db, "p1", "a", Some("off")).await.unwrap();
-        set_project_access(&db, "p1", "b", Some("full")).await.unwrap();
-        assert_eq!(levels(&db, "p1").await, map(&[("b", "full")]), "`off` is an override too");
-        assert_eq!(levels(&db, "p2").await, map(&[("a", "read")]), "no row follows the default");
+        set_project_access(&db, "p1", "a", Some("off"))
+            .await
+            .unwrap();
+        set_project_access(&db, "p1", "b", Some("full"))
+            .await
+            .unwrap();
+        assert_eq!(
+            levels(&db, "p1").await,
+            map(&[("b", "full")]),
+            "`off` is an override too"
+        );
+        assert_eq!(
+            levels(&db, "p2").await,
+            map(&[("a", "read")]),
+            "no row follows the default"
+        );
 
         let listed = list_for_project(&db, "p1").await.unwrap();
         assert_eq!(listed[0].default_access, Access::Read);
@@ -906,10 +1035,22 @@ mod tests {
         assert_eq!(serde_json::to_value(&listed[0]).unwrap()["override"], "off");
 
         set_project_access(&db, "p1", "a", None).await.unwrap();
-        assert_eq!(levels(&db, "p1").await, map(&[("a", "read"), ("b", "full")]));
+        assert_eq!(
+            levels(&db, "p1").await,
+            map(&[("a", "read"), ("b", "full")])
+        );
 
         // A refresh never touches levels; a connector new to it is off.
-        store_one(&db, "", vec![found("a", "connected"), found("b", "connected"), found("c", "connected")]).await;
+        store_one(
+            &db,
+            "",
+            vec![
+                found("a", "connected"),
+                found("b", "connected"),
+                found("c", "connected"),
+            ],
+        )
+        .await;
         assert_eq!(levels(&db, "p2").await, map(&[("a", "read")]));
     }
 
@@ -925,10 +1066,15 @@ mod tests {
     async fn a_run_gets_only_tools_marked_read_only_as_read_tools() {
         let db = db().await;
         let mut f = found("a", "connected");
-        f.tools.push(ConnectorTool { name: "odd".into(), read_only: true, destructive: true });
+        f.tools.push(ConnectorTool {
+            name: "odd".into(),
+            read_only: true,
+            destructive: true,
+        });
         store_one(&db, "", vec![f]).await;
         set_access(&db, "a", "read").await.unwrap();
-        let list: Value = serde_json::from_str(&run_connectors(&db, "p1", true).await.unwrap()).unwrap();
+        let list: Value =
+            serde_json::from_str(&run_connectors(&db, "p1", true).await.unwrap()).unwrap();
         assert_eq!(list[0]["read_tools"], serde_json::json!(["read"]));
         assert_eq!(list[0]["other_tools"], serde_json::json!(["create", "odd"]));
         assert_eq!(list[0]["name"], "N a");
@@ -937,31 +1083,84 @@ mod tests {
     #[tokio::test]
     async fn setters_validate_and_refuse_to_raise_a_disconnected_connector() {
         let db = db().await;
-        store_one(&db, "", vec![found("a", "needs-auth"), found("b", "connected")]).await;
-        assert_eq!(set_access(&db, "a", "write").await.unwrap_err(), ERR_ACCESS_INVALID);
-        assert_eq!(set_access(&db, "nope", "read").await.unwrap_err(), ERR_NOT_FOUND);
-        assert_eq!(set_access(&db, "a", "read").await.unwrap_err(), ERR_NOT_CONNECTED);
-        assert_eq!(set_project_access(&db, "p1", "a", Some("read")).await.unwrap_err(), ERR_NOT_CONNECTED);
+        store_one(
+            &db,
+            "",
+            vec![found("a", "needs-auth"), found("b", "connected")],
+        )
+        .await;
+        assert_eq!(
+            set_access(&db, "a", "write").await.unwrap_err(),
+            ERR_ACCESS_INVALID
+        );
+        assert_eq!(
+            set_access(&db, "nope", "read").await.unwrap_err(),
+            ERR_NOT_FOUND
+        );
+        assert_eq!(
+            set_access(&db, "a", "read").await.unwrap_err(),
+            ERR_NOT_CONNECTED
+        );
+        assert_eq!(
+            set_project_access(&db, "p1", "a", Some("read"))
+                .await
+                .unwrap_err(),
+            ERR_NOT_CONNECTED
+        );
         set_access(&db, "a", "off").await.unwrap();
 
         // Lowering works after the connection is lost.
         set_access(&db, "b", "full").await.unwrap();
-        store_one(&db, "", vec![found("a", "needs-auth"), found("b", "needs-auth")]).await;
+        store_one(
+            &db,
+            "",
+            vec![found("a", "needs-auth"), found("b", "needs-auth")],
+        )
+        .await;
         set_access(&db, "b", "read").await.unwrap();
-        assert_eq!(set_access(&db, "b", "full").await.unwrap_err(), ERR_NOT_CONNECTED);
-        set_project_access(&db, "p1", "b", Some("off")).await.unwrap();
+        assert_eq!(
+            set_access(&db, "b", "full").await.unwrap_err(),
+            ERR_NOT_CONNECTED
+        );
+        set_project_access(&db, "p1", "b", Some("off"))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
     async fn set_all_raises_connected_ones_and_turns_every_one_off() {
         let db = db().await;
-        store_one(&db, "", vec![found("a", "connected"), found("b", "needs-auth"), found("c", "connected")]).await;
+        store_one(
+            &db,
+            "",
+            vec![
+                found("a", "connected"),
+                found("b", "needs-auth"),
+                found("c", "connected"),
+            ],
+        )
+        .await;
         set_all_access(&db, "read").await.unwrap();
-        assert_eq!(levels(&db, "p1").await, map(&[("a", "read"), ("c", "read")]));
-        store_one(&db, "", vec![found("a", "connected"), found("b", "needs-auth"), found("c", "failed")]).await;
+        assert_eq!(
+            levels(&db, "p1").await,
+            map(&[("a", "read"), ("c", "read")])
+        );
+        store_one(
+            &db,
+            "",
+            vec![
+                found("a", "connected"),
+                found("b", "needs-auth"),
+                found("c", "failed"),
+            ],
+        )
+        .await;
         set_all_access(&db, "off").await.unwrap();
         assert!(levels(&db, "p1").await.is_empty());
-        assert_eq!(set_all_access(&db, "x").await.unwrap_err(), ERR_ACCESS_INVALID);
+        assert_eq!(
+            set_all_access(&db, "x").await.unwrap_err(),
+            ERR_ACCESS_INVALID
+        );
     }
 
     #[tokio::test]
@@ -971,13 +1170,22 @@ mod tests {
             add_account(&db, a).await;
         }
         let both = || Some(vec![found("a", "connected")]);
-        store(&db, &[("acc1".into(), both()), ("acc2".into(), both())]).await.unwrap();
-        set_project_access(&db, "p1", "a", Some("read")).await.unwrap();
+        store(&db, &[("acc1".into(), both()), ("acc2".into(), both())])
+            .await
+            .unwrap();
+        set_project_access(&db, "p1", "a", Some("read"))
+            .await
+            .unwrap();
 
-        sqlx::query("DELETE FROM projects WHERE id = 'p1'").execute(&db).await.unwrap();
+        sqlx::query("DELETE FROM projects WHERE id = 'p1'")
+            .execute(&db)
+            .await
+            .unwrap();
         assert_eq!(count(&db, "project_claude_connectors").await, 0);
 
-        crate::commands::claude_accounts::delete_claude_account_inner(&db, "acc1").await.unwrap();
+        crate::commands::claude_accounts::delete_claude_account_inner(&db, "acc1")
+            .await
+            .unwrap();
         assert_eq!(count(&db, "claude_connector_accounts").await, 1);
         assert_eq!(count(&db, "claude_connector_refreshes").await, 1);
 
@@ -997,7 +1205,10 @@ mod tests {
             &db,
             &[
                 ("acc1".into(), Some(vec![found("a", "connected")])),
-                ("acc2".into(), Some(vec![found("a", "needs-auth"), found("b", "connected")])),
+                (
+                    "acc2".into(),
+                    Some(vec![found("a", "needs-auth"), found("b", "connected")]),
+                ),
             ],
         )
         .await
@@ -1006,11 +1217,23 @@ mod tests {
 
         // acc2 fails, then answers with nothing: `b` stays, with its level.
         for answer in [None, Some(vec![])] {
-            store(&db, &[("acc1".into(), Some(vec![found("a", "connected")])), ("acc2".into(), answer)]).await.unwrap();
+            store(
+                &db,
+                &[
+                    ("acc1".into(), Some(vec![found("a", "connected")])),
+                    ("acc2".into(), answer),
+                ],
+            )
+            .await
+            .unwrap();
             assert_eq!(levels(&db, "p1").await, map(&[("b", "read")]));
         }
         let status = |l: &ClaudeConnectorList, c: usize| {
-            l.connectors[c].accounts.iter().map(|a| a.status.clone()).collect::<Vec<_>>()
+            l.connectors[c]
+                .accounts
+                .iter()
+                .map(|a| a.status.clone())
+                .collect::<Vec<_>>()
         };
         let l = list(&db).await.unwrap();
         assert_eq!(status(&l, 0), ["connected", "unknown"]);
@@ -1026,9 +1249,14 @@ mod tests {
 
         // A project's choice (even `off`) keeps it too.
         set_access(&db, "b", "off").await.unwrap();
-        set_project_access(&db, "p1", "b", Some("off")).await.unwrap();
+        set_project_access(&db, "p1", "b", Some("off"))
+            .await
+            .unwrap();
         store(&db, &both).await.unwrap();
-        assert_eq!(list_for_project(&db, "p1").await.unwrap()[1].override_access, Some(Access::Off));
+        assert_eq!(
+            list_for_project(&db, "p1").await.unwrap()[1].override_access,
+            Some(Access::Off)
+        );
 
         // Never chosen: gone.
         set_project_access(&db, "p1", "b", None).await.unwrap();
@@ -1049,20 +1277,46 @@ mod tests {
             Some(vec![f])
         };
         let label = async |db: &Db| list(db).await.unwrap().connectors[0].tools.clone();
-        store(&db, &[("acc1".into(), with(true)), ("acc2".into(), with(false))]).await.unwrap();
+        store(
+            &db,
+            &[("acc1".into(), with(true)), ("acc2".into(), with(false))],
+        )
+        .await
+        .unwrap();
 
         let missing = [None, Some(vec![]), Some(vec![found("a", "pending")])];
         for answer in missing {
-            store(&db, &[("acc1".into(), with(true)), ("acc2".into(), answer)]).await.unwrap();
+            store(&db, &[("acc1".into(), with(true)), ("acc2".into(), answer)])
+                .await
+                .unwrap();
             assert_eq!(label(&db).await, [tool("read", false)]);
         }
         store(&db, &[("acc1".into(), with(true))]).await.unwrap();
-        assert_eq!(label(&db).await, [tool("read", false)], "an account that was not asked");
+        assert_eq!(
+            label(&db).await,
+            [tool("read", false)],
+            "an account that was not asked"
+        );
 
-        store(&db, &[("acc1".into(), with(true)), ("acc2".into(), with(true))]).await.unwrap();
-        assert_eq!(label(&db).await, [tool("read", true)], "everyone agrees again");
-        store(&db, &[("acc1".into(), with(false)), ("acc2".into(), None)]).await.unwrap();
-        assert_eq!(label(&db).await, [tool("read", false)], "stricter applies at once");
+        store(
+            &db,
+            &[("acc1".into(), with(true)), ("acc2".into(), with(true))],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            label(&db).await,
+            [tool("read", true)],
+            "everyone agrees again"
+        );
+        store(&db, &[("acc1".into(), with(false)), ("acc2".into(), None)])
+            .await
+            .unwrap();
+        assert_eq!(
+            label(&db).await,
+            [tool("read", false)],
+            "stricter applies at once"
+        );
     }
 
     #[tokio::test]
@@ -1073,35 +1327,78 @@ mod tests {
         }
         let mut other = found("a", "connected");
         other.tools = vec![tool("read", false), tool("guide", true)];
-        store(&db, &[("acc1".into(), Some(vec![found("a", "connected")])), ("acc2".into(), Some(vec![other]))]).await.unwrap();
-        let expected = vec![tool("create", false), tool("guide", true), tool("read", false)];
+        store(
+            &db,
+            &[
+                ("acc1".into(), Some(vec![found("a", "connected")])),
+                ("acc2".into(), Some(vec![other])),
+            ],
+        )
+        .await
+        .unwrap();
+        let expected = vec![
+            tool("create", false),
+            tool("guide", true),
+            tool("read", false),
+        ];
         assert_eq!(list(&db).await.unwrap().connectors[0].tools, expected);
 
         store_one(&db, "acc1", vec![found("a", "pending")]).await;
         let l = list(&db).await.unwrap();
         assert_eq!(l.connectors[0].accounts[0].status, "connected");
-        assert_eq!(l.connectors[0].tools, expected, "no tool list: the known one stays");
+        assert_eq!(
+            l.connectors[0].tools, expected,
+            "no tool list: the known one stays"
+        );
     }
 
     #[tokio::test]
     async fn a_run_updates_the_cached_status() {
         let db = db().await;
         add_account(&db, "acc1").await;
-        store_one(&db, "acc1", vec![found("a", "connected"), found("b", "connected"), found("c", "needs-auth"), found("d", "connected")]).await;
+        store_one(
+            &db,
+            "acc1",
+            vec![
+                found("a", "connected"),
+                found("b", "connected"),
+                found("c", "needs-auth"),
+                found("d", "connected"),
+            ],
+        )
+        .await;
         let seen = |id: &str, status: &str| run_status(id, status, None);
         record_run_status(
             &db,
             "acc1",
-            &[seen("a", "needs-auth"), seen("b", "pending"), seen("c", "connected"), seen("d", "missing"), seen("gone", "failed")],
+            &[
+                seen("a", "needs-auth"),
+                seen("b", "pending"),
+                seen("c", "connected"),
+                seen("d", "missing"),
+                seen("gone", "failed"),
+            ],
         )
         .await;
         let l = list(&db).await.unwrap();
-        let status: Vec<_> = l.connectors.iter().map(|c| c.accounts[0].status.as_str()).collect();
-        assert_eq!(status, ["needs-auth", "connected", "connected", "connected"]);
+        let status: Vec<_> = l
+            .connectors
+            .iter()
+            .map(|c| c.accounts[0].status.as_str())
+            .collect();
+        assert_eq!(
+            status,
+            ["needs-auth", "connected", "connected", "connected"]
+        );
     }
 
     fn run_status(id: &str, status: &str, reason: Option<&str>) -> RunStatus {
-        RunStatus { id: id.into(), name: format!("N {id}"), status: status.into(), reason: reason.map(Into::into) }
+        RunStatus {
+            id: id.into(),
+            name: format!("N {id}"),
+            status: status.into(),
+            reason: reason.map(Into::into),
+        }
     }
 
     #[test]
@@ -1146,8 +1443,16 @@ mod tests {
         };
         assert_eq!(next("r1", "connected"), None, "nothing was ever wrong");
         assert_eq!(next("r1", "needs-auth"), Some(vec!["not_connected"]));
-        assert_eq!(next("r2", "connected"), None, "another run has its own state");
-        assert_eq!(next("r1", "pending"), Some(vec!["not_connected"]), "connecting again is not recovered yet");
+        assert_eq!(
+            next("r2", "connected"),
+            None,
+            "another run has its own state"
+        );
+        assert_eq!(
+            next("r1", "pending"),
+            Some(vec!["not_connected"]),
+            "connecting again is not recovered yet"
+        );
         assert_eq!(next("r1", "connected"), Some(vec![]));
         assert_eq!(next("r1", "connected"), None);
 
@@ -1173,14 +1478,21 @@ mod tests {
     fn a_leftover_env_never_reaches_a_sidecar() {
         let mut cmd = tokio::process::Command::new("true");
         apply_connectors_env(&mut cmd, None);
-        let removed = cmd.as_std().get_envs().any(|(k, v)| k == CONNECTORS_ENV && v.is_none());
+        let removed = cmd
+            .as_std()
+            .get_envs()
+            .any(|(k, v)| k == CONNECTORS_ENV && v.is_none());
         assert!(removed);
     }
 
     /// Remote Control can't change connector levels: no action and no setting.
     #[test]
     fn the_web_has_no_connector_write() {
-        assert!(crate::remote::command::ALLOW_LIST.iter().all(|a| !a.contains("connector")));
-        assert!(crate::remote::app_settings::KEYS.iter().all(|k| !k.contains("connector")));
+        assert!(crate::remote::command::ALLOW_LIST
+            .iter()
+            .all(|a| !a.contains("connector")));
+        assert!(crate::remote::app_settings::KEYS
+            .iter()
+            .all(|k| !k.contains("connector")));
     }
 }

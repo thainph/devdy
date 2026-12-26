@@ -174,8 +174,7 @@ impl Session {
     pub fn seal(&self, plaintext: &[u8]) -> String {
         let mut nonce = [0u8; NONCE_LEN];
         copy_randombytes(&mut nonce);
-        self.seal_with_nonce(plaintext, &nonce)
-            .unwrap_or_default()
+        self.seal_with_nonce(plaintext, &nonce).unwrap_or_default()
     }
 
     /// Seals with a caller-supplied nonce. Deterministic — used by test vectors.

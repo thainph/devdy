@@ -77,7 +77,9 @@ mod tests {
         let m = extract_json("Sure!\n```json\n{\"a\": {\"b\": 1}}\n``` {oops").unwrap();
         assert_eq!(m["a"]["b"], 1);
         assert!(extract_json("no json here").is_err());
-        assert!(extract_json("{ broken").unwrap_err().starts_with("invalid JSON"));
+        assert!(extract_json("{ broken")
+            .unwrap_err()
+            .starts_with("invalid JSON"));
     }
 
     #[test]

@@ -765,7 +765,11 @@ pub fn startup_sweep(tracker: &ProcTracker) {
 /// Total CPU % and RSS of the user's work for the sparkline history: app
 /// plumbing (infra entries) is left out, as it is from the phone's list.
 fn history_totals(view: &[EntryView]) -> (f32, u64) {
-    let rows = || view.iter().filter(|e| !e.kind.is_infra()).flat_map(|e| &e.processes);
+    let rows = || {
+        view.iter()
+            .filter(|e| !e.kind.is_infra())
+            .flat_map(|e| &e.processes)
+    };
     (rows().map(|p| p.cpu).sum(), rows().map(|p| p.rss_kb).sum())
 }
 
@@ -992,9 +996,16 @@ mod tests {
             root_pid: 1,
             created_at: String::new(),
             released_at: None,
-            processes: vec![PsRow { cpu, rss_kb, ..row(1, 0, 1) }],
+            processes: vec![PsRow {
+                cpu,
+                rss_kb,
+                ..row(1, 0, 1)
+            }],
         };
-        let view = vec![entry(ProcKind::Run, 2.5, 1000), entry(ProcKind::SshAgent, 9.0, 5000)];
+        let view = vec![
+            entry(ProcKind::Run, 2.5, 1000),
+            entry(ProcKind::SshAgent, 9.0, 5000),
+        ];
         assert_eq!(history_totals(&view), (2.5, 1000));
         assert_eq!(history_totals(&[]), (0.0, 0));
     }

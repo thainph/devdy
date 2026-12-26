@@ -11,7 +11,6 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-
 /// Hard ceiling so huge repos can't flood the IPC channel or the picker.
 /// Paths are tiny (just relative strings), so this can be generous — the old
 /// 8k cap silently dropped files in larger monorepos, making the `@`-mention
@@ -123,7 +122,11 @@ pub(crate) fn preview_allows(root: &Path, path: &Path) -> bool {
         || temp_root_allows(path)
 }
 
-fn read_within(project_path: &str, file_path: &str, override_encoding: Option<&str>) -> Result<FileContent, String> {
+fn read_within(
+    project_path: &str,
+    file_path: &str,
+    override_encoding: Option<&str>,
+) -> Result<FileContent, String> {
     let root = Path::new(project_path)
         .canonicalize()
         .map_err(|e| format!("invalid project path: {e}"))?;
@@ -153,14 +156,25 @@ fn read_within(project_path: &str, file_path: &str, override_encoding: Option<&s
 
     let bytes = std::fs::read(&canonical).map_err(|e| format!("read {file_path}: {e}"))?;
     let truncated = bytes.len() > MAX_FILE_BYTES;
-    let slice = if truncated { &bytes[..MAX_FILE_BYTES] } else { &bytes[..] };
-    let is_html = canonical.extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+    let slice = if truncated {
+        &bytes[..MAX_FILE_BYTES]
+    } else {
+        &bytes[..]
+    };
+    let is_html = canonical
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
     let detected = encoding::detect(slice, is_html);
     let enc = match override_encoding {
-        Some(label) => encoding::by_label(label).ok_or_else(|| format!("Unknown encoding: {label}"))?,
+        Some(label) => {
+            encoding::by_label(label).ok_or_else(|| format!("Unknown encoding: {label}"))?
+        }
         None => detected.encoding,
     };
-    if enc != encoding_rs::UTF_16LE && enc != encoding_rs::UTF_16BE && slice.iter().take(8000).any(|&b| b == 0) {
+    if enc != encoding_rs::UTF_16LE
+        && enc != encoding_rs::UTF_16BE
+        && slice.iter().take(8000).any(|&b| b == 0)
+    {
         return Err("Binary file — cannot preview".to_string());
     }
     let content = encoding::decode(slice, enc);
@@ -171,7 +185,13 @@ fn read_within(project_path: &str, file_path: &str, override_encoding: Option<&s
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| file_path.to_string());
 
-    Ok(FileContent { path: rel, content, truncated, encoding: enc.name().to_string(), encoding_confident: override_encoding.is_some() || detected.confident })
+    Ok(FileContent {
+        path: rel,
+        content,
+        truncated,
+        encoding: enc.name().to_string(),
+        encoding_confident: override_encoding.is_some() || detected.confident,
+    })
 }
 
 /// Overwrite a project text file with new contents from the in-app editor.
@@ -188,12 +208,19 @@ pub async fn write_project_file(
     encoding: Option<String>,
 ) -> Result<(), String> {
     let _sync = crate::sync_freeze::shared().await?;
-    tokio::task::spawn_blocking(move || write_within(&project_path, &file_path, &content, encoding.as_deref()))
-        .await
-        .map_err(|e| format!("join error: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        write_within(&project_path, &file_path, &content, encoding.as_deref())
+    })
+    .await
+    .map_err(|e| format!("join error: {e}"))?
 }
 
-fn write_within(project_path: &str, file_path: &str, content: &str, override_encoding: Option<&str>) -> Result<(), String> {
+fn write_within(
+    project_path: &str,
+    file_path: &str,
+    content: &str,
+    override_encoding: Option<&str>,
+) -> Result<(), String> {
     let root = Path::new(project_path)
         .canonicalize()
         .map_err(|e| format!("invalid project path: {e}"))?;
@@ -219,15 +246,20 @@ fn write_within(project_path: &str, file_path: &str, content: &str, override_enc
     }
 
     let original = std::fs::read(&canonical).map_err(|e| format!("read {file_path}: {e}"))?;
-    let is_html = canonical.extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+    let is_html = canonical
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
     let detected = encoding::detect(&original, is_html);
     let enc = match override_encoding {
-        Some(label) => encoding::by_label(label).ok_or_else(|| format!("Unknown encoding: {label}"))?,
+        Some(label) => {
+            encoding::by_label(label).ok_or_else(|| format!("Unknown encoding: {label}"))?
+        }
         None => detected.encoding,
     };
     let bytes = encoding::encode(content, enc, detected.bom_len > 0)?;
     // Atomic replace; hard-linked files are written in place (see write_atomic).
-    crate::durable::write_atomic(&canonical, bytes).map_err(|e| format!("write {file_path}: {e}"))?;
+    crate::durable::write_atomic(&canonical, bytes)
+        .map_err(|e| format!("write {file_path}: {e}"))?;
     Ok(())
 }
 
@@ -251,10 +283,7 @@ pub struct DirEntry {
 /// Only `.git` itself stays hidden (repo plumbing, not project content). The
 /// resolved path is confined to the project root to block traversal.
 #[tauri::command]
-pub async fn list_dir(
-    project_path: String,
-    rel_dir: String,
-) -> Result<Vec<DirEntry>, String> {
+pub async fn list_dir(project_path: String, rel_dir: String) -> Result<Vec<DirEntry>, String> {
     tokio::task::spawn_blocking(move || list_dir_inner(&project_path, &rel_dir))
         .await
         .map_err(|e| format!("join error: {e}"))?
@@ -332,7 +361,12 @@ fn list_dir_inner(project_path: &str, rel_dir: &str) -> Result<Vec<DirEntry>, St
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = rel.to_string_lossy().replace('\\', "/");
         let ignored = !tracked.contains(&name);
-        entries.push(DirEntry { name, path, is_dir, ignored });
+        entries.push(DirEntry {
+            name,
+            path,
+            is_dir,
+            ignored,
+        });
     }
 
     // Directories first, then files; case-insensitive by name (VSCode order).
@@ -603,10 +637,7 @@ pub async fn rename_entry(
 
 /// Move an entry to the OS trash (recoverable) rather than deleting permanently.
 #[tauri::command]
-pub async fn delete_entry(
-    project_path: String,
-    rel_path: String,
-) -> Result<(), String> {
+pub async fn delete_entry(project_path: String, rel_path: String) -> Result<(), String> {
     let _sync = crate::sync_freeze::shared().await?;
     tokio::task::spawn_blocking(move || {
         let root = canonical_root(&project_path)?;
@@ -766,7 +797,8 @@ pub async fn start_file_drag(
         })
         .map_err(|e| format!("Drag failed: {e}"))?;
 
-    rx.await.map_err(|_| "Drag ended unexpectedly".to_string())?
+    rx.await
+        .map_err(|_| "Drag ended unexpectedly".to_string())?
 }
 
 /// Read an image at an arbitrary absolute path and return it as base64.
@@ -776,9 +808,7 @@ pub async fn start_file_drag(
 /// which has full filesystem access. We validate that the path is an image by
 /// extension and cap the size.
 #[tauri::command]
-pub async fn read_file_base64(
-    path: String,
-) -> Result<FileBase64, String> {
+pub async fn read_file_base64(path: String) -> Result<FileBase64, String> {
     tokio::task::spawn_blocking(move || read_file_base64_inner(&path))
         .await
         .map_err(|e| format!("join error: {e}"))?
@@ -786,8 +816,7 @@ pub async fn read_file_base64(
 
 fn read_file_base64_inner(path: &str) -> Result<FileBase64, String> {
     let p = Path::new(path);
-    let media_type = image_media_type(p)
-        .ok_or_else(|| "Not a supported image file".to_string())?;
+    let media_type = image_media_type(p).ok_or_else(|| "Not a supported image file".to_string())?;
     let meta = std::fs::metadata(p).map_err(|e| format!("stat {path}: {e}"))?;
     if meta.len() as usize > MAX_IMAGE_BYTES {
         return Err(format!(
@@ -796,7 +825,10 @@ fn read_file_base64_inner(path: &str) -> Result<FileBase64, String> {
         ));
     }
     let bytes = std::fs::read(p).map_err(|e| format!("read {path}: {e}"))?;
-    Ok(FileBase64 { media_type, data: base64_encode(&bytes) })
+    Ok(FileBase64 {
+        media_type,
+        data: base64_encode(&bytes),
+    })
 }
 
 /// Map an image file extension to its MIME type. Returns `None` for anything we
@@ -825,8 +857,16 @@ fn base64_encode(input: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
         out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -837,21 +877,41 @@ mod tests {
 
     #[test]
     fn writes_and_reads_shift_jis() {
-        let path = std::env::temp_dir().join(format!("devdy-sjis-{}-{}.csv", std::process::id(), rand::random::<u64>()));
+        let path = std::env::temp_dir().join(format!(
+            "devdy-sjis-{}-{}.csv",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
         let filename = path.to_str().unwrap();
         let project = env!("CARGO_MANIFEST_DIR");
         let sjis = encoding::by_label("shift_jis").unwrap();
-        std::fs::write(&path, encoding::encode("名前,値\r\n東京,大阪\r\n", sjis, false).unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            encoding::encode("名前,値\r\n東京,大阪\r\n", sjis, false).unwrap(),
+        )
+        .unwrap();
         let text = "名前,値\r\n大阪,東京\r\n";
         write_within(project, filename, text, Some("shift_jis")).unwrap();
-        assert_eq!(read_within(project, filename, Some("shift_jis")).unwrap().content, text);
-        assert_eq!(std::fs::read(&path).unwrap(), encoding::encode(text, sjis, false).unwrap());
+        assert_eq!(
+            read_within(project, filename, Some("shift_jis"))
+                .unwrap()
+                .content,
+            text
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            encoding::encode(text, sjis, false).unwrap()
+        );
         std::fs::remove_file(path).unwrap();
     }
 
     #[test]
     fn preserves_encoding_and_bom_on_write() {
-        let path = std::env::temp_dir().join(format!("devdy-encoding-{}-{}.txt", std::process::id(), rand::random::<u64>()));
+        let path = std::env::temp_dir().join(format!(
+            "devdy-encoding-{}-{}.txt",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
         let project = env!("CARGO_MANIFEST_DIR");
         let filename = path.to_str().unwrap();
         let original = encoding::encode("hello world", encoding_rs::UTF_16LE, true).unwrap();
@@ -860,7 +920,10 @@ mod tests {
         assert_eq!(read.content, "hello world");
         assert_eq!(read.encoding, "UTF-16LE");
         write_within(project, filename, "updated", None).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), encoding::encode("updated", encoding_rs::UTF_16LE, true).unwrap());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            encoding::encode("updated", encoding_rs::UTF_16LE, true).unwrap()
+        );
         std::fs::remove_file(path).unwrap();
     }
 
@@ -899,6 +962,9 @@ mod tests {
     #[test]
     fn refuses_a_system_file() {
         let err = read_within(env!("CARGO_MANIFEST_DIR"), "/etc/hosts", None).unwrap_err();
-        assert!(err.contains("outside the project"), "unexpected error: {err}");
+        assert!(
+            err.contains("outside the project"),
+            "unexpected error: {err}"
+        );
     }
 }

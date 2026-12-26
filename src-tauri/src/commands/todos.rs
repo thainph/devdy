@@ -44,7 +44,8 @@ pub struct Todo {
     pub linked_run_count: i64,
 }
 
-const TODO_COLS: &str = "t.id, t.text, t.done, t.position, t.created_at, t.project_id, t.due_date, \
+const TODO_COLS: &str =
+    "t.id, t.text, t.done, t.position, t.created_at, t.project_id, t.due_date, \
      t.due_time, t.priority, t.estimate_min, t.estimate_source, t.status, t.snoozed_until, \
      t.remind_at, t.source_type, t.source_ref, t.source_url, t.started_at, t.completed_at, \
      t.actual_min, t.ai_plan, t.ai_analyzed_at, t.updated_at";
@@ -255,7 +256,11 @@ pub const TODO_BUSY_SQL: &str = "EXISTS (
             WHERE ir.todo_id = ?1 AND ir.source = 'created_from_item' AND r.status IN ('running', 'fetched')
          )";
 
-pub async fn set_todo_project_inner(db: &Db, id: &str, project_id: Option<&str>) -> Result<(), String> {
+pub async fn set_todo_project_inner(
+    db: &Db,
+    id: &str,
+    project_id: Option<&str>,
+) -> Result<(), String> {
     // One statement: the busy check and the move can't be split by a worker start.
     let sql = format!(
         "UPDATE todos SET project_id = ?2, updated_at = ?3
@@ -427,7 +432,10 @@ pub fn written_columns(cur: &Todo, new: &Todo, patch: &Map<String, Value>) -> Ve
             cols.push(c);
         }
     };
-    add("estimate_source", new.estimate_source != cur.estimate_source);
+    add(
+        "estimate_source",
+        new.estimate_source != cur.estimate_source,
+    );
     add("due_time", new.due_time != cur.due_time);
     add("completed_at", new.completed_at != cur.completed_at);
     add("status", new.status != cur.status);
@@ -705,14 +713,28 @@ mod tests {
         assert!(bad(json!({ "colour": "red" })).contains("unknown field"));
         // Long text is kept whole.
         let long = "x".repeat(800);
-        assert_eq!(apply_patch(&todo(), &patch(json!({ "text": long })), NOW).unwrap().text.len(), 800);
+        assert_eq!(
+            apply_patch(&todo(), &patch(json!({ "text": long })), NOW)
+                .unwrap()
+                .text
+                .len(),
+            800
+        );
     }
 
     #[test]
     fn estimate_source_follows_estimate() {
         let t = apply_patch(&todo(), &patch(json!({ "estimate_min": 90 })), NOW).unwrap();
-        assert_eq!((t.estimate_min, t.estimate_source.as_deref()), (Some(90), Some("user")));
-        let t = apply_patch(&t, &patch(json!({ "estimate_min": 120, "estimate_source": "ai" })), NOW).unwrap();
+        assert_eq!(
+            (t.estimate_min, t.estimate_source.as_deref()),
+            (Some(90), Some("user"))
+        );
+        let t = apply_patch(
+            &t,
+            &patch(json!({ "estimate_min": 120, "estimate_source": "ai" })),
+            NOW,
+        )
+        .unwrap();
         assert_eq!(t.estimate_source.as_deref(), Some("ai"));
         let t = apply_patch(&t, &patch(json!({ "estimate_min": null })), NOW).unwrap();
         assert_eq!((t.estimate_min, t.estimate_source), (None, None));
@@ -723,24 +745,43 @@ mod tests {
         let t = apply_patch(&todo(), &patch(json!({ "status": "doing" })), NOW).unwrap();
         assert_eq!(t.started_at.as_deref(), Some(NOW));
         // started_at is kept on a later start.
-        let t2 = apply_patch(&t, &patch(json!({ "status": "doing" })), "2026-10-29T00:00:00Z").unwrap();
+        let t2 = apply_patch(
+            &t,
+            &patch(json!({ "status": "doing" })),
+            "2026-10-29T00:00:00Z",
+        )
+        .unwrap();
         assert_eq!(t2.started_at.as_deref(), Some(NOW));
         let done = apply_patch(&t, &patch(json!({ "done": true, "actual_min": 45 })), NOW).unwrap();
         assert!(done.done);
-        assert_eq!((done.completed_at.as_deref(), done.actual_min), (Some(NOW), Some(45)));
+        assert_eq!(
+            (done.completed_at.as_deref(), done.actual_min),
+            (Some(NOW), Some(45))
+        );
         assert_eq!(done.status, "doing");
         // Marking done again keeps the first completion time.
-        let again = apply_patch(&done, &patch(json!({ "done": true })), "2026-10-29T00:00:00Z").unwrap();
+        let again = apply_patch(
+            &done,
+            &patch(json!({ "done": true })),
+            "2026-10-29T00:00:00Z",
+        )
+        .unwrap();
         assert_eq!(again.completed_at.as_deref(), Some(NOW));
         let undone = apply_patch(&done, &patch(json!({ "done": false })), NOW).unwrap();
-        assert_eq!((undone.done, undone.completed_at, undone.status.as_str()), (false, None, "todo"));
+        assert_eq!(
+            (undone.done, undone.completed_at, undone.status.as_str()),
+            (false, None, "todo")
+        );
         let snoozed = apply_patch(
             &todo(),
             &patch(json!({ "snoozed_until": "2026-10-28T14:00:00+07:00", "status": "waiting" })),
             NOW,
         )
         .unwrap();
-        assert_eq!(snoozed.snoozed_until.as_deref(), Some("2026-10-28T14:00:00+07:00"));
+        assert_eq!(
+            snoozed.snoozed_until.as_deref(),
+            Some("2026-10-28T14:00:00+07:00")
+        );
         assert_eq!(snoozed.status, "waiting");
     }
 
@@ -752,18 +793,30 @@ mod tests {
             let new = apply_patch(&cur, &p, NOW).unwrap();
             written_columns(&cur, &new, &p)
         };
-        assert_eq!(cols(json!({ "priority": 1 })), vec!["priority", "updated_at"]);
-        assert_eq!(cols(json!({ "ai_plan": "x" })), vec!["ai_plan", "updated_at"]);
+        assert_eq!(
+            cols(json!({ "priority": 1 })),
+            vec!["priority", "updated_at"]
+        );
+        assert_eq!(
+            cols(json!({ "ai_plan": "x" })),
+            vec!["ai_plan", "updated_at"]
+        );
         assert_eq!(
             cols(json!({ "estimate_min": 30 })),
             vec!["estimate_min", "estimate_source", "updated_at"]
         );
-        assert_eq!(cols(json!({ "due_date": null })), vec!["due_date", "due_time", "updated_at"]);
+        assert_eq!(
+            cols(json!({ "due_date": null })),
+            vec!["due_date", "due_time", "updated_at"]
+        );
         assert_eq!(
             cols(json!({ "status": "doing" })),
             vec!["status", "started_at", "updated_at"]
         );
-        assert_eq!(cols(json!({ "done": true })), vec!["done", "completed_at", "updated_at"]);
+        assert_eq!(
+            cols(json!({ "done": true })),
+            vec!["done", "completed_at", "updated_at"]
+        );
     }
 
     #[tokio::test]
@@ -787,7 +840,13 @@ mod tests {
         // ...and saves only its priority: written columns come from the patch.
         let p = patch(json!({ "priority": 3 }));
         let new = apply_patch(&stale, &p, NOW).unwrap();
-        assert_eq!(written_columns(&stale, &new, &p), vec!["priority", "updated_at"]);
-        assert_eq!(get_todo(&db, "t1").await.unwrap().ai_plan.as_deref(), Some("plan"));
+        assert_eq!(
+            written_columns(&stale, &new, &p),
+            vec!["priority", "updated_at"]
+        );
+        assert_eq!(
+            get_todo(&db, "t1").await.unwrap().ai_plan.as_deref(),
+            Some("plan")
+        );
     }
 }

@@ -73,8 +73,13 @@ fn validate_rule_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("Rule name cannot be empty".to_string());
     }
-    if !name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
-        return Err("Rule name must only contain letters, numbers, hyphens, and underscores".to_string());
+    if !name
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(
+            "Rule name must only contain letters, numbers, hyphens, and underscores".to_string(),
+        );
     }
     Ok(())
 }
@@ -153,7 +158,11 @@ pub enum CodexMode {
 /// Read `codex_mode:` from a rule's frontmatter; anything but `skill` means inline.
 pub fn parse_codex_mode(content: &str) -> CodexMode {
     let (_, _, _, mode) = parse_rule_frontmatter_full(content);
-    if mode == "skill" { CodexMode::Skill } else { CodexMode::Inline }
+    if mode == "skill" {
+        CodexMode::Skill
+    } else {
+        CodexMode::Inline
+    }
 }
 
 fn codex_skill_source(source_path: &str, name: &str) -> PathBuf {
@@ -162,16 +171,27 @@ fn codex_skill_source(source_path: &str, name: &str) -> PathBuf {
 }
 
 fn codex_skill_dest(project_path: &str, name: &str) -> PathBuf {
-    Path::new(project_path).join(".agents").join("skills").join(name)
+    Path::new(project_path)
+        .join(".agents")
+        .join("skills")
+        .join(name)
 }
 
 /// (Re)generate the skill form of a rule in the library.
-fn write_codex_skill_source(source_path: &str, name: &str, description: &str, body: &str) -> Result<PathBuf, String> {
+fn write_codex_skill_source(
+    source_path: &str,
+    name: &str,
+    description: &str,
+    body: &str,
+) -> Result<PathBuf, String> {
     let dir = codex_skill_source(source_path, name);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // A JSON string is a valid YAML double-quoted scalar, so quoting/escaping is handled.
     let desc = serde_json::to_string(description.trim()).map_err(|e| e.to_string())?;
-    let skill_md = format!("---\nname: {}\ndescription: {}\n---\n\n{}", name, desc, body);
+    let skill_md = format!(
+        "---\nname: {}\ndescription: {}\n---\n\n{}",
+        name, desc, body
+    );
     crate::durable::write_atomic(&dir.join("SKILL.md"), skill_md).map_err(|e| e.to_string())?;
     Ok(dir)
 }
@@ -190,19 +210,24 @@ pub async fn list_rules(db: State<'_, Db>) -> Result<Vec<Rule>, String> {
 /// [`list_rules`] without the Tauri state (shared with Remote Control).
 pub(crate) async fn list_rules_inner(db: &Db) -> Result<Vec<Rule>, String> {
     use sqlx::Row;
-    let rows = sqlx::query("SELECT id, name, description, target, source_path, updated_at FROM rules ORDER BY name")
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let rows = sqlx::query(
+        "SELECT id, name, description, target, source_path, updated_at FROM rules ORDER BY name",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
 
-    Ok(rows.iter().map(|row| Rule {
-        id: row.get("id"),
-        name: row.get("name"),
-        description: row.get("description"),
-        target: row.get("target"),
-        source_path: row.get("source_path"),
-        updated_at: row.get("updated_at"),
-    }).collect())
+    Ok(rows
+        .iter()
+        .map(|row| Rule {
+            id: row.get("id"),
+            name: row.get("name"),
+            description: row.get("description"),
+            target: row.get("target"),
+            source_path: row.get("source_path"),
+            updated_at: row.get("updated_at"),
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -213,11 +238,13 @@ pub async fn get_rule(db: State<'_, Db>, id: String) -> Result<RuleContent, Stri
 /// [`get_rule`] without the Tauri state (shared with Remote Control).
 pub(crate) async fn get_rule_inner(db: &Db, id: &str) -> Result<RuleContent, String> {
     use sqlx::Row;
-    let row = sqlx::query("SELECT id, name, description, target, source_path, updated_at FROM rules WHERE id = ?")
-        .bind(id)
-        .fetch_one(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let row = sqlx::query(
+        "SELECT id, name, description, target, source_path, updated_at FROM rules WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
 
     let source_path: String = row.get("source_path");
     let content = fs::read_to_string(&source_path).unwrap_or_default();
@@ -246,7 +273,11 @@ pub async fn create_rule(
 }
 
 /// [`create_rule`] into the library folder `dir` (shared with Remote Control).
-pub(crate) async fn create_rule_inner(dir: &Path, db: &Db, payload: CreateRulePayload) -> Result<Rule, String> {
+pub(crate) async fn create_rule_inner(
+    dir: &Path,
+    db: &Db,
+    payload: CreateRulePayload,
+) -> Result<Rule, String> {
     validate_rule_name(&payload.name)?;
     validate_target(&payload.target)?;
     if payload.description.is_empty() {
@@ -263,9 +294,10 @@ pub(crate) async fn create_rule_inner(dir: &Path, db: &Db, payload: CreateRulePa
     }
 
     let id = Uuid::new_v4().to_string();
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let source_path = dir.join(format!("{}.md", payload.name));
-    crate::durable::write_atomic(Path::new(&source_path), &payload.content).map_err(|e| e.to_string())?;
+    crate::durable::write_atomic(Path::new(&source_path), &payload.content)
+        .map_err(|e| e.to_string())?;
 
     let source_path = source_path.to_string_lossy().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -302,7 +334,11 @@ pub async fn update_rule(
 }
 
 /// [`update_rule`] in the library folder `dir` (shared with Remote Control).
-pub(crate) async fn update_rule_inner(dir: &Path, db: &Db, payload: UpdateRulePayload) -> Result<Rule, String> {
+pub(crate) async fn update_rule_inner(
+    dir: &Path,
+    db: &Db,
+    payload: UpdateRulePayload,
+) -> Result<Rule, String> {
     use sqlx::Row;
     validate_rule_name(&payload.name)?;
     validate_target(&payload.target)?;
@@ -343,7 +379,7 @@ pub(crate) async fn update_rule_inner(dir: &Path, db: &Db, payload: UpdateRulePa
     if renamed {
         let projects = sqlx::query(
             "SELECT p.path, pr.synced_hash_claude, pr.synced_hash_codex
-             FROM project_rules pr JOIN projects p ON p.id = pr.project_id WHERE pr.rule_id = ?"
+             FROM project_rules pr JOIN projects p ON p.id = pr.project_id WHERE pr.rule_id = ?",
         )
         .bind(&payload.id)
         .fetch_all(db)
@@ -354,12 +390,21 @@ pub(crate) async fn update_rule_inner(dir: &Path, db: &Db, payload: UpdateRulePa
             let ppath: String = prow.get("path");
             let prev_claude: Option<String> = prow.get("synced_hash_claude");
             let had_codex = prow.get::<Option<String>, _>("synced_hash_codex").is_some();
-            if let Err(e) = remove_rule_artifacts(&ppath, &old_name, &old_path, prev_claude.as_deref(), had_codex) {
+            if let Err(e) = remove_rule_artifacts(
+                &ppath,
+                &old_name,
+                &old_path,
+                prev_claude.as_deref(),
+                had_codex,
+            ) {
                 errors.push(e);
             }
         }
         if !errors.is_empty() {
-            return Err(format!("Not renamed — clean these up first:\n{}", errors.join("\n")));
+            return Err(format!(
+                "Not renamed — clean these up first:\n{}",
+                errors.join("\n")
+            ));
         }
         remove_codex_skill_source(&old_path, &old_name);
     }
@@ -371,7 +416,8 @@ pub(crate) async fn update_rule_inner(dir: &Path, db: &Db, payload: UpdateRulePa
         old_path
     };
 
-    crate::durable::write_atomic(Path::new(&new_source_path), &payload.content).map_err(|e| e.to_string())?;
+    crate::durable::write_atomic(Path::new(&new_source_path), &payload.content)
+        .map_err(|e| e.to_string())?;
     let now = chrono::Utc::now().to_rfc3339();
 
     sqlx::query("UPDATE rules SET name = ?, description = ?, target = ?, source_path = ?, updated_at = ? WHERE id = ?")
@@ -394,7 +440,10 @@ pub(crate) async fn update_rule_inner(dir: &Path, db: &Db, payload: UpdateRulePa
         remove_codex_skill_source(&new_source_path, &payload.name);
     }
     if !failures.is_empty() {
-        return Err(format!("Saved, but syncing to projects failed:\n{}", failures.join("\n")));
+        return Err(format!(
+            "Saved, but syncing to projects failed:\n{}",
+            failures.join("\n")
+        ));
     }
 
     Ok(Rule {
@@ -444,16 +493,26 @@ pub(crate) async fn rule_files(db: &Db, id: &str) -> Result<RuleFiles, String> {
         .map_err(|e| format!("Rule not found: {}", e))?;
     let projects = sqlx::query(
         "SELECT p.path, pr.synced_hash_claude, pr.synced_hash_codex
-         FROM project_rules pr JOIN projects p ON p.id = pr.project_id WHERE pr.rule_id = ?"
+         FROM project_rules pr JOIN projects p ON p.id = pr.project_id WHERE pr.rule_id = ?",
     )
     .bind(id)
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?
     .iter()
-    .map(|r| (r.get("path"), r.get("synced_hash_claude"), r.get::<Option<String>, _>("synced_hash_codex").is_some()))
+    .map(|r| {
+        (
+            r.get("path"),
+            r.get("synced_hash_claude"),
+            r.get::<Option<String>, _>("synced_hash_codex").is_some(),
+        )
+    })
     .collect();
-    Ok(RuleFiles { name: row.get("name"), source_path: row.get("source_path"), projects })
+    Ok(RuleFiles {
+        name: row.get("name"),
+        source_path: row.get("source_path"),
+        projects,
+    })
 }
 
 /// Remove a deleted rule's files: applied artifacts in every project first (or links dangle),
@@ -461,12 +520,21 @@ pub(crate) async fn rule_files(db: &Db, id: &str) -> Result<RuleFiles, String> {
 pub(crate) fn remove_rule_files(f: &RuleFiles, back_up: bool) -> Result<(), String> {
     let mut errors = Vec::new();
     for (ppath, prev_claude, had_codex) in &f.projects {
-        if let Err(e) = remove_rule_artifacts(ppath, &f.name, &f.source_path, prev_claude.as_deref(), *had_codex) {
+        if let Err(e) = remove_rule_artifacts(
+            ppath,
+            &f.name,
+            &f.source_path,
+            prev_claude.as_deref(),
+            *had_codex,
+        ) {
             errors.push(e);
         }
     }
     if !errors.is_empty() {
-        return Err(format!("Not deleted — clean these up first:\n{}", errors.join("\n")));
+        return Err(format!(
+            "Not deleted — clean these up first:\n{}",
+            errors.join("\n")
+        ));
     }
     remove_codex_skill_source(&f.source_path, &f.name);
     if back_up && Path::new(&f.source_path).exists() {
@@ -478,11 +546,7 @@ pub(crate) fn remove_rule_files(f: &RuleFiles, back_up: bool) -> Result<(), Stri
 }
 
 #[tauri::command]
-pub async fn export_rule(
-    db: State<'_, Db>,
-    id: String,
-    dest_path: String,
-) -> Result<(), String> {
+pub async fn export_rule(db: State<'_, Db>, id: String, dest_path: String) -> Result<(), String> {
     use sqlx::Row;
     let row = sqlx::query("SELECT source_path FROM rules WHERE id = ?")
         .bind(&id)
@@ -502,27 +566,44 @@ pub async fn import_rule(
 ) -> Result<Rule, String> {
     let _sync = crate::sync_freeze::shared().await?;
     let content = fs::read_to_string(&src_path).map_err(|e| e.to_string())?;
-    let stem = Path::new(&src_path).file_stem().map(|s| s.to_string_lossy().to_string());
+    let stem = Path::new(&src_path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string());
     import_rule_inner(&rules_dir(&app), db.inner(), &content, stem.as_deref()).await
 }
 
 /// Import a rule's markdown into the library folder `dir`: named by its
 /// frontmatter, else by `file_stem`; same name updates in place (shared with
 /// Remote Control's import).
-pub(crate) async fn import_rule_inner(dir: &Path, db: &Db, content: &str, file_stem: Option<&str>) -> Result<Rule, String> {
+pub(crate) async fn import_rule_inner(
+    dir: &Path,
+    db: &Db,
+    content: &str,
+    file_stem: Option<&str>,
+) -> Result<Rule, String> {
     use sqlx::Row;
     let (name, description, target) = parse_rule_frontmatter(content);
 
     let name = if name.is_empty() {
-        file_stem.map(str::to_string).unwrap_or_else(|| "imported".to_string())
+        file_stem
+            .map(str::to_string)
+            .unwrap_or_else(|| "imported".to_string())
     } else {
         name
     };
     validate_rule_name(&name)?;
-    let description = if description.is_empty() { name.clone() } else { description };
-    let target = if target.is_empty() { "both".to_string() } else { target };
+    let description = if description.is_empty() {
+        name.clone()
+    } else {
+        description
+    };
+    let target = if target.is_empty() {
+        "both".to_string()
+    } else {
+        target
+    };
 
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let source_path = dir.join(format!("{}.md", name));
     crate::durable::write_atomic(Path::new(&source_path), content).map_err(|e| e.to_string())?;
     let source_path = source_path.to_string_lossy().to_string();
@@ -561,7 +642,14 @@ pub(crate) async fn import_rule_inner(dir: &Path, db: &Db, content: &str, file_s
         id
     };
 
-    Ok(Rule { id, name, description, target, source_path, updated_at: now })
+    Ok(Rule {
+        id,
+        name,
+        description,
+        target,
+        source_path,
+        updated_at: now,
+    })
 }
 
 #[tauri::command]
@@ -571,11 +659,20 @@ pub async fn open_rules_folder(app: AppHandle) -> Result<(), String> {
     let path = dir.to_string_lossy().to_string();
 
     #[cfg(target_os = "macos")]
-    std::process::Command::new("open").arg(&path).spawn().map_err(|e| e.to_string())?;
+    std::process::Command::new("open")
+        .arg(&path)
+        .spawn()
+        .map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
-    std::process::Command::new("explorer").arg(&path).spawn().map_err(|e| e.to_string())?;
+    std::process::Command::new("explorer")
+        .arg(&path)
+        .spawn()
+        .map_err(|e| e.to_string())?;
     #[cfg(target_os = "linux")]
-    std::process::Command::new("xdg-open").arg(&path).spawn().map_err(|e| e.to_string())?;
+    std::process::Command::new("xdg-open")
+        .arg(&path)
+        .spawn()
+        .map_err(|e| e.to_string())?;
 
     Ok(())
 }
@@ -596,11 +693,20 @@ fn parse_rule_frontmatter_full(content: &str) -> (String, String, String, String
                     .find(|l| l.trim_start().starts_with(key))
                     .map(|l| {
                         let after = &l.trim_start()[key.len()..];
-                        after.trim().trim_matches('"').trim_matches('\'').to_string()
+                        after
+                            .trim()
+                            .trim_matches('"')
+                            .trim_matches('\'')
+                            .to_string()
                     })
                     .unwrap_or_default()
             };
-            return (pick("name:"), pick("description:"), pick("target:"), pick("codex_mode:"));
+            return (
+                pick("name:"),
+                pick("description:"),
+                pick("target:"),
+                pick("codex_mode:"),
+            );
         }
     }
     (String::new(), String::new(), String::new(), String::new())
@@ -622,34 +728,37 @@ pub async fn get_applied_rules(
                      ON pg.group_id = m.group_id AND pg.project_id = pr.project_id
                   WHERE m.rule_id = pr.rule_id) as group_count
          FROM project_rules pr JOIN rules r ON r.id = pr.rule_id
-         WHERE pr.project_id = ? ORDER BY r.name"
+         WHERE pr.project_id = ? ORDER BY r.name",
     )
     .bind(&project_id)
     .fetch_all(db.inner())
     .await
     .map_err(|e| e.to_string())?;
 
-    Ok(rows.iter().map(|row| {
-        let claude: Option<String> = row.get("synced_hash_claude");
-        let codex: Option<String> = row.get("synced_hash_codex");
-        let manual: i64 = row.get("manual");
-        let group_count: i64 = row.get("group_count");
-        let source_path: String = row.get("source_path");
-        let codex_skill = fs::read_to_string(&source_path)
-            .is_ok_and(|c| parse_codex_mode(&c) == CodexMode::Skill);
-        AppliedRule {
-            rule_id: row.get("rule_id"),
-            rule_name: row.get("rule_name"),
-            rule_description: row.get("rule_description"),
-            target: row.get("target"),
-            has_claude: claude.is_some(),
-            has_codex: codex.is_some(),
-            applied_at: row.get("applied_at"),
-            manual: manual != 0,
-            from_group: group_count > 0,
-            codex_skill,
-        }
-    }).collect())
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let claude: Option<String> = row.get("synced_hash_claude");
+            let codex: Option<String> = row.get("synced_hash_codex");
+            let manual: i64 = row.get("manual");
+            let group_count: i64 = row.get("group_count");
+            let source_path: String = row.get("source_path");
+            let codex_skill = fs::read_to_string(&source_path)
+                .is_ok_and(|c| parse_codex_mode(&c) == CodexMode::Skill);
+            AppliedRule {
+                rule_id: row.get("rule_id"),
+                rule_name: row.get("rule_name"),
+                rule_description: row.get("rule_description"),
+                target: row.get("target"),
+                has_claude: claude.is_some(),
+                has_codex: codex.is_some(),
+                applied_at: row.get("applied_at"),
+                manual: manual != 0,
+                from_group: group_count > 0,
+                codex_skill,
+            }
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -718,7 +827,10 @@ pub async fn apply_rule_to_all_projects(
 }
 
 /// [`apply_rule_to_all_projects`] without the Tauri state (shared with Remote Control).
-pub(crate) async fn apply_rule_to_all_projects_inner(db: &Db, rule_id: &str) -> Result<ApplyAllOutcome, String> {
+pub(crate) async fn apply_rule_to_all_projects_inner(
+    db: &Db,
+    rule_id: &str,
+) -> Result<ApplyAllOutcome, String> {
     use sqlx::Row;
     let rows = sqlx::query("SELECT id, name FROM projects ORDER BY name")
         .fetch_all(db)
@@ -733,12 +845,23 @@ pub(crate) async fn apply_rule_to_all_projects_inner(db: &Db, rule_id: &str) -> 
         let project_name: String = row.get("name");
         let missing = project_folder_missing(db, &project_id).await;
         match apply_rule_to_project(db, &project_id, rule_id, true).await {
-            Ok(()) if missing => saved_without_folder.push(SavedWithoutFolder { project_id, project_name }),
+            Ok(()) if missing => saved_without_folder.push(SavedWithoutFolder {
+                project_id,
+                project_name,
+            }),
             Ok(()) => applied += 1,
-            Err(error) => failures.push(ApplyFailure { project_id, project_name, error }),
+            Err(error) => failures.push(ApplyFailure {
+                project_id,
+                project_name,
+                error,
+            }),
         }
     }
-    Ok(ApplyAllOutcome { applied, failures, saved_without_folder })
+    Ok(ApplyAllOutcome {
+        applied,
+        failures,
+        saved_without_folder,
+    })
 }
 
 /// Re-write a rule (or every rule when `rule_id` is None) into each project that already has it
@@ -754,7 +877,10 @@ pub async fn reapply_rules(
 }
 
 /// [`reapply_rules`] without the Tauri state (shared with Remote Control).
-pub(crate) async fn reapply_rules_inner(db: &Db, rule_id: Option<String>) -> Result<ApplyAllOutcome, String> {
+pub(crate) async fn reapply_rules_inner(
+    db: &Db,
+    rule_id: Option<String>,
+) -> Result<ApplyAllOutcome, String> {
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT pr.project_id, pr.rule_id, p.name as project_name, p.path, r.name as rule_name
@@ -762,7 +888,7 @@ pub(crate) async fn reapply_rules_inner(db: &Db, rule_id: Option<String>) -> Res
          JOIN projects p ON p.id = pr.project_id
          JOIN rules r ON r.id = pr.rule_id
          WHERE ?1 IS NULL OR pr.rule_id = ?1
-         ORDER BY p.name, r.name"
+         ORDER BY p.name, r.name",
     )
     .bind(&rule_id)
     .fetch_all(db)
@@ -781,7 +907,10 @@ pub(crate) async fn reapply_rules_inner(db: &Db, rule_id: Option<String>) -> Res
         // No folder on this machine: the link stays saved, nothing to write (and
         // the folder isn't recreated).
         if !Path::new(&project_path).is_dir() {
-            saved_without_folder.push(SavedWithoutFolder { project_id, project_name });
+            saved_without_folder.push(SavedWithoutFolder {
+                project_id,
+                project_name,
+            });
             continue;
         }
         let result = apply_rule_to_project(db, &project_id, &rid, false).await;
@@ -804,7 +933,11 @@ pub(crate) async fn reapply_rules_inner(db: &Db, rule_id: Option<String>) -> Res
         }
     }
     saved_without_folder.dedup_by(|a, b| a.project_id == b.project_id);
-    Ok(ApplyAllOutcome { applied, failures, saved_without_folder })
+    Ok(ApplyAllOutcome {
+        applied,
+        failures,
+        saved_without_folder,
+    })
 }
 
 /// Core apply logic shared by `apply_rule`, `apply_rule_to_all_projects` and group enablement.
@@ -818,11 +951,12 @@ pub async fn apply_rule_to_project(
     manual: bool,
 ) -> Result<(), String> {
     use sqlx::Row;
-    let rule_row = sqlx::query("SELECT name, description, target, source_path FROM rules WHERE id = ?")
-        .bind(rule_id)
-        .fetch_one(db)
-        .await
-        .map_err(|e| format!("Rule not found: {}", e))?;
+    let rule_row =
+        sqlx::query("SELECT name, description, target, source_path FROM rules WHERE id = ?")
+            .bind(rule_id)
+            .fetch_one(db)
+            .await
+            .map_err(|e| format!("Rule not found: {}", e))?;
     let name: String = rule_row.get("name");
     let description: String = rule_row.get("description");
     let target: String = rule_row.get("target");
@@ -872,7 +1006,7 @@ pub async fn apply_rule_to_project(
             synced_hash_claude = excluded.synced_hash_claude,
             synced_hash_codex = excluded.synced_hash_codex,
             applied_at = excluded.applied_at,
-            manual = CASE WHEN excluded.manual = 1 THEN 1 ELSE project_rules.manual END"
+            manual = CASE WHEN excluded.manual = 1 THEN 1 ELSE project_rules.manual END",
     )
     .bind(project_id)
     .bind(rule_id)
@@ -922,13 +1056,19 @@ fn write_rule_artifacts(
 }
 
 fn read_rule_source(source_path: &str) -> Result<String, String> {
-    fs::read_to_string(source_path).map_err(|e| format!("Cannot read rule source {}: {}", source_path, e))
+    fs::read_to_string(source_path)
+        .map_err(|e| format!("Cannot read rule source {}: {}", source_path, e))
 }
 
 /// A copy-era `.claude/rules/<name>.md` is unedited when it matches the source or the last sync.
-fn claude_copy_known<'a>(source_path: &'a str, prev_claude: Option<&'a str>) -> impl Fn(&Path) -> bool + 'a {
+fn claude_copy_known<'a>(
+    source_path: &'a str,
+    prev_claude: Option<&'a str>,
+) -> impl Fn(&Path) -> bool + 'a {
     move |copy| {
-        let Ok(local) = fs::read_to_string(copy) else { return false };
+        let Ok(local) = fs::read_to_string(copy) else {
+            return false;
+        };
         let local = content_hash(&local);
         Some(local.as_str()) == prev_claude
             || fs::read_to_string(source_path).is_ok_and(|src| content_hash(&src) == local)
@@ -953,7 +1093,12 @@ fn link_claude_rule(
     Ok((linked == Linked::Yes).then(|| content_hash(content)))
 }
 
-fn unlink_claude_rule(project_path: &str, name: &str, source_path: &str, prev_claude: Option<&str>) -> Result<(), String> {
+fn unlink_claude_rule(
+    project_path: &str,
+    name: &str,
+    source_path: &str,
+    prev_claude: Option<&str>,
+) -> Result<(), String> {
     project_links::remove_installed(
         Path::new(project_path),
         &claude_rule_path(project_path, name),
@@ -986,7 +1131,9 @@ fn install_codex_rule(
         }
         CodexMode::Skill => {
             let dir = write_codex_skill_source(source_path, name, description, &body)?;
-            if project_links::ensure_symlink(root, &dest, &dir, project_links::no_copies)? == Linked::TrackedByGit {
+            if project_links::ensure_symlink(root, &dest, &dir, project_links::no_copies)?
+                == Linked::TrackedByGit
+            {
                 return Ok(None);
             }
             remove_agents_block(&agents, name);
@@ -1089,8 +1236,16 @@ pub async fn remove_rule_from_project_inner(
     .await
     .map_err(|e| e.to_string())?;
     let prev_claude: Option<String> = installed.as_ref().and_then(|r| r.get("synced_hash_claude"));
-    let had_codex = installed.as_ref().is_some_and(|r| r.get::<Option<String>, _>("synced_hash_codex").is_some());
-    remove_rule_artifacts(&project_path, &name, &source_path, prev_claude.as_deref(), had_codex)?;
+    let had_codex = installed
+        .as_ref()
+        .is_some_and(|r| r.get::<Option<String>, _>("synced_hash_codex").is_some());
+    remove_rule_artifacts(
+        &project_path,
+        &name,
+        &source_path,
+        prev_claude.as_deref(),
+        had_codex,
+    )?;
 
     sqlx::query("DELETE FROM project_rules WHERE project_id = ? AND rule_id = ?")
         .bind(project_id)
@@ -1127,27 +1282,30 @@ pub async fn list_rule_sync_conflicts(db: State<'_, Db>) -> Result<Vec<RuleSyncC
          JOIN rules r ON r.id = rc.rule_id
          JOIN projects p ON p.id = rc.project_id
          WHERE rc.resolved = 0
-         ORDER BY rc.detected_at DESC"
+         ORDER BY rc.detected_at DESC",
     )
     .fetch_all(db.inner())
     .await
     .map_err(|e| e.to_string())?;
 
-    Ok(rows.iter().map(|row| {
-        let resolved: i64 = row.get("resolved");
-        RuleSyncConflict {
-            id: row.get("id"),
-            project_id: row.get("project_id"),
-            rule_id: row.get("rule_id"),
-            rule_name: row.get("rule_name"),
-            project_name: row.get("project_name"),
-            engine: row.get("engine"),
-            detected_at: row.get("detected_at"),
-            local_hash: row.get("local_hash"),
-            source_hash: row.get("source_hash"),
-            resolved: resolved != 0,
-        }
-    }).collect())
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let resolved: i64 = row.get("resolved");
+            RuleSyncConflict {
+                id: row.get("id"),
+                project_id: row.get("project_id"),
+                rule_id: row.get("rule_id"),
+                rule_name: row.get("rule_name"),
+                project_name: row.get("project_name"),
+                engine: row.get("engine"),
+                detected_at: row.get("detected_at"),
+                local_hash: row.get("local_hash"),
+                source_hash: row.get("source_hash"),
+                resolved: resolved != 0,
+            }
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -1161,7 +1319,11 @@ pub async fn resolve_rule_sync_conflict(
 }
 
 /// [`resolve_rule_sync_conflict`] without the Tauri state (shared with Remote Control).
-pub(crate) async fn resolve_rule_sync_conflict_inner(db: &Db, conflict_id: &str, overwrite: bool) -> Result<(), String> {
+pub(crate) async fn resolve_rule_sync_conflict_inner(
+    db: &Db,
+    conflict_id: &str,
+    overwrite: bool,
+) -> Result<(), String> {
     use sqlx::Row;
     if overwrite {
         let row = sqlx::query(
@@ -1189,7 +1351,13 @@ pub(crate) async fn resolve_rule_sync_conflict_inner(db: &Db, conflict_id: &str,
         let content = read_rule_source(&source_path)?;
         if engine == "claude" {
             // The edited copy's hash counts as known, so it is replaced by the link.
-            let h = link_claude_rule(&project_path, &name, &source_path, &content, Some(&local_hash))?;
+            let h = link_claude_rule(
+                &project_path,
+                &name,
+                &source_path,
+                &content,
+                Some(&local_hash),
+            )?;
             sqlx::query("UPDATE project_rules SET synced_hash_claude = ? WHERE project_id = ? AND rule_id = ?")
                 .bind(&h)
                 .bind(&project_id)
@@ -1262,7 +1430,13 @@ pub async fn sync_rule_to_projects(db: &Db, rule_id: &str) -> Result<Vec<String>
 
         // ---- Claude ----
         let next_claude = if applies_claude(&target) {
-            match link_claude_rule(&project_path, &name, &source_path, &content, prev_claude.as_deref()) {
+            match link_claude_rule(
+                &project_path,
+                &name,
+                &source_path,
+                &content,
+                prev_claude.as_deref(),
+            ) {
                 Ok(h) => h,
                 Err(e) => {
                     errors.push(e);
@@ -1284,7 +1458,8 @@ pub async fn sync_rule_to_projects(db: &Db, rule_id: &str) -> Result<Vec<String>
         // ---- Codex ----
         let local_block = extract_agents_block(&agents_path(&project_path), &name)
             .map(|b| content_hash(b.trim_end_matches('\n')));
-        let edited_locally = matches!((&local_block, &prev_codex), (Some(lh), Some(ph)) if lh != ph);
+        let edited_locally =
+            matches!((&local_block, &prev_codex), (Some(lh), Some(ph)) if lh != ph);
         let next_codex = if edited_locally {
             let lh = local_block.as_deref().unwrap_or_default();
             record_conflict(db, &project_id, rule_id, "codex", lh, &new_codex_hash).await;
@@ -1344,11 +1519,12 @@ pub(crate) async fn import_backup_rule(
     validate_rule_name(name)?;
     validate_target(target)?;
 
-    let local = sqlx::query("SELECT id, description, target, source_path FROM rules WHERE name = ?")
-        .bind(name)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    let local =
+        sqlx::query("SELECT id, description, target, source_path FROM rules WHERE name = ?")
+            .bind(name)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
     let path = match &local {
         Some(row) => PathBuf::from(row.get::<String, _>("source_path")),
         None => rules_dir(app).join(format!("{}.md", name)),
@@ -1378,15 +1554,19 @@ pub(crate) async fn import_backup_rule(
     match local {
         Some(row) => {
             let id: String = row.get("id");
-            sqlx::query("UPDATE rules SET description = ?, target = ?, updated_at = ? WHERE id = ?")
-                .bind(description)
-                .bind(target)
-                .bind(&now)
-                .bind(&id)
-                .execute(db)
+            sqlx::query(
+                "UPDATE rules SET description = ?, target = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(description)
+            .bind(target)
+            .bind(&now)
+            .bind(&id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+            let failures = sync_rule_to_projects(db, &id)
                 .await
                 .map_err(|e| e.to_string())?;
-            let failures = sync_rule_to_projects(db, &id).await.map_err(|e| e.to_string())?;
             if !(applies_codex(target) && parse_codex_mode(content) == CodexMode::Skill) {
                 remove_codex_skill_source(&source_path, name);
             }
@@ -1399,7 +1579,11 @@ pub(crate) async fn import_backup_rule(
                 .await
                 .map_err(|e| e.to_string())?
                 .is_some();
-            let id = if id_hint.is_empty() || id_taken { Uuid::new_v4().to_string() } else { id_hint.to_string() };
+            let id = if id_hint.is_empty() || id_taken {
+                Uuid::new_v4().to_string()
+            } else {
+                id_hint.to_string()
+            };
             sqlx::query("INSERT INTO rules (id, name, description, target, source_path, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
                 .bind(&id)
                 .bind(name)
@@ -1462,7 +1646,11 @@ mod tests {
         fs::create_dir_all(&project).unwrap();
         fs::create_dir_all(lib.join("rules")).unwrap();
         fs::create_dir_all(lib.join("skills")).unwrap();
-        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::migrate!("./migrations").run(&pool).await.unwrap();
         sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'proj', ?, '2026-01-01')")
             .bind(project.to_string_lossy().to_string())
@@ -1501,43 +1689,74 @@ mod tests {
     #[tokio::test]
     async fn inline_rule_links_claude_and_inlines_codex() {
         let (db, project, lib) = setup("inline").await;
-        let source = add_rule(&db, &lib, "style", "both", "---\nname: style\n---\n\nUse tabs.\n").await;
+        let source = add_rule(
+            &db,
+            &lib,
+            "style",
+            "both",
+            "---\nname: style\n---\n\nUse tabs.\n",
+        )
+        .await;
 
-        apply_rule_to_project(&db, "p1", "style", true).await.unwrap();
+        apply_rule_to_project(&db, "p1", "style", true)
+            .await
+            .unwrap();
 
         let claude = project.join(".claude/rules/style.md");
         assert_eq!(fs::read_link(&claude).unwrap(), source);
         let agents = fs::read_to_string(project.join("AGENTS.md")).unwrap();
         assert!(agents.contains("Use tabs."));
-        assert!(!agents.contains("name: style"), "frontmatter stays out of AGENTS.md");
+        assert!(
+            !agents.contains("name: style"),
+            "frontmatter stays out of AGENTS.md"
+        );
 
         // Editing the source shows up through the link; the AGENTS.md block needs a sync.
         fs::write(&source, "---\nname: style\n---\n\nUse spaces.\n").unwrap();
         assert!(fs::read_to_string(&claude).unwrap().contains("Use spaces."));
-        assert!(sync_rule_to_projects(&db, "style").await.unwrap().is_empty());
-        assert!(fs::read_to_string(project.join("AGENTS.md")).unwrap().contains("Use spaces."));
+        assert!(sync_rule_to_projects(&db, "style")
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(fs::read_to_string(project.join("AGENTS.md"))
+            .unwrap()
+            .contains("Use spaces."));
     }
 
     #[tokio::test]
     async fn skill_mode_rule_becomes_a_codex_skill() {
         let (db, project, lib) = setup("skill-mode").await;
-        add_rule(&db, &lib, "ci", "codex", "---\nname: ci\ncodex_mode: skill\n---\n\nPin actions.\n").await;
+        add_rule(
+            &db,
+            &lib,
+            "ci",
+            "codex",
+            "---\nname: ci\ncodex_mode: skill\n---\n\nPin actions.\n",
+        )
+        .await;
 
         apply_rule_to_project(&db, "p1", "ci", true).await.unwrap();
 
         let dest = project.join(".agents/skills/ci");
         assert!(is_symlink(&dest));
         let skill_md = fs::read_to_string(dest.join("SKILL.md")).unwrap();
-        assert!(skill_md.starts_with("---\nname: ci\ndescription: \"Use \\\"quotes\\\" carefully\"\n---"));
+        assert!(skill_md
+            .starts_with("---\nname: ci\ndescription: \"Use \\\"quotes\\\" carefully\"\n---"));
         assert!(skill_md.contains("Pin actions."));
         assert!(!project.join("AGENTS.md").exists());
         assert!(!project.join(".claude/rules/ci.md").exists());
 
         // Switching back to inline drops the skill link and writes the block.
-        fs::write(lib.join("rules/ci.md"), "---\nname: ci\n---\n\nPin actions.\n").unwrap();
+        fs::write(
+            lib.join("rules/ci.md"),
+            "---\nname: ci\n---\n\nPin actions.\n",
+        )
+        .unwrap();
         assert!(sync_rule_to_projects(&db, "ci").await.unwrap().is_empty());
         assert!(!is_symlink(&dest));
-        assert!(fs::read_to_string(project.join("AGENTS.md")).unwrap().contains("Pin actions."));
+        assert!(fs::read_to_string(project.join("AGENTS.md"))
+            .unwrap()
+            .contains("Pin actions."));
     }
 
     #[tokio::test]
@@ -1558,13 +1777,21 @@ mod tests {
         fs::write(&claude, "my local tweak\n").unwrap();
         apply_rule_to_project(&db, "p1", "git", true).await.unwrap();
         assert!(is_symlink(&claude));
-        assert_eq!(backups_of(&project, ".claude/rules/git.md"), vec!["my local tweak\n".to_string()]);
+        assert_eq!(
+            backups_of(&project, ".claude/rules/git.md"),
+            vec!["my local tweak\n".to_string()]
+        );
     }
 
     fn backups_of(project: &Path, rel: &str) -> Vec<String> {
         let dir = crate::commands::project_links::project_backup_dir(project);
-        let Ok(stamps) = fs::read_dir(dir) else { return Vec::new() };
-        stamps.flatten().filter_map(|e| fs::read_to_string(e.path().join(rel)).ok()).collect()
+        let Ok(stamps) = fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        stamps
+            .flatten()
+            .filter_map(|e| fs::read_to_string(e.path().join(rel)).ok())
+            .collect()
     }
 
     #[tokio::test]
@@ -1588,14 +1815,19 @@ mod tests {
         set_target(&db, "rules", "doc", "codex").await;
         assert!(sync_rule_to_projects(&db, "doc").await.unwrap().is_empty());
         assert!(!claude.exists());
-        assert_eq!(backups_of(&project, ".claude/rules/doc.md"), vec!["edited by hand\n".to_string()]);
+        assert_eq!(
+            backups_of(&project, ".claude/rules/doc.md"),
+            vec!["edited by hand\n".to_string()]
+        );
     }
 
     #[tokio::test]
     async fn target_change_removes_the_dropped_engine() {
         let (db, project, lib) = setup("target").await;
         add_rule(&db, &lib, "lang", "both", "Speak Vietnamese.\n").await;
-        apply_rule_to_project(&db, "p1", "lang", true).await.unwrap();
+        apply_rule_to_project(&db, "p1", "lang", true)
+            .await
+            .unwrap();
 
         set_target(&db, "rules", "lang", "claude").await;
         assert!(sync_rule_to_projects(&db, "lang").await.unwrap().is_empty());
@@ -1608,7 +1840,11 @@ mod tests {
         let (db, project, lib) = setup("skills").await;
         let source = lib.join("skills/review");
         fs::create_dir_all(source.join("references")).unwrap();
-        fs::write(source.join("SKILL.md"), "---\nname: review\n---\nReview it.\n").unwrap();
+        fs::write(
+            source.join("SKILL.md"),
+            "---\nname: review\n---\nReview it.\n",
+        )
+        .unwrap();
         fs::write(source.join("references/a.md"), "ref").unwrap();
         sqlx::query(
             "INSERT INTO skills (id, name, description, target, source_path, updated_at)
@@ -1627,15 +1863,36 @@ mod tests {
         // Edited after the sync pass (beyond its slack).
         std::thread::sleep(std::time::Duration::from_millis(2100));
         fs::write(legacy.join("references/a.md"), "edited").unwrap();
-        apply_skill_to_project(&db, "p1", "review", true).await.unwrap();
-        assert_eq!(backups_of(&project, ".codex/skills/review/references/a.md"), vec!["edited".to_string()]);
-        agents_block::upsert(&project.join("AGENTS.md"), "skill", "review", "## Skill: review").unwrap();
+        apply_skill_to_project(&db, "p1", "review", true)
+            .await
+            .unwrap();
+        assert_eq!(
+            backups_of(&project, ".codex/skills/review/references/a.md"),
+            vec!["edited".to_string()]
+        );
+        agents_block::upsert(
+            &project.join("AGENTS.md"),
+            "skill",
+            "review",
+            "## Skill: review",
+        )
+        .unwrap();
 
-        apply_skill_to_project(&db, "p1", "review", true).await.unwrap();
+        apply_skill_to_project(&db, "p1", "review", true)
+            .await
+            .unwrap();
 
-        assert_eq!(fs::read_link(project.join(".claude/skills/review")).unwrap(), source);
-        assert_eq!(fs::read_link(project.join(".agents/skills/review")).unwrap(), source);
-        assert!(project.join(".agents/skills/review/references/a.md").exists());
+        assert_eq!(
+            fs::read_link(project.join(".claude/skills/review")).unwrap(),
+            source
+        );
+        assert_eq!(
+            fs::read_link(project.join(".agents/skills/review")).unwrap(),
+            source
+        );
+        assert!(project
+            .join(".agents/skills/review/references/a.md")
+            .exists());
         assert!(!legacy.exists());
         assert!(!project.join("AGENTS.md").exists(), "pointer block removed");
 
@@ -1644,21 +1901,32 @@ mod tests {
         fs::remove_file(&stale).unwrap();
         fs::create_dir_all(stale.join("references")).unwrap();
         fs::write(stale.join("references/a.md"), "older ref text").unwrap();
-        fs::write(stale.join("references/dropped.md"), "removed from source since").unwrap();
+        fs::write(
+            stale.join("references/dropped.md"),
+            "removed from source since",
+        )
+        .unwrap();
         fs::write(stale.join("SKILL.md"), "old body\n").unwrap();
         sqlx::query("UPDATE project_skills SET synced_hash_claude = ? WHERE skill_id = 'review'")
             .bind(crate::commands::skills::skill_hash("old body\n"))
             .execute(&db)
             .await
             .unwrap();
-        apply_skill_to_project(&db, "p1", "review", true).await.unwrap();
+        apply_skill_to_project(&db, "p1", "review", true)
+            .await
+            .unwrap();
         assert!(is_symlink(&stale));
 
         set_target(&db, "skills", "review", "claude").await;
-        assert!(sync_skill_to_projects(&db, "review").await.unwrap().is_empty());
+        assert!(sync_skill_to_projects(&db, "review")
+            .await
+            .unwrap()
+            .is_empty());
         assert!(!is_symlink(&project.join(".agents/skills/review")));
 
-        remove_skill_from_project_inner(&db, "p1", "review").await.unwrap();
+        remove_skill_from_project_inner(&db, "p1", "review")
+            .await
+            .unwrap();
         assert!(!is_symlink(&project.join(".claude/skills/review")));
         assert!(source.join("SKILL.md").exists(), "source untouched");
     }
@@ -1671,30 +1939,54 @@ mod tests {
         apply_rule_to_project(&db, "p1", "git", true).await.unwrap();
         assert!(project_folder_missing(&db, "p1").await);
         // Still no folder: nothing to do, nothing recreated.
-        assert_eq!(crate::commands::projects::install_pending_links(&db).await, 0);
+        assert_eq!(
+            crate::commands::projects::install_pending_links(&db).await,
+            0
+        );
         assert!(!project.exists());
 
         fs::create_dir_all(&project).unwrap();
         assert!(!project_folder_missing(&db, "p1").await);
-        assert_eq!(crate::commands::projects::install_pending_links(&db).await, 1);
-        assert_eq!(fs::read_link(project.join(".claude/rules/git.md")).unwrap(), source);
-        let manual: i64 = sqlx::query_scalar("SELECT manual FROM project_rules WHERE rule_id = 'git'")
-            .fetch_one(&db)
-            .await
-            .unwrap();
+        assert_eq!(
+            crate::commands::projects::install_pending_links(&db).await,
+            1
+        );
+        assert_eq!(
+            fs::read_link(project.join(".claude/rules/git.md")).unwrap(),
+            source
+        );
+        let manual: i64 =
+            sqlx::query_scalar("SELECT manual FROM project_rules WHERE rule_id = 'git'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(manual, 1, "a hand-picked link stays hand-picked");
         // Installed now: the next start has nothing left to do.
-        assert_eq!(crate::commands::projects::install_pending_links(&db).await, 0);
+        assert_eq!(
+            crate::commands::projects::install_pending_links(&db).await,
+            0
+        );
     }
 
     #[tokio::test]
     async fn missing_project_folder_keeps_the_link_and_installs_once_it_exists() {
         let (db, project, lib) = setup("missing").await;
         fs::remove_dir_all(&project).unwrap();
-        let rule_source = add_rule(&db, &lib, "git", "both", "---\nname: git\n---\n\nCommit in English.\n").await;
+        let rule_source = add_rule(
+            &db,
+            &lib,
+            "git",
+            "both",
+            "---\nname: git\n---\n\nCommit in English.\n",
+        )
+        .await;
         let skill_source = lib.join("skills/review");
         fs::create_dir_all(&skill_source).unwrap();
-        fs::write(skill_source.join("SKILL.md"), "---\nname: review\n---\nbody\n").unwrap();
+        fs::write(
+            skill_source.join("SKILL.md"),
+            "---\nname: review\n---\nbody\n",
+        )
+        .unwrap();
         sqlx::query(
             "INSERT INTO skills (id, name, description, target, source_path, updated_at)
              VALUES ('review', 'review', 'Review PRs', 'both', ?, '2026-01-01')",
@@ -1707,7 +1999,9 @@ mod tests {
         // Folder not on this machine: the links are settings and still get recorded, nothing is
         // written and the folder isn't recreated.
         apply_rule_to_project(&db, "p1", "git", true).await.unwrap();
-        apply_skill_to_project(&db, "p1", "review", false).await.unwrap();
+        apply_skill_to_project(&db, "p1", "review", false)
+            .await
+            .unwrap();
         assert!(!project.exists());
         let links: (i64, i64) = sqlx::query_as(
             "SELECT (SELECT COUNT(*) FROM project_rules WHERE project_id = 'p1' AND rule_id = 'git' AND manual = 1),
@@ -1719,22 +2013,46 @@ mod tests {
         assert_eq!(links, (1, 1));
         // Updating the library skips it quietly.
         assert!(sync_rule_to_projects(&db, "git").await.unwrap().is_empty());
-        assert!(sync_skill_to_projects(&db, "review").await.unwrap().is_empty());
+        assert!(sync_skill_to_projects(&db, "review")
+            .await
+            .unwrap()
+            .is_empty());
         assert!(!project.exists());
 
         // The folder shows up (cloned later): the next sync installs both.
         fs::create_dir_all(&project).unwrap();
         assert!(sync_rule_to_projects(&db, "git").await.unwrap().is_empty());
-        assert!(sync_skill_to_projects(&db, "review").await.unwrap().is_empty());
-        assert_eq!(fs::read_link(project.join(".claude/rules/git.md")).unwrap(), rule_source);
-        assert!(fs::read_to_string(project.join("AGENTS.md")).unwrap().contains("Commit in English."));
-        assert_eq!(fs::read_link(project.join(".claude/skills/review")).unwrap(), skill_source);
+        assert!(sync_skill_to_projects(&db, "review")
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            fs::read_link(project.join(".claude/rules/git.md")).unwrap(),
+            rule_source
+        );
+        assert!(fs::read_to_string(project.join("AGENTS.md"))
+            .unwrap()
+            .contains("Commit in English."));
+        assert_eq!(
+            fs::read_link(project.join(".claude/skills/review")).unwrap(),
+            skill_source
+        );
         // As does a re-apply (what "Re-apply" in the UI runs).
         fs::remove_dir_all(&project).unwrap();
         fs::create_dir_all(&project).unwrap();
-        apply_rule_to_project(&db, "p1", "git", false).await.unwrap();
-        apply_skill_to_project(&db, "p1", "review", false).await.unwrap();
-        assert_eq!(fs::read_link(project.join(".claude/rules/git.md")).unwrap(), rule_source);
-        assert_eq!(fs::read_link(project.join(".agents/skills/review")).unwrap(), skill_source);
+        apply_rule_to_project(&db, "p1", "git", false)
+            .await
+            .unwrap();
+        apply_skill_to_project(&db, "p1", "review", false)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_link(project.join(".claude/rules/git.md")).unwrap(),
+            rule_source
+        );
+        assert_eq!(
+            fs::read_link(project.join(".agents/skills/review")).unwrap(),
+            skill_source
+        );
     }
 }

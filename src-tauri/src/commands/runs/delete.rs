@@ -60,13 +60,17 @@ pub(crate) async fn delete_run_tree(
 
     let mut outcome = DeleteOutcome::default();
     for worker_id in &worker_ids {
-        outcome.leftover_files.extend(delete_single_run(db, registry, worker_id).await?);
+        outcome
+            .leftover_files
+            .extend(delete_single_run(db, registry, worker_id).await?);
         if let Some(c) = conductor {
             c.unregister_session(worker_id);
         }
         outcome.deleted_ids.push(worker_id.clone());
     }
-    outcome.leftover_files.extend(delete_single_run(db, registry, run_id).await?);
+    outcome
+        .leftover_files
+        .extend(delete_single_run(db, registry, run_id).await?);
     if let Some(c) = conductor {
         c.unregister_session(run_id);
     }
@@ -101,7 +105,9 @@ pub(crate) async fn delete_run_inner(
     registry: &RunRegistry,
     run_id: &str,
 ) -> Result<(), String> {
-    delete_run_tree(db, registry, None, run_id).await.map(|_| ())
+    delete_run_tree(db, registry, None, run_id)
+        .await
+        .map(|_| ())
 }
 
 /// Core logic for deleting a single run. Removes the DB row and its linked rows,
@@ -365,23 +371,18 @@ pub async fn delete_all_runs_inner(
              SELECT 1 FROM runs c WHERE c.id = r.conductor_run_id AND c.protected = 1 \
          )",
     )
-        .bind(project_id)
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    .bind(project_id)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
 
     let conductor = app.try_state::<crate::conductor::ConductorState>();
     let mut deleted = 0u32;
     for row in &rows {
         let id: String = row.get("id");
         // A worker already removed with its session simply fails to load here.
-        if let Ok(outcome) = delete_run_tree(
-            db,
-            registry,
-            conductor.as_ref().map(|c| c.inner()),
-            &id,
-        )
-        .await
+        if let Ok(outcome) =
+            delete_run_tree(db, registry, conductor.as_ref().map(|c| c.inner()), &id).await
         {
             deleted += outcome.deleted;
             prune_run_audit(db, &outcome.deleted_ids).await;

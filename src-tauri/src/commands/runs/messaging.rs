@@ -22,7 +22,11 @@ pub async fn mark_run_seen_inner(db: &Db, run_id: &str) -> Result<bool, String> 
 /// actually at the desktop (a run finishing on an unattended screen stays
 /// unread on the phone).
 #[tauri::command]
-pub async fn mark_run_seen(app: AppHandle, db: State<'_, Db>, run_id: String) -> Result<(), String> {
+pub async fn mark_run_seen(
+    app: AppHandle,
+    db: State<'_, Db>,
+    run_id: String,
+) -> Result<(), String> {
     if !crate::remote::push::presence::desktop_in_use() {
         return Ok(());
     }
@@ -55,7 +59,9 @@ pub(crate) async fn stop_local_sidecar(registry: &RunRegistry, run_id: &str) -> 
     };
     // Not live, but its finished turn's process may still be warm: let it go.
     crate::runs::warm::release(run_id);
-    let Some(mut handles) = handle else { return false };
+    let Some(mut handles) = handle else {
+        return false;
+    };
     // Its open prompts die with it. Cleared here, not left to its drain: a
     // resume may register the next turn first, and that drain then leaves the
     // run's prompts alone — stale ones would linger in every Inbox and answer
@@ -254,7 +260,8 @@ pub(crate) async fn send_user_message_inner(
         .fetch_one(db)
         .await
         .map_err(|e| e.to_string())?;
-    let account_id = crate::commands::stats::turn_account_id(db, &engine, Some(&payload.run_id)).await;
+    let account_id =
+        crate::commands::stats::turn_account_id(db, &engine, Some(&payload.run_id)).await;
     crate::commands::stats::enforce_budget(
         db,
         &engine,
@@ -273,7 +280,10 @@ pub(crate) async fn send_user_message_inner(
     // resumed for it once that turn is over (see `prompt_input`).
     let resume = || {
         let (app, run_id) = (app.clone(), payload.run_id.clone());
-        let (mode, override_budget) = (payload.resume_permission_mode.clone(), payload.override_budget);
+        let (mode, override_budget) = (
+            payload.resume_permission_mode.clone(),
+            payload.override_budget,
+        );
         async move {
             use tauri::Manager;
             resume_run_with(
@@ -316,7 +326,8 @@ pub(crate) async fn send_user_message_inner(
     // waiting for it (the session isn't reading its input yet).
     let log_buf_for_failure = log_buf.clone();
     let record = {
-        let (app, run_id, log_buf, log_line) = (app.clone(), payload.run_id.clone(), log_buf, log_line);
+        let (app, run_id, log_buf, log_line) =
+            (app.clone(), payload.run_id.clone(), log_buf, log_line);
         move || async move { log_user_turn(&app, &run_id, &log_buf, &log_line).await }
     };
     match tokio::time::timeout(crate::runs::stdin_writer::ACK_TIMEOUT, &mut written).await {
@@ -353,7 +364,12 @@ pub(crate) async fn send_user_message_inner(
 /// Log a user's turn and send it to the run's viewers as one of its stream
 /// events, stamped under the log lock (see `append_log_record`), so a viewer
 /// shows it once: live, or from the log it attached to.
-pub(super) async fn log_user_turn(app: &AppHandle, run_id: &str, log_buf: &Arc<TokioMutex<String>>, log_line: &str) {
+pub(super) async fn log_user_turn(
+    app: &AppHandle,
+    run_id: &str,
+    log_buf: &Arc<TokioMutex<String>>,
+    log_line: &str,
+) {
     use tauri::Emitter;
     let mut buf = log_buf.lock().await;
     buf.push_str(log_line);
@@ -367,9 +383,17 @@ pub(super) async fn log_user_turn(app: &AppHandle, run_id: &str, log_buf: &Arc<T
 
 /// A queued prompt the session never took (its input broke): an error line in
 /// the run, after the user's record logged for it.
-pub(super) async fn log_undelivered(app: &AppHandle, run_id: &str, log_buf: &Arc<TokioMutex<String>>, error: &str) {
+pub(super) async fn log_undelivered(
+    app: &AppHandle,
+    run_id: &str,
+    log_buf: &Arc<TokioMutex<String>>,
+    error: &str,
+) {
     use tauri::Emitter;
-    let (record, line) = match local_log_record("error", &format!("⚠ The message above was not delivered: {error}")) {
+    let (record, line) = match local_log_record(
+        "error",
+        &format!("⚠ The message above was not delivered: {error}"),
+    ) {
         Ok(r) => r,
         Err(_) => return,
     };
@@ -461,8 +485,7 @@ pub(crate) async fn respond_permission_inner(
     if !matches!(payload.decision.as_str(), "allow" | "deny" | "ask") {
         return Err(format!("unknown permission decision: {}", payload.decision));
     }
-    let Some(claimed) =
-        crate::runs::permission::take_pending(&payload.run_id, &payload.request_id)
+    let Some(claimed) = crate::runs::permission::take_pending(&payload.run_id, &payload.request_id)
     else {
         return Err(PERMISSION_ALREADY_HANDLED.to_string());
     };
@@ -575,8 +598,12 @@ pub(super) fn input_stall_hook(
             // then (it may have ended, or be parked warm). While it is live the
             // line also goes out, stamped under the log lock (see
             // `append_log_record`).
-            let (out_app, out_run, registry, log_path) =
-                (app.clone(), run_id.clone(), registry.clone(), log_path.clone());
+            let (out_app, out_run, registry, log_path) = (
+                app.clone(),
+                run_id.clone(),
+                registry.clone(),
+                log_path.clone(),
+            );
             tauri::async_runtime::spawn(async move {
                 let record = format!("[log:warn] {}\n", line);
                 let _ = append_log_record(&registry, &out_run, &log_path, &record, || {
@@ -717,7 +744,11 @@ mod run_seen_tests {
     use super::*;
 
     async fn seen_at(db: &Db, id: &str) -> Option<String> {
-        sqlx::query_scalar("SELECT seen_at FROM runs WHERE id = ?").bind(id).fetch_one(db).await.unwrap()
+        sqlx::query_scalar("SELECT seen_at FROM runs WHERE id = ?")
+            .bind(id)
+            .fetch_one(db)
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -727,14 +758,26 @@ mod run_seen_tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT, finished_at TEXT, seen_at TEXT)")
-            .execute(&db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT, finished_at TEXT, seen_at TEXT)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
         for (id, status, finished, seen) in [
             ("new", "done", Some("2026-11-16T10:00:00+00:00"), None),
-            ("later_turn", "failed", Some("2026-11-16T10:00:00+00:00"), Some("2026-11-16T09:00:00+00:00")),
-            ("seen", "done", Some("2026-11-16T10:00:00+00:00"), Some("2026-11-16T10:00:00+00:00")),
+            (
+                "later_turn",
+                "failed",
+                Some("2026-11-16T10:00:00+00:00"),
+                Some("2026-11-16T09:00:00+00:00"),
+            ),
+            (
+                "seen",
+                "done",
+                Some("2026-11-16T10:00:00+00:00"),
+                Some("2026-11-16T10:00:00+00:00"),
+            ),
             ("running", "running", None, None),
         ] {
             sqlx::query("INSERT INTO runs (id, status, finished_at, seen_at) VALUES (?, ?, ?, ?)")
@@ -749,7 +792,10 @@ mod run_seen_tests {
         assert!(mark_run_seen_inner(&db, "new").await.unwrap());
         assert!(seen_at(&db, "new").await.is_some());
         assert!(mark_run_seen_inner(&db, "later_turn").await.unwrap());
-        assert_ne!(seen_at(&db, "later_turn").await.as_deref(), Some("2026-11-16T09:00:00+00:00"));
+        assert_ne!(
+            seen_at(&db, "later_turn").await.as_deref(),
+            Some("2026-11-16T09:00:00+00:00")
+        );
         // Nothing to do: already seen, or no result yet (no event, no list push).
         assert!(!mark_run_seen_inner(&db, "seen").await.unwrap());
         assert!(!mark_run_seen_inner(&db, "running").await.unwrap());

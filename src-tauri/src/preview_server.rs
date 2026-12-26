@@ -9,12 +9,12 @@ use axum::{
     Router,
 };
 use rand::RngCore;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use std::{
     collections::HashMap,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex},
 };
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 /// Lazily initialized server and its root-scoped tokens.
 /// Prefix read for charset detection.
@@ -581,7 +581,12 @@ mod tests {
     #[tokio::test]
     async fn hidden_entries_are_forbidden() {
         let fixture = Fixture::new();
-        for path in ["/token/.env", "/token/.git/config", "/token/%2eenv", "/token/env-link"] {
+        for path in [
+            "/token/.env",
+            "/token/.git/config",
+            "/token/%2eenv",
+            "/token/env-link",
+        ] {
             assert_eq!(
                 fixture.request(path, &[]).await.status(),
                 StatusCode::FORBIDDEN,
@@ -589,7 +594,10 @@ mod tests {
             );
         }
         assert_eq!(
-            fixture.request("/token/.well-known/a.txt", &[]).await.status(),
+            fixture
+                .request("/token/.well-known/a.txt", &[])
+                .await
+                .status(),
             StatusCode::OK
         );
     }

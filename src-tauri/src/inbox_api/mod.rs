@@ -173,22 +173,28 @@ pub async fn save_enabled(db: &Db, enabled: bool) -> Result<(), sqlx::Error> {
 /// Re-apply `inbox_api_enabled` after a device sync or backup import wrote it
 /// to the database. Spawns a task so the sync report is not blocked.
 pub fn settings_imported(app: tauri::AppHandle) {
-    let Some(api) = app.try_state::<InboxApiState>() else { return };
-    let Some(translate) = app.try_state::<crate::commands::translate::TranslateState>() else { return };
-    let Some(slack) = app.try_state::<crate::slack_threads::SlackThreadsState>() else { return };
+    let Some(api) = app.try_state::<InboxApiState>() else {
+        return;
+    };
+    let Some(translate) = app.try_state::<crate::commands::translate::TranslateState>() else {
+        return;
+    };
+    let Some(slack) = app.try_state::<crate::slack_threads::SlackThreadsState>() else {
+        return;
+    };
     let api = api.inner().clone();
     let translate = translate.inner().clone();
     let slack = slack.inner().clone();
     tauri::async_runtime::spawn(async move {
         let db = {
-            let Some(db) = app.try_state::<crate::db::Db>() else { return };
+            let Some(db) = app.try_state::<crate::db::Db>() else {
+                return;
+            };
             db.inner().clone()
         };
         let enabled = load_enabled(&db).await;
         if api.enabled() != enabled {
-            if let Err(e) =
-                server::set_enabled(app, db, api, translate, slack, enabled).await
-            {
+            if let Err(e) = server::set_enabled(app, db, api, translate, slack, enabled).await {
                 tracing::warn!(event = "inbox_api_sync_toggle_failed", error = %e);
             }
         }

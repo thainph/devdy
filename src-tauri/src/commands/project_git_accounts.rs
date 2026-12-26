@@ -315,7 +315,9 @@ mod tests {
         ] {
             sqlx::query(sql).execute(&db).await.unwrap();
         }
-        assert!(matches!(cloud_provider("cloudflare"), Ok(p) if p.default_column == "cloudflare_account_id"));
+        assert!(
+            matches!(cloud_provider("cloudflare"), Ok(p) if p.default_column == "cloudflare_account_id")
+        );
         set_enabled(&db, CLOUDFLARE, "p1", "x", true).await.unwrap();
         set_enabled(&db, CLOUDFLARE, "p1", "y", true).await.unwrap();
         let def = || async {
@@ -326,7 +328,9 @@ mod tests {
                 .get::<Option<String>, _>(0)
         };
         assert_eq!(def().await.as_deref(), Some("x"));
-        set_enabled(&db, CLOUDFLARE, "p1", "x", false).await.unwrap();
+        set_enabled(&db, CLOUDFLARE, "p1", "x", false)
+            .await
+            .unwrap();
         assert_eq!(def().await.as_deref(), Some("y"));
     }
 }

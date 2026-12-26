@@ -18,8 +18,8 @@
 use crate::db::Db;
 use crate::runs::sidecar::insert_usage_from_result;
 use serde_json::Value;
-use std::fs;
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use tauri::State;
@@ -115,7 +115,9 @@ impl ParseState {
 
     /// Token counts or the model differ (what the usage ledger is built from).
     fn usage_differs(&self, other: &ParseState) -> bool {
-        self.usage != other.usage || self.turn_count != other.turn_count || self.model != other.model
+        self.usage != other.usage
+            || self.turn_count != other.turn_count
+            || self.model != other.model
     }
 }
 
@@ -286,7 +288,11 @@ pub(crate) fn convert_range(
 /// Parse a whole transcript in one pass. Returns `None` when the file holds no
 /// conversation for `project_path` (e.g. an encoded-dir hash collision).
 #[cfg(test)]
-pub(crate) fn parse_with(file: &Path, project_path: &str, format: TranscriptFormat) -> Option<ParsedTranscript> {
+pub(crate) fn parse_with(
+    file: &Path,
+    project_path: &str,
+    format: TranscriptFormat,
+) -> Option<ParsedTranscript> {
     let len = fs::metadata(file).ok()?.len();
     let mut state = ParseState::default();
     let mut log = Vec::new();
@@ -429,7 +435,10 @@ static CURSORS: LazyLock<Mutex<HashMap<String, SyncCursor>>> = LazyLock::new(Mut
 const MAX_CURSORS: usize = 2048;
 
 fn take_cursor(run_id: &str) -> Option<SyncCursor> {
-    CURSORS.lock().unwrap_or_else(|e| e.into_inner()).remove(run_id)
+    CURSORS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(run_id)
 }
 
 fn put_cursor(run_id: &str, cursor: SyncCursor) {
@@ -527,7 +536,15 @@ fn plan_sync(
     if let Some(c) = resumable {
         let mut state = c.state.clone();
         let mut bytes = Vec::new();
-        let read = convert_range(file, c.offset, stamp.len, project_path, format, &mut state, &mut bytes);
+        let read = convert_range(
+            file,
+            c.offset,
+            stamp.len,
+            project_path,
+            format,
+            &mut state,
+            &mut bytes,
+        );
         if !read.as_ref().is_ok_and(|o| *o > c.offset) {
             // Nothing new but a partial line (or a failed read): keep the
             // cursor where it was.
@@ -548,7 +565,9 @@ fn plan_sync(
     }
     let tmp = staged_path(log_path);
     let mut state = ParseState::default();
-    let staged = stage(&tmp, |w| convert_range(file, 0, stamp.len, project_path, format, &mut state, w));
+    let staged = stage(&tmp, |w| {
+        convert_range(file, 0, stamp.len, project_path, format, &mut state, w)
+    });
     let offset = match staged {
         Ok(o) if format.is_valid(&state) => o,
         other => {
@@ -571,7 +590,12 @@ struct Applied {
 }
 
 /// Apply a pass to the run log and remember the new cursor. Blocking.
-fn apply_sync(run_id: &str, file: &Path, log_path: &Path, pass: SyncPass) -> std::io::Result<Applied> {
+fn apply_sync(
+    run_id: &str,
+    file: &Path,
+    log_path: &Path,
+    pass: SyncPass,
+) -> std::io::Result<Applied> {
     use std::io::Write;
     let SyncPass {
         plan,
@@ -635,7 +659,9 @@ fn is_runs_transcript(recorded: Option<&str>, file: &Path) -> bool {
     };
     // Compare resolved paths: the same file spelled differently (a symlinked
     // profile dir) is the run's own.
-    if own == file || matches!((fs::canonicalize(own), fs::canonicalize(file)), (Ok(a), Ok(b)) if a == b) {
+    if own == file
+        || matches!((fs::canonicalize(own), fs::canonicalize(file)), (Ok(a), Ok(b)) if a == b)
+    {
         return true;
     }
     matches!((file_mtime(file), file_mtime(own)), (Some(f), Some(o)) if f > o)
@@ -762,12 +788,14 @@ pub(crate) async fn upsert_session_run_core(
     }
 
     // Existing run for this session?
-    if let Some(id) = sqlx::query_scalar::<_, String>("SELECT id FROM runs WHERE project_id = ? AND session_id = ?")
-        .bind(project_id)
-        .bind(session_id)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?
+    if let Some(id) = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM runs WHERE project_id = ? AND session_id = ?",
+    )
+    .bind(project_id)
+    .bind(session_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?
     {
         // One sync of a run at a time; read its marker under the lock.
         let _sync = lock_run(&id).await;
@@ -857,14 +885,24 @@ pub(crate) async fn upsert_session_run_core(
         let state = pass.state.clone();
         let applied = {
             let (file, conv_path, id) = (file.to_path_buf(), conv_path.clone(), id.clone());
-            blocking(move || apply_sync(&id, &file, &conv_path, pass).map_err(|e| e.to_string())).await??
+            blocking(move || apply_sync(&id, &file, &conv_path, pass).map_err(|e| e.to_string()))
+                .await??
         };
         let created_at = rfc3339_or_now(mtime);
         // Re-tally usage from the now-larger transcript so stats track the turns
         // added outside Devdy — only when the totals moved. created_at =
         // transcript mtime.
         if applied.usage_changed {
-            sync_run_usage(db, &id, project_id, project_name, engine, &state, &created_at).await;
+            sync_run_usage(
+                db,
+                &id,
+                project_id,
+                project_name,
+                engine,
+                &state,
+                &created_at,
+            )
+            .await;
         }
         // Remember where the transcript lives and how far we've mirrored it.
         // The transcript grew, so the session WAS worked on — outside Devdy, in
@@ -905,11 +943,13 @@ pub(crate) async fn upsert_session_run_core(
     // pending) so the watcher doesn't import a duplicate of a still-initializing
     // run.
     if defer_when_busy {
-        let running: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE project_id = ? AND status = 'running'")
-            .bind(project_id)
-            .fetch_one(db)
-            .await
-            .map_err(|e| e.to_string())?;
+        let running: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM runs WHERE project_id = ? AND status = 'running'",
+        )
+        .bind(project_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())?;
         if running > 0 {
             return Ok(SyncOutcome::Skipped);
         }
@@ -921,10 +961,16 @@ pub(crate) async fn upsert_session_run_core(
 
     // Convert straight into a staged log file (never the whole log in memory).
     let pass = {
-        let (file, log_path, project_path, id) =
-            (file.to_path_buf(), log_path.clone(), project_path.to_string(), new_id.clone());
-        blocking(move || plan_sync(&id, &file, &log_path, &project_path, format, None).map_err(|e| e.to_string()))
-            .await??
+        let (file, log_path, project_path, id) = (
+            file.to_path_buf(),
+            log_path.clone(),
+            project_path.to_string(),
+            new_id.clone(),
+        );
+        blocking(move || {
+            plan_sync(&id, &file, &log_path, &project_path, format, None).map_err(|e| e.to_string())
+        })
+        .await??
     };
     let Some(pass) = pass else {
         return Ok(SyncOutcome::Skipped);
@@ -970,7 +1016,9 @@ pub(crate) async fn upsert_session_run_core(
         Ok(r) if r.rows_affected() > 0 => {}
         other => {
             discard(&pass);
-            return other.map(|_| SyncOutcome::Skipped).map_err(|e| e.to_string());
+            return other
+                .map(|_| SyncOutcome::Skipped)
+                .map_err(|e| e.to_string());
         }
     }
 
@@ -978,12 +1026,22 @@ pub(crate) async fn upsert_session_run_core(
     let state = pass.state.clone();
     {
         let (file, log_path, id) = (file.to_path_buf(), log_path.clone(), new_id.clone());
-        blocking(move || apply_sync(&id, &file, &log_path, pass).map_err(|e| e.to_string())).await??;
+        blocking(move || apply_sync(&id, &file, &log_path, pass).map_err(|e| e.to_string()))
+            .await??;
     }
 
     // Record the session's accumulated token usage so the imported history shows
     // in stats. Cost is estimated (the transcript has no SDK total_cost_usd).
-    sync_run_usage(db, &new_id, project_id, project_name, engine, &state, &created_at).await;
+    sync_run_usage(
+        db,
+        &new_id,
+        project_id,
+        project_name,
+        engine,
+        &state,
+        &created_at,
+    )
+    .await;
 
     Ok(SyncOutcome::Imported(new_id))
 }
@@ -1012,9 +1070,16 @@ pub(crate) async fn upsert_claude_session(
         if !candidate.is_file() {
             continue;
         }
-        let outcome =
-            upsert_claude_session_file(db, project_id, project_name, project_path, session_id, &candidate, defer_when_busy)
-                .await?;
+        let outcome = upsert_claude_session_file(
+            db,
+            project_id,
+            project_name,
+            project_path,
+            session_id,
+            &candidate,
+            defer_when_busy,
+        )
+        .await?;
         if !matches!(outcome, SyncOutcome::Skipped) {
             return Ok(outcome);
         }
@@ -1073,9 +1138,10 @@ pub async fn reconcile_claude_sessions(
 
     // The directory listing (and a stat per transcript) runs on the blocking
     // pool, not on the async runtime.
-    let (transcripts, list_error) = tokio::task::spawn_blocking(move || list_claude_transcripts(&dirs))
-        .await
-        .map_err(|e| e.to_string())?;
+    let (transcripts, list_error) =
+        tokio::task::spawn_blocking(move || list_claude_transcripts(&dirs))
+            .await
+            .map_err(|e| e.to_string())?;
 
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut changed = 0i64;
@@ -1153,18 +1219,27 @@ pub(crate) mod test_support {
 
     /// A fresh temp dir for one test.
     pub fn temp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("devdy_sync_{}_{}", tag, Uuid::new_v4().simple()));
+        let d =
+            std::env::temp_dir().join(format!("devdy_sync_{}_{}", tag, Uuid::new_v4().simple()));
         fs::create_dir_all(&d).unwrap();
         d
     }
 
     fn append(file: &Path, bytes: &[u8]) {
-        let mut f = fs::OpenOptions::new().create(true).append(true).open(file).unwrap();
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+            .unwrap();
         f.write_all(bytes).unwrap();
     }
 
     /// Whole-file conversion: (log, state, consumed offset).
-    pub fn convert_all(file: &Path, project: &str, format: TranscriptFormat) -> (Vec<u8>, ParseState, u64) {
+    pub fn convert_all(
+        file: &Path,
+        project: &str,
+        format: TranscriptFormat,
+    ) -> (Vec<u8>, ParseState, u64) {
         let len = fs::metadata(file).unwrap().len();
         let mut st = ParseState::default();
         let mut log = Vec::new();
@@ -1175,7 +1250,12 @@ pub(crate) mod test_support {
     /// Grow a transcript in `chunk`-byte steps (splitting lines anywhere),
     /// converting only what's new after each step, and check the result equals
     /// converting the finished file in one pass.
-    pub fn assert_incremental_equals_full(content: &str, project: &str, format: TranscriptFormat, chunk: usize) {
+    pub fn assert_incremental_equals_full(
+        content: &str,
+        project: &str,
+        format: TranscriptFormat,
+        chunk: usize,
+    ) {
         let dir = temp_dir("incr");
         let file = dir.join("t.jsonl");
         fs::write(&file, b"").unwrap();
@@ -1188,7 +1268,11 @@ pub(crate) mod test_support {
             off = convert_range(&file, off, len, project, format, &mut st, &mut log).unwrap();
         }
         let (full_log, full_st, full_off) = convert_all(&file, project, format);
-        assert_eq!(String::from_utf8(log).unwrap(), String::from_utf8(full_log).unwrap(), "chunk={chunk}");
+        assert_eq!(
+            String::from_utf8(log).unwrap(),
+            String::from_utf8(full_log).unwrap(),
+            "chunk={chunk}"
+        );
         assert_eq!(st, full_st, "chunk={chunk}");
         assert_eq!(off, full_off, "chunk={chunk}");
         let _ = fs::remove_dir_all(&dir);
@@ -1204,7 +1288,11 @@ pub(crate) mod test_support {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
 
-        let db = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::migrate!("./migrations").run(&db).await.unwrap();
         let proj = temp_dir("proj");
         let project = proj.to_string_lossy().to_string();
@@ -1226,16 +1314,25 @@ pub(crate) mod test_support {
         .await
         .unwrap();
         let file = proj.join("transcript.jsonl");
-        let log_path = proj.join(".devdy").join("runs").join(format!("{run_id}.log"));
-        let sync = || upsert_session_run_core(&db, "p1", "P", &project, "s1", engine, &file, format, true);
+        let log_path = proj
+            .join(".devdy")
+            .join("runs")
+            .join(format!("{run_id}.log"));
+        let sync =
+            || upsert_session_run_core(&db, "p1", "P", &project, "s1", engine, &file, format, true);
         let check = || async {
             let (full_log, st, off) = convert_all(&file, &project, format);
-            assert_eq!(fs::read(&log_path).unwrap(), full_log, "log differs from a full rebuild");
-            let synced: Option<i64> = sqlx::query_scalar("SELECT transcript_synced_size FROM runs WHERE id = ?")
-                .bind(&run_id)
-                .fetch_one(&db)
-                .await
-                .unwrap();
+            assert_eq!(
+                fs::read(&log_path).unwrap(),
+                full_log,
+                "log differs from a full rebuild"
+            );
+            let synced: Option<i64> =
+                sqlx::query_scalar("SELECT transcript_synced_size FROM runs WHERE id = ?")
+                    .bind(&run_id)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
             assert_eq!(synced, Some(off as i64));
             let rows: Vec<(i64, i64, i64, i64, Option<i64>)> = sqlx::query_as(
                 "SELECT input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, num_turns
@@ -1246,7 +1343,16 @@ pub(crate) mod test_support {
             .await
             .unwrap();
             let u = &st.usage;
-            assert_eq!(rows, vec![(u.input, u.output, u.cache_creation, u.cache_read, Some(st.turn_count))]);
+            assert_eq!(
+                rows,
+                vec![(
+                    u.input,
+                    u.output,
+                    u.cache_creation,
+                    u.cache_read,
+                    Some(st.turn_count)
+                )]
+            );
         };
         let ino = || fs::metadata(&log_path).map(|m| m.ino()).unwrap();
         let no_tmp = || {
@@ -1324,7 +1430,11 @@ mod tests {
 
     fn temp_file(name: &str, content: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
-        p.push(format!("devdy_claude_test_{}_{}.jsonl", name, std::process::id()));
+        p.push(format!(
+            "devdy_claude_test_{}_{}.jsonl",
+            name,
+            std::process::id()
+        ));
         let mut f = fs::File::create(&p).unwrap();
         f.write_all(content.as_bytes()).unwrap();
         p
@@ -1336,26 +1446,40 @@ mod tests {
     /// different (shorter) transcript that replaces it. `{CWD}` = project.
     const CLAUDE_PARTS: [&str; 3] = [
         concat!(
-            r#"{"type":"queue-operation","operation":"enqueue","sessionId":"s"}"#, "\n",
-            r#"{"type":"user","cwd":"{CWD}","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>x</local-command-caveat>"}}"#, "\n",
-            r#"{"type":"user","cwd":"{CWD}","message":{"role":"user","content":"Sửa lỗi đăng nhập giúp tôi"}}"#, "\n",
+            r#"{"type":"queue-operation","operation":"enqueue","sessionId":"s"}"#,
             "\n",
-            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-x","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}],"usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":7,"cache_read_input_tokens":2}}}"#, "\n",
-            r#"{"type":"user","cwd":"{CWD}","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a.txt"}]}}"#, "\r\n",
+            r#"{"type":"user","cwd":"{CWD}","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>x</local-command-caveat>"}}"#,
+            "\n",
+            r#"{"type":"user","cwd":"{CWD}","message":{"role":"user","content":"Sửa lỗi đăng nhập giúp tôi"}}"#,
+            "\n",
+            "\n",
+            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-x","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}],"usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":7,"cache_read_input_tokens":2}}}"#,
+            "\n",
+            r#"{"type":"user","cwd":"{CWD}","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a.txt"}]}}"#,
+            "\r\n",
             "not json at all\n",
-            r#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"side"}],"usage":{"input_tokens":999}}}"#, "\n",
-            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-y","content":[{"type":"text","text":"Xong ✅"}],"usage":{"input_tokens":3,"output_tokens":4}}}"#, "\n",
+            r#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"side"}],"usage":{"input_tokens":999}}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-y","content":[{"type":"text","text":"Xong ✅"}],"usage":{"input_tokens":3,"output_tokens":4}}}"#,
+            "\n",
         ),
         concat!(
-            r#"{"type":"ai-title","aiTitle":"Login fix"}"#, "\n",
-            r#"{"type":"user","cwd":"{CWD}","message":{"role":"user","content":"<command-name>/usage</command-name>"}}"#, "\n",
-            r#"{"type":"user","cwd":"{CWD}","message":{"role":"user","content":"Thêm test nữa"}}"#, "\n",
-            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-x","content":[{"type":"text","text":"Đã thêm"}],"usage":{"input_tokens":20,"output_tokens":8,"cache_read_input_tokens":40}}}"#, "\n",
+            r#"{"type":"ai-title","aiTitle":"Login fix"}"#,
+            "\n",
+            r#"{"type":"user","cwd":"{CWD}","message":{"role":"user","content":"<command-name>/usage</command-name>"}}"#,
+            "\n",
+            r#"{"type":"user","cwd":"{CWD}","message":{"role":"user","content":"Thêm test nữa"}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-x","content":[{"type":"text","text":"Đã thêm"}],"usage":{"input_tokens":20,"output_tokens":8,"cache_read_input_tokens":40}}}"#,
+            "\n",
         ),
         concat!(
-            r#"{"type":"user","cwd":"{CWD}","message":{"role":"user","content":"Another"}}"#, "\n",
-            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-z","content":[{"type":"text","text":"One"}],"usage":{"input_tokens":1,"output_tokens":1}}}"#, "\n",
-            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Two"}],"usage":{"input_tokens":2,"output_tokens":2}}}"#, "\n",
+            r#"{"type":"user","cwd":"{CWD}","message":{"role":"user","content":"Another"}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"role":"assistant","model":"claude-z","content":[{"type":"text","text":"One"}],"usage":{"input_tokens":1,"output_tokens":1}}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Two"}],"usage":{"input_tokens":2,"output_tokens":2}}}"#,
+            "\n",
         ),
     ];
 
@@ -1377,7 +1501,15 @@ mod tests {
         let (log, st, _) = convert_all(&f, "/proj", CLAUDE_FORMAT);
         assert_eq!(p.log.as_bytes(), &log[..]);
         assert_eq!((p.turn_count, &p.usage), (3, &st.usage));
-        assert_eq!(p.usage, UsageTotals { input: 33, output: 17, cache_creation: 7, cache_read: 42 });
+        assert_eq!(
+            p.usage,
+            UsageTotals {
+                input: 33,
+                output: 17,
+                cache_creation: 7,
+                cache_read: 42
+            }
+        );
         assert_eq!(p.title, "Login fix");
         assert_eq!(p.model.as_deref(), Some("claude-x"));
         let _ = fs::remove_dir_all(&dir);
@@ -1426,7 +1558,11 @@ mod tests {
     #[tokio::test]
     async fn a_stale_copy_in_another_profile_never_rewrites_the_log() {
         use sqlx::sqlite::SqlitePoolOptions;
-        let db = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::migrate!("./migrations").run(&db).await.unwrap();
         let proj = temp_dir("stale-copy");
         let project = proj.to_string_lossy().to_string();
@@ -1437,10 +1573,19 @@ mod tests {
         fs::create_dir_all(&new_dir).unwrap();
         let (stale, live) = (old_dir.join("s1.jsonl"), new_dir.join("s1.jsonl"));
         fs::write(&stale, fill(CLAUDE_PARTS[0])).unwrap();
-        fs::write(&live, CLAUDE_PARTS.iter().map(|p| fill(p)).collect::<String>()).unwrap();
+        fs::write(
+            &live,
+            CLAUDE_PARTS.iter().map(|p| fill(p)).collect::<String>(),
+        )
+        .unwrap();
         // The stale copy was left behind an hour before the live one's last write.
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-        fs::File::options().append(true).open(&stale).unwrap().set_modified(old).unwrap();
+        fs::File::options()
+            .append(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'P', ?, 'x')")
             .bind(&project)
             .execute(&db)
@@ -1455,10 +1600,17 @@ mod tests {
         .execute(&db)
         .await
         .unwrap();
-        let log_path = proj.join(".devdy").join("runs").join(format!("{run_id}.log"));
+        let log_path = proj
+            .join(".devdy")
+            .join("runs")
+            .join(format!("{run_id}.log"));
         let sync = |f: std::path::PathBuf| {
             let (db, project) = (db.clone(), project.clone());
-            async move { upsert_claude_session_file(&db, "p1", "P", &project, "s1", &f, true).await.unwrap() }
+            async move {
+                upsert_claude_session_file(&db, "p1", "P", &project, "s1", &f, true)
+                    .await
+                    .unwrap()
+            }
         };
 
         assert!(matches!(sync(live.clone()).await, SyncOutcome::Updated(_)));
@@ -1467,7 +1619,11 @@ mod tests {
 
         // The stale copy is seen (watcher event, reconcile hitting its profile first).
         assert!(matches!(sync(stale.clone()).await, SyncOutcome::Skipped));
-        assert_eq!(fs::read(&log_path).unwrap(), full, "stale copy rewrote the log");
+        assert_eq!(
+            fs::read(&log_path).unwrap(),
+            full,
+            "stale copy rewrote the log"
+        );
 
         // A run already pointed at the stale copy (by the old bug) moves back to
         // the live one, and its log is rebuilt in full.
@@ -1482,16 +1638,20 @@ mod tests {
         assert!(matches!(sync(stale.clone()).await, SyncOutcome::Skipped));
         assert!(matches!(sync(live.clone()).await, SyncOutcome::Updated(_)));
         assert_eq!(fs::read(&log_path).unwrap(), full);
-        let recorded: Option<String> = sqlx::query_scalar("SELECT transcript_path FROM runs WHERE id = ?")
-            .bind(&run_id)
-            .fetch_one(&db)
-            .await
-            .unwrap();
+        let recorded: Option<String> =
+            sqlx::query_scalar("SELECT transcript_path FROM runs WHERE id = ?")
+                .bind(&run_id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
         assert_eq!(recorded.as_deref(), Some(live.to_string_lossy().as_ref()));
 
         // No recorded transcript (or it is gone): any copy may sync.
         assert!(is_runs_transcript(None, &stale));
-        assert!(is_runs_transcript(Some(proj.join("gone.jsonl").to_str().unwrap()), &stale));
+        assert!(is_runs_transcript(
+            Some(proj.join("gone.jsonl").to_str().unwrap()),
+            &stale
+        ));
         let _ = fs::remove_dir_all(&proj);
     }
 
@@ -1503,7 +1663,9 @@ mod tests {
         let log = dir.join("runs").join("x.log");
         let pass = plan_sync("invalid-run", &f, &log, "/proj", CLAUDE_FORMAT, None).unwrap();
         assert!(pass.is_none());
-        let left = fs::read_dir(dir.join("runs")).map(|d| d.count()).unwrap_or(0);
+        let left = fs::read_dir(dir.join("runs"))
+            .map(|d| d.count())
+            .unwrap_or(0);
         assert_eq!(left, 0);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1534,7 +1696,10 @@ mod tests {
         // The 40-char window lands inside "handling"; the cut falls back to the
         // space before it rather than leaving a half word.
         let long = "Please refactor the session title logic so it keeps handling long prompts";
-        assert_eq!(truncate(long, 40), "Please refactor the session title logic…");
+        assert_eq!(
+            truncate(long, 40),
+            "Please refactor the session title logic…"
+        );
         // No usable boundary (one long word): keep the full window.
         assert_eq!(truncate(&"a".repeat(50), 10), "aaaaaaaaaa…");
     }
@@ -1560,7 +1725,11 @@ mod tests {
         );
         let f = temp_file("kept", content);
         let p = parse_transcript(&f, "/proj").unwrap();
-        let lines: Vec<Value> = p.log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let lines: Vec<Value> = p
+            .log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
         assert_eq!(
             lines,
             [

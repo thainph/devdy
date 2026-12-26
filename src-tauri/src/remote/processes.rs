@@ -23,7 +23,9 @@
 
 use crate::procs::{ProcHistorySamples, ProcKind, ProcState, ProcTracker};
 use crate::remote::command::RejectReason;
-use crate::remote::handler::{accept, command_ack, command_ack_count, reject, send_payload, HandlerCtx};
+use crate::remote::handler::{
+    accept, command_ack, command_ack_count, reject, send_payload, HandlerCtx,
+};
 use crate::remote::protocol::{CmdPayload, RemoteChildProc, RemoteProcEntry, StreamPayload};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,15 +38,20 @@ fn display_command(cmd: &str, max: usize) -> String {
     let cmd = cmd.trim_start();
     let (argv0, rest) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
     let name = argv0.rsplit('/').next().unwrap_or(argv0);
-    let line = if rest.is_empty() { name.to_string() } else { format!("{name} {rest}") };
+    let line = if rest.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} {rest}")
+    };
     redact_command(&strip_home_dirs(&line), max)
 }
 
 /// Replace `/Users/<name>` and `/home/<name>` with `~` so no account name
 /// leaves the Host.
 fn strip_home_dirs(s: &str) -> String {
-    static HOME: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"/(?:Users|home)/[^/\s]+").expect("valid regex"));
+    static HOME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"/(?:Users|home)/[^/\s]+").expect("valid regex")
+    });
     HOME.replace_all(s, "~").into_owned()
 }
 
@@ -80,14 +87,18 @@ async fn send_snapshot(ctx: &HandlerCtx) {
                 ),
                 activity: crate::remote::run_menu::live_activity(&ctx.registry).await,
                 run_now: crate::remote::run_menu::live_now(&ctx.registry).await,
-                run_metrics: crate::remote::run_menu::live_metrics(&ctx.registry, &ctx.db, &Default::default()).await,
+                run_metrics: crate::remote::run_menu::live_metrics(
+                    &ctx.registry,
+                    &ctx.db,
+                    &Default::default(),
+                )
+                .await,
             },
         )
         .await;
         return;
     };
-    let snap =
-        crate::procs::commands::snapshot(&ctx.app, tracker.inner(), &ctx.db).await;
+    let snap = crate::procs::commands::snapshot(&ctx.app, tracker.inner(), &ctx.db).await;
     // Per-run totals from the sample just taken (no extra `ps`).
     let run_usage = crate::runs::runtime_snapshot::per_run_usage(&tracker.view());
     let now_secs = std::time::SystemTime::now()
@@ -162,7 +173,8 @@ async fn send_snapshot(ctx: &HandlerCtx) {
             ),
             activity: crate::remote::run_menu::live_activity(&ctx.registry).await,
             run_now: crate::remote::run_menu::live_now(&ctx.registry).await,
-            run_metrics: crate::remote::run_menu::live_metrics(&ctx.registry, &ctx.db, &run_usage).await,
+            run_metrics: crate::remote::run_menu::live_metrics(&ctx.registry, &ctx.db, &run_usage)
+                .await,
         },
     )
     .await;
@@ -322,7 +334,13 @@ async fn stop_targets(ctx: &HandlerCtx, targets: &[crate::procs::StopTarget], fo
         if t.kind == ProcKind::Run && t.state == ProcState::Active {
             if let Some(run_id) = &t.run_id {
                 if ctx.registry.lock().await.contains_key(run_id) {
-                    let _ = crate::commands::runs::cancel_run_inner(&ctx.registry, &ctx.db, run_id, true).await;
+                    let _ = crate::commands::runs::cancel_run_inner(
+                        &ctx.registry,
+                        &ctx.db,
+                        run_id,
+                        true,
+                    )
+                    .await;
                 }
             }
         }
@@ -424,7 +442,11 @@ mod tests {
         let out = redact_command(&long, 200);
         // Should be ≤ 200 chars (the '…' might push byte length slightly over if
         // the cutoff lands mid-multibyte, but for ASCII it's exactly 200).
-        assert!(out.chars().count() <= 201, "got {} chars", out.chars().count());
+        assert!(
+            out.chars().count() <= 201,
+            "got {} chars",
+            out.chars().count()
+        );
         assert!(out.ends_with('…'));
     }
 
@@ -448,10 +470,15 @@ mod tests {
 
     #[test]
     fn kill_process_reads_force_and_defaults_to_graceful() {
-        let parse = |v: serde_json::Value| serde_json::from_value::<crate::remote::protocol::CmdPayload>(v).unwrap();
-        let forced = parse(serde_json::json!({ "kind": "cmd", "action": "kill_process", "item_id": "e1", "force": true }));
+        let parse = |v: serde_json::Value| {
+            serde_json::from_value::<crate::remote::protocol::CmdPayload>(v).unwrap()
+        };
+        let forced = parse(
+            serde_json::json!({ "kind": "cmd", "action": "kill_process", "item_id": "e1", "force": true }),
+        );
         assert_eq!(forced.force, Some(true));
-        let plain = parse(serde_json::json!({ "kind": "cmd", "action": "kill_process", "item_id": "e1" }));
+        let plain =
+            parse(serde_json::json!({ "kind": "cmd", "action": "kill_process", "item_id": "e1" }));
         assert_eq!(plain.force, None, "an older Controller stops gracefully");
     }
 
@@ -540,7 +567,10 @@ mod tests {
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
         // skip_serializing_if = "Option::is_none" means the key must not appear.
-        assert!(j.get("sys_mem_total").is_none(), "sys_mem_total must be absent when None");
+        assert!(
+            j.get("sys_mem_total").is_none(),
+            "sys_mem_total must be absent when None"
+        );
     }
 
     #[test]
@@ -576,6 +606,9 @@ mod tests {
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
-        assert!(j.get("sys_cpu_count").is_none(), "sys_cpu_count must be absent when None");
+        assert!(
+            j.get("sys_cpu_count").is_none(),
+            "sys_cpu_count must be absent when None"
+        );
     }
 }

@@ -58,10 +58,7 @@ impl GitlabClient {
     }
 
     fn url(&self, suffix: &str) -> String {
-        format!(
-            "{}/projects/{}/{}",
-            self.api_base, self.project_ref, suffix
-        )
+        format!("{}/projects/{}/{}", self.api_base, self.project_ref, suffix)
     }
 
     /// GET a single JSON value, mapping HTTP status to a Vietnamese error (BR-005).
@@ -135,7 +132,11 @@ impl GitlabClient {
 /// Trailing slashes are stripped so `{host}/api/v4/...` builds cleanly.
 pub fn normalize_host(host: Option<&str>) -> String {
     let h = host.map(|s| s.trim()).unwrap_or("");
-    let h = if h.is_empty() { "https://gitlab.com" } else { h };
+    let h = if h.is_empty() {
+        "https://gitlab.com"
+    } else {
+        h
+    };
     h.trim_end_matches('/').to_string()
 }
 
@@ -145,9 +146,7 @@ fn encode_project_path(path: &str) -> String {
     let mut out = String::new();
     for b in path.trim().bytes() {
         match b {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
-                out.push(b as char)
-            }
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => out.push(b as char),
             _ => out.push_str(&format!("%{:02X}", b)),
         }
     }
@@ -267,9 +266,15 @@ impl TaskLocation<'_> {
         let (dir, file) = if run_type == "analyze_issue" {
             (format!("issue-{}", number), "issue.md")
         } else if self.provider == "gitlab" {
-            (format!("mr-{}", number), if fix { "mr-fix.md" } else { "mr.md" })
+            (
+                format!("mr-{}", number),
+                if fix { "mr-fix.md" } else { "mr.md" },
+            )
         } else {
-            (format!("pr-{}", number), if fix { "pr-fix.md" } else { "pr.md" })
+            (
+                format!("pr-{}", number),
+                if fix { "pr-fix.md" } else { "pr.md" },
+            )
         };
         std::path::Path::new(self.project_path)
             .join(".devdy")
@@ -325,7 +330,9 @@ fn note_author(node: &Value) -> String {
 impl GitlabClient {
     /// Fetch a GitLab issue + its human notes and render task markdown (FR-002).
     pub async fn build_issue_markdown(&self, issue_iid: u64) -> Result<String, String> {
-        let issue = self.get_json(&self.url(&format!("issues/{}", issue_iid))).await?;
+        let issue = self
+            .get_json(&self.url(&format!("issues/{}", issue_iid)))
+            .await?;
 
         let title = issue.get("title").and_then(Value::as_str).unwrap_or("");
         let author = author_name(&issue);
@@ -343,7 +350,10 @@ impl GitlabClient {
                     .join(", ")
             })
             .unwrap_or_default();
-        let body = issue.get("description").and_then(Value::as_str).unwrap_or("");
+        let body = issue
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("");
 
         let mut md = format!(
             "---\nissue: {}\ntitle: {}\nauthor: {}\ncreated: {}\nlabels: {}\nfetched_at: {}\n---\n\n# {}\n\n{}\n\n",
@@ -485,9 +495,17 @@ impl GitlabClient {
                     let new_path = f.get("new_path").and_then(Value::as_str).unwrap_or("");
                     let status = if f.get("new_file").and_then(Value::as_bool).unwrap_or(false) {
                         "added"
-                    } else if f.get("deleted_file").and_then(Value::as_bool).unwrap_or(false) {
+                    } else if f
+                        .get("deleted_file")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
                         "deleted"
-                    } else if f.get("renamed_file").and_then(Value::as_bool).unwrap_or(false) {
+                    } else if f
+                        .get("renamed_file")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
                         "renamed"
                     } else {
                         "modified"
@@ -522,7 +540,10 @@ impl GitlabClient {
 
         let human: Vec<&Value> = notes.iter().filter(|n| note_is_human(n)).collect();
 
-        let general: Vec<&&Value> = human.iter().filter(|n| n.get("position").is_none()).collect();
+        let general: Vec<&&Value> = human
+            .iter()
+            .filter(|n| n.get("position").is_none())
+            .collect();
         if !general.is_empty() {
             md.push_str("## Comments\n\n");
             for note in &general {
@@ -535,7 +556,10 @@ impl GitlabClient {
             }
         }
 
-        let inline: Vec<&&Value> = human.iter().filter(|n| n.get("position").is_some()).collect();
+        let inline: Vec<&&Value> = human
+            .iter()
+            .filter(|n| n.get("position").is_some())
+            .collect();
         if !inline.is_empty() {
             md.push_str("## Inline Review Comments\n\n");
             for note in &inline {
@@ -556,7 +580,10 @@ impl GitlabClient {
                     note_author(note),
                     location,
                     note.get("created_at").and_then(Value::as_str).unwrap_or(""),
-                    note.get("body").and_then(Value::as_str).unwrap_or("").trim(),
+                    note.get("body")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim(),
                 ));
             }
         }
@@ -601,7 +628,12 @@ mod tests {
     #[test]
     fn repo_slug_sanitizes_and_suffixes() {
         // Namespace with nested path, dots, spaces, uppercase -> all normalized.
-        let slug = repo_slug("gitlab", "My Group/Sub.Group", "Web App", "abcdef0123456789");
+        let slug = repo_slug(
+            "gitlab",
+            "My Group/Sub.Group",
+            "Web App",
+            "abcdef0123456789",
+        );
         assert_eq!(slug, "gitlab-my-group-sub-group-web-app-abcdef");
     }
 
@@ -621,7 +653,11 @@ mod tests {
     }
 
     fn loc(provider: &'static str) -> TaskLocation<'static> {
-        TaskLocation { project_path: "/p", repo_slug: "slug", provider }
+        TaskLocation {
+            project_path: "/p",
+            repo_slug: "slug",
+            provider,
+        }
     }
 
     #[test]
@@ -650,7 +686,10 @@ mod tests {
             loc("gitlab").file("pr_fix", 5),
             std::path::PathBuf::from("/p/.devdy/tasks/slug/mr-5/mr-fix.md")
         );
-        assert_ne!(loc("github").file("pr_fix", 5), loc("github").file("review_pr", 5));
+        assert_ne!(
+            loc("github").file("pr_fix", 5),
+            loc("github").file("review_pr", 5)
+        );
     }
 
     #[test]
@@ -733,15 +772,18 @@ mod tests {
 
     #[test]
     fn system_notes_are_filtered() {
-        let sys = json!({"system": true, "body": "changed the label", "author": {"username": "alice"}});
-        let human = json!({"system": false, "body": "real comment", "author": {"username": "alice"}});
+        let sys =
+            json!({"system": true, "body": "changed the label", "author": {"username": "alice"}});
+        let human =
+            json!({"system": false, "body": "real comment", "author": {"username": "alice"}});
         assert!(!note_is_human(&sys));
         assert!(note_is_human(&human));
     }
 
     #[test]
     fn bot_notes_are_filtered() {
-        let bot_flag = json!({"system": false, "body": "x", "author": {"username": "svc", "bot": true}});
+        let bot_flag =
+            json!({"system": false, "body": "x", "author": {"username": "svc", "bot": true}});
         let bot_name = json!({"system": false, "body": "x", "author": {"username": "dependabot"}});
         let bot_suffix = json!({"system": false, "body": "x", "author": {"username": "foo[bot]"}});
         let human = json!({"system": false, "body": "x", "author": {"username": "carol"}});
@@ -757,14 +799,17 @@ mod tests {
         assert!(map_status_error(404).contains("Không tìm thấy"));
         assert!(map_status_error(500).contains("500"));
         // PAT never leaks in an error string.
-        assert!(!map_status_error(401).to_lowercase().contains("token=") );
+        assert!(!map_status_error(401).to_lowercase().contains("token="));
     }
 
     #[test]
     fn normalize_host_defaults_and_trims() {
         assert_eq!(normalize_host(None), "https://gitlab.com");
         assert_eq!(normalize_host(Some("  ")), "https://gitlab.com");
-        assert_eq!(normalize_host(Some("https://git.acme.io/")), "https://git.acme.io");
+        assert_eq!(
+            normalize_host(Some("https://git.acme.io/")),
+            "https://git.acme.io"
+        );
     }
 
     #[test]

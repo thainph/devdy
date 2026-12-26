@@ -14,10 +14,10 @@
 //! source's name, settings, links and repos (keeping its own path); one found nowhere is created
 //! at the source's path moved under this machine's home (no folder is created, nothing cloned).
 
+use crate::commands::mcp;
 use crate::commands::settings_backup::{
     self as backup, Bundle, LinkWarning, ProjectApply, ProjectEntry, SecretPayload, Upsert,
 };
-use crate::commands::mcp;
 use crate::db::Db;
 use crate::device_sync::plan::sections_of;
 use crate::device_sync::transport::{ERR_BUNDLE_CORRUPT, ERR_BUNDLE_VERSION, ERR_TOO_LARGE};
@@ -137,7 +137,10 @@ pub async fn build_sync_bundle(
     cats: &SyncCategories,
     key: &[u8; 32],
 ) -> Result<Vec<u8>, String> {
-    let sections = backup::Sections { carry_user_ssh_keys: !cats.skip_personal_ssh_keys, ..sections_of(cats) };
+    let sections = backup::Sections {
+        carry_user_ssh_keys: !cats.skip_personal_ssh_keys,
+        ..sections_of(cats)
+    };
     let (mut bundle, secrets) = backup::collect_sections(app, db, true, sections).await?;
     // `home_dir` stays: a project created on the puller moves under its home (the bundle is
     // sealed end to end, only the user's own devices open it).
@@ -177,7 +180,9 @@ pub(crate) fn sync_setting_keys() -> Vec<String> {
         .collect()
 }
 
-pub(crate) async fn collect_builtin_disabled(db: &Db) -> Result<BTreeMap<String, Vec<String>>, String> {
+pub(crate) async fn collect_builtin_disabled(
+    db: &Db,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT p.name, d.name FROM project_builtin_mcp_disabled d \
          JOIN projects p ON p.id = d.project_id ORDER BY p.name, d.name",
@@ -261,7 +266,10 @@ fn open_payload(bytes: Vec<u8>, key: &[u8; 32]) -> Result<SyncPayload, String> {
 // ---- Open --------------------------------------------------------------------
 
 /// Decrypt and decode a pulled bundle. A wrong key fails before anything is looked at.
-pub(crate) async fn open_sync_bundle(bytes: Vec<u8>, key: &[u8; 32]) -> Result<SyncPayload, String> {
+pub(crate) async fn open_sync_bundle(
+    bytes: Vec<u8>,
+    key: &[u8; 32],
+) -> Result<SyncPayload, String> {
     let key = *key;
     tokio::task::spawn_blocking(move || open_payload(bytes, &key))
         .await
@@ -304,7 +312,10 @@ pub(crate) async fn missing_folders(db: &Db, ids: &BTreeSet<String>) -> Vec<Sync
     rows.into_iter()
         .filter(|(_, path)| !std::path::Path::new(path).is_dir())
         .map(|(project, path)| {
-            SyncWarning::new("project_folder_missing", &[("project", &project), ("path", &path)])
+            SyncWarning::new(
+                "project_folder_missing",
+                &[("project", &project), ("path", &path)],
+            )
         })
         .collect()
 }
@@ -330,13 +341,17 @@ pub(crate) async fn sync_project(
     };
     let (id, created) = match found {
         Some(id) => (id, false),
-        None if entry.create || restore => (backup::insert_project_row(db, entry, &entry.path).await?, true),
+        None if entry.create || restore => (
+            backup::insert_project_row(db, entry, &entry.path).await?,
+            true,
+        ),
         None => return Ok(None),
     };
     let mut warnings = Vec::new();
     let mut changed = backup::update_project_row(db, &id, entry, ProjectApply::Exact).await?;
     changed |= backup::apply_project_repos(db, &id, entry, ProjectApply::Exact).await?;
-    changed |= backup::apply_project_links(db, &id, entry, ProjectApply::Exact, &mut warnings).await?;
+    changed |=
+        backup::apply_project_links(db, &id, entry, ProjectApply::Exact, &mut warnings).await?;
     for name in mcp::BUILTIN_MCP_NAMES {
         let want_off = builtin_disabled.iter().any(|d| d == name);
         let is_off = sqlx::query_scalar::<_, i64>(
@@ -429,7 +444,8 @@ mod tests {
         p.version = VERSION;
         assert_eq!(err(&from_newer, &key), ERR_BUNDLE_VERSION);
         // An older puller's request (with `mirror`) still reads; ours no longer carries it.
-        let old: SyncCategories = serde_json::from_value(json!({ "todos": true, "mirror": true })).unwrap();
+        let old: SyncCategories =
+            serde_json::from_value(json!({ "todos": true, "mirror": true })).unwrap();
         assert!(old.todos && !old.notes);
         let sent = serde_json::to_value(&old).unwrap();
         assert!(sent.get("mirror").is_none() && sent["todos"] == json!(true));

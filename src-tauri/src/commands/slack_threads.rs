@@ -169,7 +169,10 @@ pub async fn translate_reply(
         ));
     }
     let fail = |d: String| CodedError::new("reply_translate_failed", d);
-    let prompt = build_reply_prompt(text, &crate::commands::translate::output_language_name(db).await);
+    let prompt = build_reply_prompt(
+        text,
+        &crate::commands::translate::output_language_name(db).await,
+    );
     let (turn, rx) = submit_prompt(app, db, state, prompt, true)
         .await
         .map_err(fail)?;

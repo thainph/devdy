@@ -62,7 +62,10 @@ const SESSION_REWRITE_SLACK_SECS: u64 = 3600;
 /// Whether `new` must be written to the Keychain over `stored`: a different
 /// credential, or the same one whose idle expiry moved by more than
 /// [`SESSION_REWRITE_SLACK_SECS`].
-fn session_needs_write(stored: Option<&crate::secrets::RemoteSession>, new: &crate::secrets::RemoteSession) -> bool {
+fn session_needs_write(
+    stored: Option<&crate::secrets::RemoteSession>,
+    new: &crate::secrets::RemoteSession,
+) -> bool {
     let Some(old) = stored else { return true };
     old.run_id != new.run_id
         || old.rendezvous_code != new.rendezvous_code
@@ -236,7 +239,11 @@ pub async fn run_agent(
                         Some(crate::remote::DeviceConflict::device_id()),
                     );
                 }
-                tracing::warn!(event = "remote_device_id_conflict_wait", secs = wait.as_secs(), report);
+                tracing::warn!(
+                    event = "remote_device_id_conflict_wait",
+                    secs = wait.as_secs(),
+                    report
+                );
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => {}
                     _ = stop.changed() => { if *stop.borrow() { break; } }
@@ -254,7 +261,10 @@ pub async fn run_agent(
                     backoff = BACKOFF_MIN;
                 }
                 let wait = jittered(backoff);
-                tracing::info!(event = "remote_reconnect_wait", ms = wait.as_millis() as u64);
+                tracing::info!(
+                    event = "remote_reconnect_wait",
+                    ms = wait.as_millis() as u64
+                );
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => {}
                     _ = stop.changed() => { if *stop.borrow() { break; } }
@@ -285,7 +295,11 @@ async fn connect_once(
 ) -> ConnectOutcome {
     let dial = tokio::time::timeout(
         CONNECT_TIMEOUT,
-        tokio_tungstenite::connect_async_with_config(&config.relay_url, Some(crate::remote::ws_config()), false),
+        tokio_tungstenite::connect_async_with_config(
+            &config.relay_url,
+            Some(crate::remote::ws_config()),
+            false,
+        ),
     );
     let ws = tokio::select! {
         _ = stop.changed() => return ConnectOutcome::Stopped,
@@ -377,7 +391,15 @@ async fn connect_once(
     let mut pending_room: Option<String> = None;
     let mut forward_task: Option<tokio::task::JoinHandle<()>> = None;
 
-    sync_listen(deps, &out_tx, &mut listening, &mut room_ctx, &mut pending_room, &mut forward_task).await;
+    sync_listen(
+        deps,
+        &out_tx,
+        &mut listening,
+        &mut room_ctx,
+        &mut pending_room,
+        &mut forward_task,
+    )
+    .await;
     sync_login_listen(deps, &out_tx, &mut login_listening, &mut login).await;
     sync_device_sync_listen(&config.device_id, &out_tx, &mut sync_listening, &mut sync);
 
@@ -566,7 +588,10 @@ async fn connect_once(
 
 /// Relay errors that leave this connection useless (see the read loop).
 fn relay_error_needs_redial(code: Option<&str>) -> bool {
-    matches!(code, Some("bad_request" | "rate_limited" | "forbidden" | "auth_failed"))
+    matches!(
+        code,
+        Some("bad_request" | "rate_limited" | "forbidden" | "auth_failed")
+    )
 }
 
 /// Make what this connection listens on match the bound session:
@@ -583,7 +608,12 @@ async fn sync_listen(
     pending_room: &mut Option<String>,
     forward_task: &mut Option<tokio::task::JoinHandle<()>>,
 ) {
-    let want = deps.bound.lock().await.as_ref().map(|b| b.rendezvous_code.clone());
+    let want = deps
+        .bound
+        .lock()
+        .await
+        .as_ref()
+        .map(|b| b.rendezvous_code.clone());
     if want == *listening {
         return;
     }
@@ -607,7 +637,9 @@ async fn sync_listing(deps: &AgentDeps) -> Option<(String, String)> {
     if !crate::secrets::has_remote_master_password() {
         return None;
     }
-    let alias = crate::remote::device_alias(&deps.db).await.unwrap_or_default();
+    let alias = crate::remote::device_alias(&deps.db)
+        .await
+        .unwrap_or_default();
     Some((alias, deps.app.package_info().version.to_string()))
 }
 
@@ -701,14 +733,21 @@ async fn handle_login_frame(
                 return;
             }
             let keypair = remote_e2e::Keypair::generate();
-            let Ok(fp) = host_fingerprint(&keypair.public) else { return };
+            let Ok(fp) = host_fingerprint(&keypair.public) else {
+                return;
+            };
             let offer = HandshakePayload::HsOffer {
                 host_pub: crate::remote::pairing_hex(&keypair.public),
                 host_fingerprint: fp,
             };
             if let Ok(json) = serde_json::to_vec(&offer) {
                 let cipher = base64::engine::general_purpose::STANDARD.encode(json);
-                let _ = out_tx.send(Envelope::data(FrameType::Control, &env.room_id, cipher, seq.next()));
+                let _ = out_tx.send(Envelope::data(
+                    FrameType::Control,
+                    &env.room_id,
+                    cipher,
+                    seq.next(),
+                ));
             }
             tracing::info!(event = "remote_login_offered", room_id = %env.room_id);
             *login = Some(LoginPending {
@@ -726,13 +765,17 @@ async fn handle_login_frame(
             else {
                 return;
             };
-            if let Ok(HandshakePayload::HsAnswer { controller_pub }) = serde_json::from_slice(&json) {
-                l.controller_pub = crate::remote::pairing_unhex(&controller_pub).filter(|b| b.len() == 32);
+            if let Ok(HandshakePayload::HsAnswer { controller_pub }) = serde_json::from_slice(&json)
+            {
+                l.controller_pub =
+                    crate::remote::pairing_unhex(&controller_pub).filter(|b| b.len() == 32);
             }
         }
         FrameType::Cmd => {
             let Some(l) = login.as_ref() else { return };
-            let (Some(controller_pub), Some(cipher)) = (l.controller_pub.clone(), env.cipher.clone()) else {
+            let (Some(controller_pub), Some(cipher)) =
+                (l.controller_pub.clone(), env.cipher.clone())
+            else {
                 return;
             };
             let room_id = l.room_id.clone();
@@ -742,14 +785,28 @@ async fn handle_login_frame(
                 .unwrap_or(false);
             if !allowed {
                 tracing::warn!(event = "remote_login_throttled");
-                audit::audit(&deps.db, None, Some(&room_id), None, "login", audit::RESULT_REJECTED, Some("throttled")).await;
+                audit::audit(
+                    &deps.db,
+                    None,
+                    Some(&room_id),
+                    None,
+                    "login",
+                    audit::RESULT_REJECTED,
+                    Some("throttled"),
+                )
+                .await;
                 // Closing the room is the refusal signal the controller sees.
                 let _ = out_tx.send(Envelope::revoke(room_id));
                 *login = None;
                 return;
             }
-            let Some(password) = crate::secrets::get_remote_master_password() else { return };
-            let Ok(psk) = tokio::task::spawn_blocking(move || crate::remote::login::login_psk(&password)).await else {
+            let Some(password) = crate::secrets::get_remote_master_password() else {
+                return;
+            };
+            let Ok(psk) =
+                tokio::task::spawn_blocking(move || crate::remote::login::login_psk(&password))
+                    .await
+            else {
                 return;
             };
             let opened = Session::new(&psk, &l.keypair, &controller_pub)
@@ -760,7 +817,16 @@ async fn handle_login_frame(
                     f.record_failure(Instant::now());
                 }
                 tracing::warn!(event = "remote_login_failed", room_id = %room_id);
-                audit::audit(&deps.db, None, Some(&room_id), None, "login", audit::RESULT_REJECTED, Some("bad_password")).await;
+                audit::audit(
+                    &deps.db,
+                    None,
+                    Some(&room_id),
+                    None,
+                    "login",
+                    audit::RESULT_REJECTED,
+                    Some("bad_password"),
+                )
+                .await;
                 let _ = out_tx.send(Envelope::revoke(room_id));
                 *login = None;
                 return;
@@ -772,7 +838,15 @@ async fn handle_login_frame(
                 tracing::warn!(event = "remote_login_no_run");
                 return;
             };
-            sync_listen(deps, out_tx, listening, room_ctx, pending_room, forward_task).await;
+            sync_listen(
+                deps,
+                out_tx,
+                listening,
+                room_ctx,
+                pending_room,
+                forward_task,
+            )
+            .await;
             if let Ok(json) = serde_json::to_vec(&grant) {
                 let c = session.seal(&json);
                 let _ = out_tx.send(Envelope::data(FrameType::Stream, &room_id, c, seq.next()));
@@ -780,7 +854,16 @@ async fn handle_login_frame(
             // Done with the login room; the Controller continues on the session.
             let _ = out_tx.send(Envelope::revoke(room_id.clone()));
             *login = None;
-            audit::audit(&deps.db, None, Some(&room_id), None, "login", audit::RESULT_ACCEPTED, None).await;
+            audit::audit(
+                &deps.db,
+                None,
+                Some(&room_id),
+                None,
+                "login",
+                audit::RESULT_ACCEPTED,
+                None,
+            )
+            .await;
             tracing::info!(event = "remote_login_granted", room_id = %room_id);
         }
         FrameType::PeerLeft | FrameType::Error => {
@@ -870,7 +953,9 @@ async fn drop_room(
         }
     }
     if had_ctx {
-        let _ = deps.app.emit("remote://disconnected", Disconnected { run_id });
+        let _ = deps
+            .app
+            .emit("remote://disconnected", Disconnected { run_id });
     }
 }
 
@@ -885,7 +970,10 @@ async fn kick_room(
     pending_room: &mut Option<String>,
     forward_task: &mut Option<tokio::task::JoinHandle<()>>,
 ) {
-    let room_id = room_ctx.as_ref().map(|c| c.room_id.clone()).or_else(|| pending_room.clone());
+    let room_id = room_ctx
+        .as_ref()
+        .map(|c| c.room_id.clone())
+        .or_else(|| pending_room.clone());
     let Some(room_id) = room_id else { return };
     tracing::info!(event = "remote_controller_kicked", room_id = %room_id);
     let _ = out_tx.send(Envelope::revoke(room_id));
@@ -905,9 +993,12 @@ async fn rehydrate_bound_if_empty(deps: &AgentDeps) {
     if cred.idle_expires_at <= now_unix() {
         // Idle window elapsed: drop the token so the controller falls back to OTP.
         let _ = crate::secrets::delete_remote_session();
-        let _ = deps
-            .app
-            .emit("remote://session-expired", SessionExpired { run_id: cred.run_id });
+        let _ = deps.app.emit(
+            "remote://session-expired",
+            SessionExpired {
+                run_id: cred.run_id,
+            },
+        );
         return;
     }
     match crate::remote::session::rehydrate(&cred) {
@@ -960,7 +1051,9 @@ async fn dispatch_inbound(
             // Offer the handshake and mint (or reuse) the OTP shown on the desktop.
             let (host_pub, fp) = {
                 let mut bound = deps.bound.lock().await;
-                let Some(b) = bound.as_mut() else { return; };
+                let Some(b) = bound.as_mut() else {
+                    return;
+                };
                 // A new room needs its own handshake answer before any gate.
                 b.controller_pub = None;
                 // Reuse a still-live code (it may already be shown on the desktop
@@ -995,7 +1088,12 @@ async fn dispatch_inbound(
             if let Ok(json) = serde_json::to_vec(&offer) {
                 use base64::Engine as _;
                 let cipher = base64::engine::general_purpose::STANDARD.encode(json);
-                let _ = out_tx.send(Envelope::data(FrameType::Control, &room_id, cipher, seq.next()));
+                let _ = out_tx.send(Envelope::data(
+                    FrameType::Control,
+                    &room_id,
+                    cipher,
+                    seq.next(),
+                ));
             }
             tracing::info!(event = "remote_handshake_offered", room_id = %room_id);
         }
@@ -1018,7 +1116,9 @@ async fn dispatch_inbound(
                 );
                 return;
             }
-            let Some(cipher) = env.cipher.as_deref() else { return; };
+            let Some(cipher) = env.cipher.as_deref() else {
+                return;
+            };
             use base64::Engine as _;
             let Ok(json) = base64::engine::general_purpose::STANDARD.decode(cipher) else {
                 return;
@@ -1036,7 +1136,9 @@ async fn dispatch_inbound(
             //  - authenticated: a live room_ctx exists → open + dispatch.
             //  - not yet authenticated: OTP gate the FIRST sealed frame.
             if let Some(ctx) = room_ctx.as_ref() {
-                let Some(cipher) = env.cipher.as_deref() else { return; };
+                let Some(cipher) = env.cipher.as_deref() else {
+                    return;
+                };
                 let plaintext = match ctx.session.open(cipher) {
                     Ok(pt) => pt,
                     Err(e) => {
@@ -1048,9 +1150,15 @@ async fn dispatch_inbound(
                     Ok(c) => c,
                     Err(_) => {
                         audit::audit(
-                            &ctx.db, None, Some(&ctx.room_id), None,
-                            "unknown", audit::RESULT_REJECTED, Some("malformed"),
-                        ).await;
+                            &ctx.db,
+                            None,
+                            Some(&ctx.room_id),
+                            None,
+                            "unknown",
+                            audit::RESULT_REJECTED,
+                            Some("malformed"),
+                        )
+                        .await;
                         return;
                     }
                 };
@@ -1065,10 +1173,20 @@ async fn dispatch_inbound(
                 tracing::debug!(event = "remote_cmd_not_pending_room", room_id = %env.room_id);
                 return;
             };
-            let Some(cipher) = env.cipher.as_deref() else { return; };
+            let Some(cipher) = env.cipher.as_deref() else {
+                return;
+            };
             try_authenticate_first_frame(
-                room_id, cipher, deps, out_tx, seq, rate, idem, idle,
-                room_ctx, forward_task,
+                room_id,
+                cipher,
+                deps,
+                out_tx,
+                seq,
+                rate,
+                idem,
+                idle,
+                room_ctx,
+                forward_task,
             )
             .await;
             // Auth succeeded (room_ctx now set) → drop the stale `pending_room`
@@ -1083,7 +1201,8 @@ async fn dispatch_inbound(
             tracing::info!(event = "remote_peer_left", room_id = %env.room_id);
             // Only the current room matters; a late notice for a room we already
             // replaced must not drop the newer one.
-            let current = room_ctx.as_ref().map(|c| c.room_id.as_str()) == Some(env.room_id.as_str())
+            let current = room_ctx.as_ref().map(|c| c.room_id.as_str())
+                == Some(env.room_id.as_str())
                 || pending_room.as_deref() == Some(env.room_id.as_str());
             if current {
                 drop_room(deps, room_ctx, pending_room, forward_task).await;
@@ -1098,7 +1217,8 @@ async fn dispatch_inbound(
             );
             // Our current room no longer exists on the relay: stop pretending.
             if env.code.as_deref() == Some("room_not_found") && !env.room_id.is_empty() {
-                let current = room_ctx.as_ref().map(|c| c.room_id.as_str()) == Some(env.room_id.as_str())
+                let current = room_ctx.as_ref().map(|c| c.room_id.as_str())
+                    == Some(env.room_id.as_str())
                     || pending_room.as_deref() == Some(env.room_id.as_str());
                 if current {
                     drop_room(deps, room_ctx, pending_room, forward_task).await;
@@ -1158,7 +1278,11 @@ async fn host_locale(db: &Db) -> String {
 }
 
 fn normalize_locale(lang: Option<&str>) -> &'static str {
-    if lang.map(str::trim) == Some("vi") { "vi" } else { "en" }
+    if lang.map(str::trim) == Some("vi") {
+        "vi"
+    } else {
+        "en"
+    }
 }
 
 /// Try to open the controller's first sealed frame with `session_secret` then
@@ -1179,9 +1303,20 @@ async fn try_authenticate_first_frame(
 ) {
     // Snapshot the fields we need to derive candidate keys (hold the lock only
     // briefly; open attempts are CPU-cheap).
-    let (link_secret, otp, session_secret, keypair, controller_pub, run_id, otp_expired, attempts_left) = {
+    let (
+        link_secret,
+        otp,
+        session_secret,
+        keypair,
+        controller_pub,
+        run_id,
+        otp_expired,
+        attempts_left,
+    ) = {
         let bound = deps.bound.lock().await;
-        let Some(b) = bound.as_ref() else { return; };
+        let Some(b) = bound.as_ref() else {
+            return;
+        };
         let Some(controller_pub) = b.controller_pub.clone() else {
             tracing::debug!(event = "remote_auth_no_controller_pub");
             return;
@@ -1240,8 +1375,13 @@ async fn try_authenticate_first_frame(
             }
         };
         audit::audit(
-            &deps.db, None, Some(&room_id), Some(&run),
-            "authenticate", audit::RESULT_REJECTED, Some("bad_otp"),
+            &deps.db,
+            None,
+            Some(&room_id),
+            Some(&run),
+            "authenticate",
+            audit::RESULT_REJECTED,
+            Some("bad_otp"),
         )
         .await;
         let reason = if left == 0 || otp_expired {
@@ -1255,7 +1395,12 @@ async fn try_authenticate_first_frame(
         if let Ok(json) = serde_json::to_vec(&HandshakePayload::HsReject) {
             use base64::Engine as _;
             let cipher = base64::engine::general_purpose::STANDARD.encode(json);
-            let _ = out_tx.send(Envelope::data(FrameType::Control, &room_id, cipher, seq.next()));
+            let _ = out_tx.send(Envelope::data(
+                FrameType::Control,
+                &room_id,
+                cipher,
+                seq.next(),
+            ));
         }
         let _ = deps.app.emit(
             "remote://auth-failed",
@@ -1275,7 +1420,9 @@ async fn try_authenticate_first_frame(
 
     let (token, rendezvous_code, cred) = {
         let mut bound = deps.bound.lock().await;
-        let Some(b) = bound.as_mut() else { return; };
+        let Some(b) = bound.as_mut() else {
+            return;
+        };
         b.authenticated = true;
         // Persist the session token credential (reconnect without OTP).
         let cred = crate::secrets::RemoteSession {
@@ -1307,7 +1454,10 @@ async fn try_authenticate_first_frame(
         run_id: run_id.clone(),
         rendezvous_code,
         idle_expires_at: idle_expires,
-        host_features: crate::remote::protocol::HOST_FEATURES.iter().map(|f| f.to_string()).collect(),
+        host_features: crate::remote::protocol::HOST_FEATURES
+            .iter()
+            .map(|f| f.to_string())
+            .collect(),
         host_locale: Some(host_locale(&deps.db).await),
         host_version: Some(deps.app.package_info().version.to_string()),
     };
@@ -1328,13 +1478,21 @@ async fn try_authenticate_first_frame(
 
     deps.connected.store(true, Ordering::SeqCst);
     audit::audit(
-        &deps.db, None, Some(&room_id), Some(&run_id),
-        "authenticate", audit::RESULT_ACCEPTED, None,
+        &deps.db,
+        None,
+        Some(&room_id),
+        Some(&run_id),
+        "authenticate",
+        audit::RESULT_ACCEPTED,
+        None,
     )
     .await;
-    let _ = deps
-        .app
-        .emit("remote://connection-authenticated", Authenticated { run_id: run_id.clone() });
+    let _ = deps.app.emit(
+        "remote://connection-authenticated",
+        Authenticated {
+            run_id: run_id.clone(),
+        },
+    );
     tracing::info!(event = "remote_room_authenticated", room_id = %room_id);
 
     // The first frame doubles as the capability advertisement. Parse it once here
@@ -1417,7 +1575,11 @@ async fn try_authenticate_first_frame(
 
     // Push the initial run list: every run for a run browser, just the linked
     // one for a legacy Controller.
-    let list_filter = if multi_run { None } else { Some(run_id.as_str()) };
+    let list_filter = if multi_run {
+        None
+    } else {
+        Some(run_id.as_str())
+    };
     crate::remote::forwarder::send_run_list(
         &deps.db,
         &deps.registry,
@@ -1443,7 +1605,8 @@ async fn try_authenticate_first_frame(
 
     // Push the initial subscription usage badges (Claude + Codex) so the
     // controller shows plan utilization from the first frame.
-    crate::remote::forwarder::send_plan_usage(&deps.db, &session, &room_id, out_tx, seq, &run_id).await;
+    crate::remote::forwarder::send_plan_usage(&deps.db, &session, &room_id, out_tx, seq, &run_id)
+        .await;
 
     // The desktop's theme, so the controller matches its colors.
     crate::remote::forwarder::send_appearance(&deps.db, &session, &room_id, out_tx, seq).await;
@@ -1538,15 +1701,18 @@ mod tests {
         device_conflict_wait, jittered, login_listen_frame, normalize_locale, session_needs_write,
         should_ignore_handshake, DEVICE_CONFLICT_RETRY, SESSION_REWRITE_SLACK_SECS,
     };
-    use std::time::Duration;
     use crate::remote::protocol::FrameType;
+    use std::time::Duration;
 
     #[test]
     fn backoff_jitter_stays_within_twenty_percent() {
         let base = Duration::from_secs(10);
         for _ in 0..200 {
             let d = jittered(base);
-            assert!(d >= Duration::from_secs(8) && d <= Duration::from_secs(12), "{d:?}");
+            assert!(
+                d >= Duration::from_secs(8) && d <= Duration::from_secs(12),
+                "{d:?}"
+            );
         }
     }
 
@@ -1564,9 +1730,15 @@ mod tests {
         assert!(session_needs_write(None, &cred));
         let mut later = cred.clone();
         later.idle_expires_at += SESSION_REWRITE_SLACK_SECS;
-        assert!(!session_needs_write(Some(&cred), &later), "within the slack");
+        assert!(
+            !session_needs_write(Some(&cred), &later),
+            "within the slack"
+        );
         later.idle_expires_at += 1;
-        assert!(session_needs_write(Some(&cred), &later), "expiry moved past the slack");
+        assert!(
+            session_needs_write(Some(&cred), &later),
+            "expiry moved past the slack"
+        );
         let mut other = cred.clone();
         other.session_secret = "s2".into();
         assert!(session_needs_write(Some(&cred), &other), "a new secret");
@@ -1600,7 +1772,8 @@ mod tests {
         assert_eq!(arm.slot.as_deref(), Some("login"));
 
         // A renamed device re-listens on the same slot (create_pair replaces).
-        let rename = login_listen_frame(Some("devdy-login-v1"), Some("devdy-login-v1/mini")).unwrap();
+        let rename =
+            login_listen_frame(Some("devdy-login-v1"), Some("devdy-login-v1/mini")).unwrap();
         assert_eq!(rename.t, FrameType::CreatePair);
         assert_eq!(rename.pair_code.as_deref(), Some("devdy-login-v1/mini"));
 

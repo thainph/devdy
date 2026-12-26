@@ -177,7 +177,11 @@ async fn watchdog_line(
     msg: &str,
 ) {
     let is_err = level == "error";
-    let tag = if is_err { "[stderr]".to_string() } else { format!("[log:{}]", level) };
+    let tag = if is_err {
+        "[stderr]".to_string()
+    } else {
+        format!("[log:{}]", level)
+    };
     append_log(buf, &tagged_lines(&tag, msg)).await;
     if let Some(bus) = bus {
         bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
@@ -318,7 +322,11 @@ pub async fn drain_sidecar(
         }
     };
     // The account (of this run's engine) the process runs on.
-    let account_id = if engine == "codex" { codex_account_id } else { claude_account_id };
+    let account_id = if engine == "codex" {
+        codex_account_id
+    } else {
+        claude_account_id
+    };
 
     // Which per-account snapshot key this run's live usage writes to, so
     // parallel runs on different accounts never overwrite each other's badge.
@@ -534,7 +542,11 @@ pub async fn drain_sidecar(
         let (trailing, stderr_complete) = if turn.detached || turn.warm_end {
             (Vec::new(), true)
         } else {
-            drain_trailing_lines(stderr_reader.as_mut().expect("stderr open"), SIDECAR_EXIT_GRACE).await
+            drain_trailing_lines(
+                stderr_reader.as_mut().expect("stderr open"),
+                SIDECAR_EXIT_GRACE,
+            )
+            .await
         };
         if !stderr_complete {
             watchdog_line(
@@ -601,12 +613,21 @@ pub async fn drain_sidecar(
         // unregister: it is not held across the DB write, so a slow write never
         // stalls input, cancels or permission answers of every other run.
         let gate = crate::runs::handover_gate(&cx.run_id).await;
-        let (turn_end, kept) = crate::runs::take_turn(&mut *cx.registry.lock().await, &cx.run_id, st.generation);
+        let (turn_end, kept) =
+            crate::runs::take_turn(&mut *cx.registry.lock().await, &cx.run_id, st.generation);
         // Unregistered: nothing can find this turn's log buffer any more. Persist
         // what reached it since the final flush (a follow-up or a line appended
         // meanwhile), and answer the syncs that came in after the loop stopped
         // polling for them — the run is still live until its `run:done` below.
-        answer_late_syncs(&mut ctl_rx, &mut turn.events, &cx.app, &cx.run_id, &mut turn.log_file, &cx.log_buf).await;
+        answer_late_syncs(
+            &mut ctl_rx,
+            &mut turn.events,
+            &cx.app,
+            &cx.run_id,
+            &mut turn.log_file,
+            &cx.log_buf,
+        )
+        .await;
         // Where this turn's log ends: everything it emitted is before it, and
         // nothing after it is (a next turn registers only after `run:done`).
         let log_end = turn.log_file.as_ref().and_then(|f| f.synced_end().ok());
@@ -622,7 +643,10 @@ pub async fn drain_sidecar(
                 // Its input goes back with it; what it was handed so far
                 // belonged to the turns that are over.
                 handles.stdin = turn.warm_input.take();
-                st.consumed_prompts = handles.stdin.as_ref().map_or(st.consumed_prompts, |i| i.prompts());
+                st.consumed_prompts = handles
+                    .stdin
+                    .as_ref()
+                    .map_or(st.consumed_prompts, |i| i.prompts());
                 // Idle, it gets no credentials: whatever the turn left running
                 // in the background must not keep reaching the broker as this
                 // run. A borrower registers it again for the next turn.
@@ -789,7 +813,11 @@ async fn on_drain_close_deadline(cx: &DrainCtx, st: &mut DrainState, turn: &mut 
     if drain_should_close_stdin(st.live_bg_tasks, st.user_turn_ended_once, turn.turn_active) {
         let mut reg = cx.registry.lock().await;
         if let Some(handles) = crate::runs::own_handles(&mut reg, &cx.run_id, st.generation) {
-            let warm_ok = can_keep_warm(cx.has_warm_key && usage_safe_warm(&cx.engine, st.cli_version.as_deref()), turn.unresolved_error, handles);
+            let warm_ok = can_keep_warm(
+                cx.has_warm_key && usage_safe_warm(&cx.engine, st.cli_version.as_deref()),
+                turn.unresolved_error,
+                handles,
+            );
             turn.warm_input = end_turn_input(handles, warm_ok, st.consumed_prompts);
             turn.warm_end = turn.warm_input.is_some();
         }
@@ -801,13 +829,26 @@ async fn on_drain_close_deadline(cx: &DrainCtx, st: &mut DrainState, turn: &mut 
 /// caller then stops reading.
 async fn on_exit_deadline(cx: &DrainCtx, turn: &mut TurnState) {
     turn.events.flush(&cx.app, &cx.run_id);
-    watchdog_line(&cx.app, &cx.log_buf, &cx.remote_bus, &cx.run_id, "warn", &detach_notice(cx.pgid)).await;
+    watchdog_line(
+        &cx.app,
+        &cx.log_buf,
+        &cx.remote_bus,
+        &cx.run_id,
+        "warn",
+        &detach_notice(cx.pgid),
+    )
+    .await;
     turn.detached = true;
 }
 
 /// One stdout line of the sidecar. Returns true when the turn ended warm (the
 /// caller stops reading this turn).
-async fn handle_stdout_line(cx: &DrainCtx, st: &mut DrainState, turn: &mut TurnState, l: String) -> bool {
+async fn handle_stdout_line(
+    cx: &DrainCtx,
+    st: &mut DrainState,
+    turn: &mut TurnState,
+    l: String,
+) -> bool {
     // Partial-message deltas (one per token chunk) are most of
     // stdout during a turn, but all they do here is prove the
     // engine alive and go to the webview: read only their kind
@@ -817,7 +858,9 @@ async fn handle_stdout_line(cx: &DrainCtx, st: &mut DrainState, turn: &mut TurnS
     if !turn.init_pending {
         if let Some(main_thread) = partial_delta_head(&l) {
             crate::runs::runtime::observe_delta(&cx.run_id);
-            let actions = turn.liveness.on_engine_progress(tokio::time::Instant::now());
+            let actions = turn
+                .liveness
+                .on_engine_progress(tokio::time::Instant::now());
             if !actions.is_empty() {
                 turn.events.flush(&cx.app, &cx.run_id);
             }
@@ -846,8 +889,8 @@ async fn handle_stdout_line(cx: &DrainCtx, st: &mut DrainState, turn: &mut TurnS
     // control lines emit on their own channels, so release the
     // batch first to keep the webview's view in stdout order.
     let is_engine_event = parsed.is_some() && !kind.starts_with("_devdy_");
-    let is_output_line = parsed.is_none()
-        || matches!(kind, "_devdy_log" | "_devdy_stderr" | "_devdy_error");
+    let is_output_line =
+        parsed.is_none() || matches!(kind, "_devdy_log" | "_devdy_stderr" | "_devdy_error");
     if !is_engine_event && !is_output_line {
         turn.events.flush(&cx.app, &cx.run_id);
     }
@@ -862,7 +905,8 @@ async fn handle_stdout_line(cx: &DrainCtx, st: &mut DrainState, turn: &mut TurnS
     let mut budget_over: Option<crate::commands::stats::BudgetStatus> = None;
     let mut queue_event = false;
     let mut tap_remote = false;
-    if is_engine_event && std::mem::take(&mut turn.init_pending) && !is_init_event(parsed.as_ref()) {
+    if is_engine_event && std::mem::take(&mut turn.init_pending) && !is_init_event(parsed.as_ref())
+    {
         if let Some((line, value)) = st.replay_init.as_ref() {
             append_log(&cx.log_buf, &format!("{}\n", line)).await;
             if let Some(bus) = &cx.remote_bus {
@@ -924,12 +968,19 @@ async fn handle_stdout_line(cx: &DrainCtx, st: &mut DrainState, turn: &mut TurnS
         // dropped: nobody can answer it, and once a newer turn
         // is live it must not show up as that turn's prompt.
         (Some(_), "_devdy_permission_request")
-            if crate::runs::own_handles(&mut *cx.registry.lock().await, &cx.run_id, st.generation).is_none() => {}
+            if crate::runs::own_handles(
+                &mut *cx.registry.lock().await,
+                &cx.run_id,
+                st.generation,
+            )
+            .is_none() => {}
         (Some(v), "_devdy_permission_request") => on_permission_request(cx, st.generation, v).await,
         // ---- control: diagnostic log (codex tracing / notes) -
         (Some(v), "_devdy_log") => on_log_line(cx, turn, v).await,
         // ---- control: sidecar stderr / errors ---------------
-        (Some(v), "_devdy_stderr") | (Some(v), "_devdy_error") => on_stderr_or_error(cx, turn, v).await,
+        (Some(v), "_devdy_stderr") | (Some(v), "_devdy_error") => {
+            on_stderr_or_error(cx, turn, v).await
+        }
         // ---- control: structured /usage snapshot ------------
         // Real claude.ai plan rate-limit utilization + reset
         // windows from the live session. Persisted as the
@@ -942,7 +993,14 @@ async fn handle_stdout_line(cx: &DrainCtx, st: &mut DrainState, turn: &mut TurnS
         // Their real status on the run's account: refreshes the
         // cache and warns about enabled ones it can't use.
         (Some(v), "_devdy_connectors") => {
-            crate::commands::claude_connectors::on_run_status(&cx.app, &cx.db_pool, &cx.run_id, cx.account_id.as_deref(), v).await;
+            crate::commands::claude_connectors::on_run_status(
+                &cx.app,
+                &cx.db_pool,
+                &cx.run_id,
+                cx.account_id.as_deref(),
+                v,
+            )
+            .await;
         }
         // ---- control: Codex thread now carries its framing ----
         // (thread/start developer instructions, or a one-time
@@ -1005,7 +1063,11 @@ async fn handle_stdout_line(cx: &DrainCtx, st: &mut DrainState, turn: &mut TurnS
 // the tool, or its input channel closed so no answer could
 // ever arrive). Drop the prompt everywhere.
 async fn on_permission_cancelled(cx: &DrainCtx, v: &Value) {
-    let request_id = v.get("requestId").and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    let request_id = v
+        .get("requestId")
+        .and_then(|x| x.as_str())
+        .unwrap_or_default()
+        .to_string();
     let was_pending = crate::runs::permission::resolve_pending(&cx.run_id, &request_id);
     // A paired phone holds the prompt too (its Inbox
     // lists every run's): withdraw it there as well.
@@ -1023,7 +1085,15 @@ async fn on_permission_cancelled(cx: &DrainCtx, v: &Value) {
     );
     if let Some(text) = v.get("text").and_then(|x| x.as_str()) {
         let level = v.get("level").and_then(|x| x.as_str()).unwrap_or("info");
-        watchdog_line(&cx.app, &cx.log_buf, &cx.remote_bus, &cx.run_id, level, text).await;
+        watchdog_line(
+            &cx.app,
+            &cx.log_buf,
+            &cx.remote_bus,
+            &cx.run_id,
+            level,
+            text,
+        )
+        .await;
     }
 }
 
@@ -1033,14 +1103,28 @@ async fn on_permission_request(cx: &DrainCtx, generation: u64, v: &Value) {
     let session_id = cx.session_id_arc.lock().await.clone();
     let evt = PermissionRequestEvent {
         run_id: cx.run_id.clone(),
-        request_id: v.get("requestId").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
-        tool_name: v.get("tool_name").and_then(|x| x.as_str()).unwrap_or("tool").to_string(),
+        request_id: v
+            .get("requestId")
+            .and_then(|x| x.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        tool_name: v
+            .get("tool_name")
+            .and_then(|x| x.as_str())
+            .unwrap_or("tool")
+            .to_string(),
         tool_input: v.get("tool_input").cloned().unwrap_or(Value::Null),
         session_id,
         cwd: Some(cx.cwd.clone()),
         title: v.get("title").and_then(|x| x.as_str()).map(str::to_string),
-        description: v.get("description").and_then(|x| x.as_str()).map(str::to_string),
-        display_name: v.get("display_name").and_then(|x| x.as_str()).map(str::to_string),
+        description: v
+            .get("description")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+        display_name: v
+            .get("display_name")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
         once_only: false,
     };
     // Safe built-in devdy tools (todos, notes, Slack
@@ -1058,11 +1142,17 @@ async fn on_permission_request(cx: &DrainCtx, generation: u64, v: &Value) {
                 "remember": true,
             })
         );
-        let (app, registry, remote_bus) = (cx.app.clone(), cx.registry.clone(), cx.remote_bus.clone());
+        let (app, registry, remote_bus) =
+            (cx.app.clone(), cx.registry.clone(), cx.remote_bus.clone());
         tauri::async_runtime::spawn(async move {
-            if crate::commands::runs::write_run_stdin(&registry, &evt.run_id, &line, "run is not accepting input")
-                .await
-                .is_err()
+            if crate::commands::runs::write_run_stdin(
+                &registry,
+                &evt.run_id,
+                &line,
+                "run is not accepting input",
+            )
+            .await
+            .is_err()
             {
                 surface_permission_request(&app, &remote_bus, evt);
             }
@@ -1073,7 +1163,9 @@ async fn on_permission_request(cx: &DrainCtx, generation: u64, v: &Value) {
         // A cancel that slipped in since the check above
         // has already cleared the run's prompts: don't
         // leave this one behind.
-        if crate::runs::own_handles(&mut *cx.registry.lock().await, &cx.run_id, generation).is_none() {
+        if crate::runs::own_handles(&mut *cx.registry.lock().await, &cx.run_id, generation)
+            .is_none()
+        {
             crate::runs::permission::resolve_pending(&cx.run_id, &request_id);
         }
     }
@@ -1083,11 +1175,23 @@ async fn on_permission_request(cx: &DrainCtx, generation: u64, v: &Value) {
 // Carries a level so the UI renders it calmly, not as a
 // system error. Only `error` level counts as stderr.
 async fn on_log_line(cx: &DrainCtx, turn: &mut TurnState, v: &Value) {
-    let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
-    let level = v.get("level").and_then(|x| x.as_str()).unwrap_or("info").to_string();
+    let text = v
+        .get("text")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let level = v
+        .get("level")
+        .and_then(|x| x.as_str())
+        .unwrap_or("info")
+        .to_string();
     let is_err = level == "error";
     // An error-level line reads back as an error, as it shows live.
-    let tag = if is_err { "[stderr]".to_string() } else { format!("[log:{}]", level) };
+    let tag = if is_err {
+        "[stderr]".to_string()
+    } else {
+        format!("[log:{}]", level)
+    };
     append_log(&cx.log_buf, &tagged_lines(&tag, &text)).await;
     if let Some(bus) = &cx.remote_bus {
         bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
@@ -1103,8 +1207,12 @@ async fn on_log_line(cx: &DrainCtx, turn: &mut TurnState, v: &Value) {
 
 // ---- control: sidecar stderr / errors ---------------
 async fn on_stderr_or_error(cx: &DrainCtx, turn: &mut TurnState, v: &Value) {
-    let text = v.get("text").or_else(|| v.get("error"))
-        .and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let text = v
+        .get("text")
+        .or_else(|| v.get("error"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
     // A structured failure (`codex_not_logged_in`): the
     // UI keys its banner on `code`.
     let code = error_code(v);
@@ -1119,8 +1227,7 @@ async fn on_stderr_or_error(cx: &DrainCtx, turn: &mut TurnState, v: &Value) {
             is_stderr: true,
         });
     }
-    let mut payload =
-        serde_json::json!({ "run_id": cx.run_id, "line": text, "is_stderr": true, "level": "error" });
+    let mut payload = serde_json::json!({ "run_id": cx.run_id, "line": text, "is_stderr": true, "level": "error" });
     if let Some(code) = code {
         payload["code"] = Value::String(code);
     }
@@ -1133,16 +1240,14 @@ async fn on_stderr_or_error(cx: &DrainCtx, turn: &mut TurnState, v: &Value) {
 // keep the run "running" and silently swallow follow-ups.
 async fn on_closed(cx: &DrainCtx, generation: u64, turn: &mut TurnState, v: &Value) {
     turn.closed_code = v.get("code").and_then(|c| c.as_i64());
-    turn.closed_signal = v
-        .get("signal")
-        .and_then(|c| c.as_str())
-        .map(str::to_string);
+    turn.closed_signal = v.get("signal").and_then(|c| c.as_str()).map(str::to_string);
     let mut reg = cx.registry.lock().await;
     if let Some(handles) = crate::runs::own_handles(&mut reg, &cx.run_id, generation) {
         handles.stdin.take();
     }
     drop(reg);
-    turn.exit_deadline.get_or_insert(tokio::time::Instant::now() + SIDECAR_EXIT_GRACE);
+    turn.exit_deadline
+        .get_or_insert(tokio::time::Instant::now() + SIDECAR_EXIT_GRACE);
 }
 
 // ---- raw stream-json SDK message --------------------
@@ -1184,8 +1289,7 @@ async fn on_engine_message(
     // `tasks` array is the full set the CLI still has
     // running, so we gate the turn-end stdin close on it.
     if v.get("type").and_then(|x| x.as_str()) == Some("system")
-        && v.get("subtype").and_then(|x| x.as_str())
-            == Some("background_tasks_changed")
+        && v.get("subtype").and_then(|x| x.as_str()) == Some("background_tasks_changed")
     {
         on_background_tasks_changed(st, turn, v);
     }
@@ -1216,7 +1320,10 @@ async fn on_engine_message(
     if v.get("type").and_then(|x| x.as_str()) == Some("result") {
         budget_over = on_result(cx, st, turn, v).await;
     }
-    EngineMessageOutcome { tap_remote: !is_delta, budget_over }
+    EngineMessageOutcome {
+        tap_remote: !is_delta,
+        budget_over,
+    }
 }
 
 /// A `system.init` event: model, CLI version and init replay for this process.
@@ -1236,7 +1343,9 @@ async fn on_system_init(cx: &DrainCtx, st: &mut DrainState, v: &Value) {
         cst.turn_started(&cx.run_id);
     }
     // Claude-shaped plan windows (Codex reports via `_devdy_usage`).
-    if cx.engine != "codex" && persist_plan_init_rate_limits(&cx.db_pool, &cx.plan_usage_key, v).await {
+    if cx.engine != "codex"
+        && persist_plan_init_rate_limits(&cx.db_pool, &cx.plan_usage_key, v).await
+    {
         let _ = cx.app.emit(
             "plan_usage_updated",
             serde_json::json!({ "run_id": cx.run_id }),
@@ -1269,8 +1378,7 @@ fn on_background_tasks_changed(st: &mut DrainState, turn: &mut TurnState, v: &Va
     // session is genuinely idle — the drain arrived after
     // the wake turn's result), the timer fires and closes.
     if drain_should_close_stdin(st.live_bg_tasks, st.user_turn_ended_once, turn.turn_active) {
-        turn.drain_close_deadline =
-            Some(tokio::time::Instant::now() + DRAIN_CLOSE_GRACE);
+        turn.drain_close_deadline = Some(tokio::time::Instant::now() + DRAIN_CLOSE_GRACE);
     } else {
         // Count went back up (a new task spawned) — cancel
         // any pending deferred close; the new work will
@@ -1288,9 +1396,15 @@ async fn on_result(
     v: &Value,
 ) -> Option<crate::commands::stats::BudgetStatus> {
     let usage_recorded = capture_usage(
-        &cx.db_pool, &cx.run_id, &cx.project_id, &cx.project_name,
-        &cx.engine, st.last_model.as_deref(), st.cli_version.as_deref(),
-        st.results_in_process, v,
+        &cx.db_pool,
+        &cx.run_id,
+        &cx.project_id,
+        &cx.project_name,
+        &cx.engine,
+        st.last_model.as_deref(),
+        st.cli_version.as_deref(),
+        st.results_in_process,
+        v,
     )
     .await;
     st.results_in_process += 1;
@@ -1324,7 +1438,11 @@ async fn on_result(
         // warm for a follow-up when it can be.
         let mut reg = cx.registry.lock().await;
         if let Some(handles) = crate::runs::own_handles(&mut reg, &cx.run_id, st.generation) {
-            let warm_ok = can_keep_warm(cx.has_warm_key && usage_safe_warm(&cx.engine, st.cli_version.as_deref()), turn.unresolved_error, handles);
+            let warm_ok = can_keep_warm(
+                cx.has_warm_key && usage_safe_warm(&cx.engine, st.cli_version.as_deref()),
+                turn.unresolved_error,
+                handles,
+            );
             turn.warm_input = end_turn_input(handles, warm_ok, st.consumed_prompts);
             turn.warm_end = turn.warm_input.is_some();
         }
@@ -1345,7 +1463,8 @@ async fn on_result(
     // (resume / follow-up) can't be started.
     let mut budget_over = None;
     if let Ok(status) =
-        crate::commands::stats::budget_status_for(&cx.db_pool, &cx.engine, cx.account_id.as_deref()).await
+        crate::commands::stats::budget_status_for(&cx.db_pool, &cx.engine, cx.account_id.as_deref())
+            .await
     {
         if status.is_over {
             // Announced below, after the result.
@@ -1365,9 +1484,8 @@ async fn on_non_json_line(cx: &DrainCtx, turn: &mut TurnState, l: &str) {
             is_stderr: false,
         });
     }
-    turn.events.push_output(
-        serde_json::json!({ "run_id": cx.run_id, "line": l, "is_stderr": false }),
-    );
+    turn.events
+        .push_output(serde_json::json!({ "run_id": cx.run_id, "line": l, "is_stderr": false }));
 }
 
 /// One stderr line of the sidecar (raw, not a `_devdy_stderr` record).

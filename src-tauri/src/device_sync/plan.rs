@@ -17,10 +17,12 @@ use crate::commands::settings_backup as backup;
 use crate::db::Db;
 use crate::device_sync::bundle::{collect_builtin_disabled, SyncCategories, SyncPayload};
 use crate::device_sync::items::{
-    changed_fields, extract_items, is_unset, kind_info, kind_order, source_id, unset_setting, view_fields,
-    Category, Item, KINDS, RENAME_KINDS,
+    changed_fields, extract_items, is_unset, kind_info, kind_order, source_id, unset_setting,
+    view_fields, Category, Item, KINDS, RENAME_KINDS,
 };
-use crate::device_sync::project_match::{self, LocalProjectView, ProjectMatchView, ProjectResolution};
+use crate::device_sync::project_match::{
+    self, LocalProjectView, ProjectMatchView, ProjectResolution,
+};
 use crate::device_sync::versioning::{decide, ConflictReason, Decision, Hlc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -125,7 +127,10 @@ pub(crate) async fn local_items(
 }
 
 fn index(items: Vec<Item>) -> HashMap<ItemKey, Item> {
-    items.into_iter().map(|i| (ikey(i.kind, &i.key), i)).collect()
+    items
+        .into_iter()
+        .map(|i| (ikey(i.kind, &i.key), i))
+        .collect()
 }
 
 // ---- Base ----------------------------------------------------------------------
@@ -152,7 +157,15 @@ pub(crate) async fn load_base(db: &Db, source: &str) -> Result<HashMap<ItemKey, 
     Ok(rows
         .into_iter()
         .map(|(kind, key, hash, local_hash, diverged, source_id)| {
-            ((kind, key), BaseRow { hash, local_hash, diverged: diverged != 0, source_id })
+            (
+                (kind, key),
+                BaseRow {
+                    hash,
+                    local_hash,
+                    diverged: diverged != 0,
+                    source_id,
+                },
+            )
         })
         .collect())
 }
@@ -164,7 +177,10 @@ pub(crate) async fn seeded_clock(db: &Db, device_id: &str) -> Hlc {
         "SELECT MAX(version) FROM device_sync_base",
         "SELECT MAX(version) FROM device_sync_history_items",
     ] {
-        if let Ok(Some(v)) = sqlx::query_scalar::<_, Option<String>>(sql).fetch_one(db).await {
+        if let Ok(Some(v)) = sqlx::query_scalar::<_, Option<String>>(sql)
+            .fetch_one(db)
+            .await
+        {
             clock.observe(&v);
         }
     }
@@ -257,9 +273,18 @@ pub(crate) fn build_plan(
     // Portable settings the source knows but has no row for are at their default there: explicit
     // "unset" items, so a reset there resets here too.
     if cats.settings {
-        let local_keys: HashSet<String> = crate::device_sync::bundle::sync_setting_keys().into_iter().collect();
-        for key in payload.settings_keys.iter().flatten().filter(|k| local_keys.contains(*k)) {
-            incoming.entry(ikey("settings", key)).or_insert_with(|| unset_setting(key, hmac));
+        let local_keys: HashSet<String> = crate::device_sync::bundle::sync_setting_keys()
+            .into_iter()
+            .collect();
+        for key in payload
+            .settings_keys
+            .iter()
+            .flatten()
+            .filter(|k| local_keys.contains(*k))
+        {
+            incoming
+                .entry(ikey("settings", key))
+                .or_insert_with(|| unset_setting(key, hmac));
         }
     }
     let mut keys: BTreeSet<ItemKey> = BTreeSet::new();
@@ -274,7 +299,9 @@ pub(crate) fn build_plan(
     // source (fresh install, failed read) than a wish to wipe this machine — ask, don't delete.
     // Settings count as sent empty when the source has no portable setting row at all (only the
     // explicit unsets above): a fresh or reset install there, not a wish to reset every one here.
-    let no_setting_rows = !incoming.iter().any(|((kind, _), i)| kind == "settings" && !is_unset(i));
+    let no_setting_rows = !incoming
+        .iter()
+        .any(|((kind, _), i)| kind == "settings" && !is_unset(i));
     let mut sent_empty: HashSet<&str> = KINDS
         .iter()
         .filter(|k| k.category.on(&cats))
@@ -286,10 +313,20 @@ pub(crate) fn build_plan(
         sent_empty.insert("settings");
     }
 
-    let all_projects_resolved = payload.bundle.projects.iter().all(|e| e.local_id.is_some() || e.create);
+    let all_projects_resolved = payload
+        .bundle
+        .projects
+        .iter()
+        .all(|e| e.local_id.is_some() || e.create);
     // Source project ids this sync creates here (Projects applied).
     let creating: HashSet<String> = if cats.projects {
-        payload.bundle.projects.iter().filter(|e| e.create).map(|e| e.id.clone()).collect()
+        payload
+            .bundle
+            .projects
+            .iter()
+            .filter(|e| e.create)
+            .map(|e| e.id.clone())
+            .collect()
     } else {
         HashSet::new()
     };
@@ -297,14 +334,18 @@ pub(crate) fn build_plan(
     let mut incoming = incoming;
     let mut items = Vec::new();
     for (kind, key) in keys {
-        let Some(info) = kind_info(&kind) else { continue };
+        let Some(info) = kind_info(&kind) else {
+            continue;
+        };
         let a = incoming.remove(&(kind.clone(), key.clone()));
         let b = local.remove(&(kind.clone(), key.clone()));
         let row = base.get(&(kind.clone(), key.clone()));
         // A setting without a row here is "unset" (its default) once a sync knew it, or when the
         // source has it unset too: compared as such (a first sync of a new setting is a create).
         let b_cmp = match &b {
-            None if info.kind == "settings" && (row.is_some() || a.as_ref().is_some_and(is_unset)) => {
+            None if info.kind == "settings"
+                && (row.is_some() || a.as_ref().is_some_and(is_unset)) =>
+            {
                 Some(unset_setting(&key, hmac).hash)
             }
             other => other.as_ref().map(|i| i.hash.clone()),
@@ -322,7 +363,12 @@ pub(crate) fn build_plan(
             decision = Decision::Conflict(ConflictReason::DeletedThere);
         }
         // Every setting unset there while this machine has a value: asked (local suggested).
-        if info.kind == "settings" && emptied && b.is_some() && a.as_ref().is_some_and(is_unset) && decision == Decision::Take {
+        if info.kind == "settings"
+            && emptied
+            && b.is_some()
+            && a.as_ref().is_some_and(is_unset)
+            && decision == Decision::Take
+        {
             decision = Decision::Conflict(ConflictReason::DeletedThere);
         }
         // A project gone from the source (every source project resolved, so it is not merely
@@ -341,7 +387,9 @@ pub(crate) fn build_plan(
         // An item that arrived without its project (not here yet) gets it once it resolves: the
         // first copy was written partially and recorded no base, and the project is the only
         // difference left.
-        if decision == Decision::Conflict(ConflictReason::FirstSync) && relinks(a.as_ref(), b.as_ref(), &creating) {
+        if decision == Decision::Conflict(ConflictReason::FirstSync)
+            && relinks(a.as_ref(), b.as_ref(), &creating)
+        {
             decision = Decision::Take;
         }
         let label = a
@@ -366,7 +414,11 @@ pub(crate) fn build_plan(
     // Renames first: a renamed Google account is no longer "only on this machine".
     detect_renames(&mut items, base);
     guard_google_client(&mut items);
-    items.sort_by(|x, y| kind_order(x.kind).cmp(&kind_order(y.kind)).then_with(|| x.key.cmp(&y.key)));
+    items.sort_by(|x, y| {
+        kind_order(x.kind)
+            .cmp(&kind_order(y.kind))
+            .then_with(|| x.key.cmp(&y.key))
+    });
     Plan {
         id: uuid::Uuid::new_v4().to_string(),
         source_device_id: source_device_id.to_string(),
@@ -388,7 +440,10 @@ fn guard_google_client(items: &mut [PlannedItem]) {
     let local_only: Vec<Impact> = items
         .iter()
         .filter(|i| i.kind == "googleAccounts" && i.a.is_none() && i.b.is_some())
-        .map(|i| Impact { kind: "googleAccount".to_string(), name: i.label.clone() })
+        .map(|i| Impact {
+            kind: "googleAccount".to_string(),
+            name: i.label.clone(),
+        })
         .collect();
     if local_only.is_empty() {
         return;
@@ -407,12 +462,18 @@ fn guard_google_client(items: &mut [PlannedItem]) {
 /// A note / todo / Slack thread whose only difference is its project, unset here, while the
 /// source's reference now resolves to a local project (or one this sync creates).
 fn relinks(a: Option<&Item>, b: Option<&Item>, creating: &HashSet<String>) -> bool {
-    let (Some(a), Some(b)) = (a, b) else { return false };
-    if !matches!(a.kind, "notes" | "todos" | "slackThreads") || !b.proj["project"].is_null() || a.proj["project"].is_null() {
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    if !matches!(a.kind, "notes" | "todos" | "slackThreads")
+        || !b.proj["project"].is_null()
+        || a.proj["project"].is_null()
+    {
         return false;
     }
     let r = &a.entry["project"];
-    let resolves = r["local_id"].is_string() || r["create"].as_str().is_some_and(|k| creating.contains(k));
+    let resolves =
+        r["local_id"].is_string() || r["create"].as_str().is_some_and(|k| creating.contains(k));
     let without = |i: &Item| {
         let mut p = i.proj.clone();
         if let Some(m) = p.as_object_mut() {
@@ -435,8 +496,13 @@ fn detect_renames(items: &mut Vec<PlannedItem>, base: &HashMap<ItemKey, BaseRow>
         if !RENAME_KINDS.contains(&old.kind) || old.a.is_some() || old.diverged || old.sent_empty {
             continue;
         }
-        let (Some(b), Some(row)) = (old.b.as_ref(), base.get(&ikey(old.kind, &old.key))) else { continue };
-        if !matches!(old.decision, Decision::Delete | Decision::Conflict(ConflictReason::DeletedThere)) {
+        let (Some(b), Some(row)) = (old.b.as_ref(), base.get(&ikey(old.kind, &old.key))) else {
+            continue;
+        };
+        if !matches!(
+            old.decision,
+            Decision::Delete | Decision::Conflict(ConflictReason::DeletedThere)
+        ) {
             continue;
         }
         // Unchanged here since the last sync.
@@ -446,7 +512,9 @@ fn detect_renames(items: &mut Vec<PlannedItem>, base: &HashMap<ItemKey, BaseRow>
         let matches: Vec<usize> = items
             .iter()
             .enumerate()
-            .filter(|(_, n)| n.kind == old.kind && n.decision == Decision::Create && n.b.is_none() && !n.had_base)
+            .filter(|(_, n)| {
+                n.kind == old.kind && n.decision == Decision::Create && n.b.is_none() && !n.had_base
+            })
             .filter(|(_, n)| {
                 let a = n.a.as_ref().expect("a create has a source copy");
                 match (&row.source_id, source_id(a)) {
@@ -464,7 +532,11 @@ fn detect_renames(items: &mut Vec<PlannedItem>, base: &HashMap<ItemKey, BaseRow>
     }
     // A new key claimed by two old ones is ambiguous: neither is a rename.
     let claimed = |ni: usize| pairs.iter().filter(|(_, n)| *n == ni).count();
-    let renames: Vec<(usize, usize)> = pairs.iter().copied().filter(|(_, ni)| claimed(*ni) == 1).collect();
+    let renames: Vec<(usize, usize)> = pairs
+        .iter()
+        .copied()
+        .filter(|(_, ni)| claimed(*ni) == 1)
+        .collect();
     let mut drop: Vec<usize> = Vec::new();
     for (oi, ni) in renames {
         let b = items[oi].b.take();
@@ -500,11 +572,20 @@ pub(crate) async fn prepare_plan(
     let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
     backup::remap_bundle_paths(&mut payload.bundle, home.as_deref());
     payload.bundle.home_dir = None;
-    let projects = project_match::resolve_against(db, source_device_id, &mut payload, overrides).await?;
+    let projects =
+        project_match::resolve_against(db, source_device_id, &mut payload, overrides).await?;
     let cats = effective(ticked, &payload.categories);
     let local = local_items(env, db, &cats, hmac).await?;
     let base = load_base(db, source_device_id).await?;
-    let mut plan = build_plan(payload, ticked, source_device_id, source_alias, local, &base, hmac);
+    let mut plan = build_plan(
+        payload,
+        ticked,
+        source_device_id,
+        source_alias,
+        local,
+        &base,
+        hmac,
+    );
     plan.projects = projects;
     // A deletion that would also change memberships / project links is asked, never automatic.
     mark_dependents(db, &mut plan).await?;
@@ -517,7 +598,10 @@ pub(crate) async fn mark_dependents(db: &Db, plan: &mut Plan) -> Result<(), Stri
     for item in plan.items.iter_mut() {
         let deleting = item.a.is_none()
             && item.b.is_some()
-            && matches!(item.decision, Decision::Delete | Decision::Conflict(ConflictReason::DeletedThere));
+            && matches!(
+                item.decision,
+                Decision::Delete | Decision::Conflict(ConflictReason::DeletedThere)
+            );
         if !deleting {
             continue;
         }
@@ -612,13 +696,18 @@ pub(crate) fn suggested_side(item: &PlannedItem) -> Side {
     // delete a whole project here: keeping the local copy is suggested.
     match item.decision {
         Decision::Conflict(ConflictReason::BreaksLocal) => return Side::B,
-        Decision::Conflict(ConflictReason::DeletedThere) if item.kind == "projects" => return Side::B,
+        Decision::Conflict(ConflictReason::DeletedThere) if item.kind == "projects" => {
+            return Side::B
+        }
         // Deleting a project here would also take local data an undo cannot restore.
         _ if item.kind == "projects" && !item.impact.is_empty() => return Side::B,
         _ => {}
     }
     let (a, b) = (item.a.as_ref(), item.b.as_ref());
-    match (a.and_then(|i| i.updated_at.as_deref()), b.and_then(|i| i.updated_at.as_deref())) {
+    match (
+        a.and_then(|i| i.updated_at.as_deref()),
+        b.and_then(|i| i.updated_at.as_deref()),
+    ) {
         (Some(x), Some(y)) if x < y => Side::B,
         _ => Side::A,
     }
@@ -629,8 +718,13 @@ impl Plan {
         let mut by_cat: BTreeMap<usize, CategoryPlan> = BTreeMap::new();
         let mut conflicts = Vec::new();
         for item in &self.items {
-            let Some(info) = kind_info(item.kind) else { continue };
-            let pos = Category::ALL.iter().position(|c| *c == info.category).unwrap_or(0);
+            let Some(info) = kind_info(item.kind) else {
+                continue;
+            };
+            let pos = Category::ALL
+                .iter()
+                .position(|c| *c == info.category)
+                .unwrap_or(0);
             let c = by_cat.entry(pos).or_insert_with(|| CategoryPlan {
                 category: info.category.key().to_string(),
                 ..Default::default()

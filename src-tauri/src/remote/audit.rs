@@ -258,7 +258,16 @@ mod tests {
     async fn delete_for_runs_removes_only_those_runs() {
         let db = mem_db().await;
         for run in ["r1", "r2", "r3"] {
-            audit(&db, None, None, Some(run), "start_run", RESULT_ACCEPTED, None).await;
+            audit(
+                &db,
+                None,
+                None,
+                Some(run),
+                "start_run",
+                RESULT_ACCEPTED,
+                None,
+            )
+            .await;
         }
         audit(&db, None, None, None, "login", RESULT_ACCEPTED, None).await;
         // More ids than one batch holds, so the chunking path runs.
@@ -266,7 +275,12 @@ mod tests {
         ids.push("r1".into());
         ids.push("r3".into());
         assert_eq!(delete_for_runs(&db, &ids).await.unwrap(), 2);
-        let left: Vec<_> = list_audit(&db, 50).await.unwrap().into_iter().map(|e| e.run_id).collect();
+        let left: Vec<_> = list_audit(&db, 50)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.run_id)
+            .collect();
         assert_eq!(left.len(), 2);
         assert!(left.contains(&Some("r2".into())) && left.contains(&None));
         assert_eq!(delete_for_runs(&db, &[]).await.unwrap(), 0);
@@ -314,13 +328,34 @@ mod tests {
     #[tokio::test]
     async fn clear_audit_removes_all_entries() {
         let db = mem_db().await;
-        audit(&db, None, Some("rm_1"), None, "start_run", RESULT_ACCEPTED, None).await;
-        audit(&db, None, Some("rm_1"), None, "stop_run", RESULT_ACCEPTED, None).await;
+        audit(
+            &db,
+            None,
+            Some("rm_1"),
+            None,
+            "start_run",
+            RESULT_ACCEPTED,
+            None,
+        )
+        .await;
+        audit(
+            &db,
+            None,
+            Some("rm_1"),
+            None,
+            "stop_run",
+            RESULT_ACCEPTED,
+            None,
+        )
+        .await;
         assert_eq!(list_audit(&db, 50).await.unwrap().len(), 2);
 
         let removed = clear_audit(&db).await.unwrap();
         assert_eq!(removed, 2, "both rows are deleted");
-        assert!(list_audit(&db, 50).await.unwrap().is_empty(), "log is empty after clear");
+        assert!(
+            list_audit(&db, 50).await.unwrap().is_empty(),
+            "log is empty after clear"
+        );
 
         // Clearing an already-empty log is a no-op that removes zero rows.
         assert_eq!(clear_audit(&db).await.unwrap(), 0);

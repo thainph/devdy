@@ -33,7 +33,9 @@ pub fn validate_subscribe(cmd: &CmdPayload) -> Result<NewSubscription, RejectRea
     let endpoint = validate_endpoint(cmd)?;
     let p256dh = cmd.p256dh.as_deref().map(str::trim).unwrap_or("");
     let auth = cmd.auth.as_deref().map(str::trim).unwrap_or("");
-    if super::crypto::parse_public_key(p256dh).is_none() || super::crypto::parse_auth_secret(auth).is_none() {
+    if super::crypto::parse_public_key(p256dh).is_none()
+        || super::crypto::parse_auth_secret(auth).is_none()
+    {
         return Err(RejectReason::Malformed);
     }
     Ok(NewSubscription {
@@ -98,7 +100,9 @@ pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
 }
 
 fn hub(ctx: &HandlerCtx) -> Option<super::PushHub> {
-    ctx.app.try_state::<crate::remote::RemoteState>().map(|s| s.push.clone())
+    ctx.app
+        .try_state::<crate::remote::RemoteState>()
+        .map(|s| s.push.clone())
 }
 
 /// Reply with the VAPID key (minted on first use) and this device's state.
@@ -174,7 +178,12 @@ async fn subscribe(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<(), &'static st
 async fn unsubscribe(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<(), &'static str> {
     // Any endpoint string may be removed (a stale one from before a vetting
     // change included); only the exact match goes.
-    let endpoint = cmd.endpoint.as_deref().map(str::trim).filter(|e| !e.is_empty()).ok_or("malformed")?;
+    let endpoint = cmd
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .ok_or("malformed")?;
     store::remove_endpoint(&ctx.db, endpoint).await;
     send_config(ctx, Some(endpoint)).await
 }
@@ -183,10 +192,12 @@ async fn unsubscribe(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<(), &'static 
 async fn set_events(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<(), &'static str> {
     let endpoint = validate_endpoint(cmd).map_err(RejectReason::as_str)?;
     let events = cmd.events.ok_or("malformed")?;
-    let saved = store::set_device_events(&ctx.db, &endpoint, events).await.map_err(|e| {
-        tracing::warn!(event = "remote_push_events_failed", error = %e);
-        "failed"
-    })?;
+    let saved = store::set_device_events(&ctx.db, &endpoint, events)
+        .await
+        .map_err(|e| {
+            tracing::warn!(event = "remote_push_events_failed", error = %e);
+            "failed"
+        })?;
     if !saved {
         return Err("not_found");
     }
@@ -205,7 +216,10 @@ pub fn test_failure(outcome: &send::Outcome) -> Option<&'static str> {
 /// Validate a `push_test` here, then send it on its own task.
 async fn start_test(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<(), &'static str> {
     let endpoint = validate_endpoint(cmd).map_err(RejectReason::as_str)?;
-    let sub = store::by_endpoint(&ctx.db, &endpoint).await.filter(|s| !s.removed).ok_or("not_found")?;
+    let sub = store::by_endpoint(&ctx.db, &endpoint)
+        .await
+        .filter(|s| !s.removed)
+        .ok_or("not_found")?;
     let hub = hub(ctx).ok_or("push_unavailable")?;
     let reply = Reply {
         db: ctx.db.clone(),
@@ -238,11 +252,28 @@ impl Reply {
     async fn finish(&self, action: &str, failure: Option<&'static str>) {
         let (result, audited) = match failure {
             None => (crate::remote::audit::RESULT_ACCEPTED, None),
-            Some("not_found") => (crate::remote::audit::RESULT_REJECTED, Some(RejectReason::NotFound.as_str())),
-            Some(_) => (crate::remote::audit::RESULT_REJECTED, Some(RejectReason::Malformed.as_str())),
+            Some("not_found") => (
+                crate::remote::audit::RESULT_REJECTED,
+                Some(RejectReason::NotFound.as_str()),
+            ),
+            Some(_) => (
+                crate::remote::audit::RESULT_REJECTED,
+                Some(RejectReason::Malformed.as_str()),
+            ),
         };
-        crate::remote::audit::audit(&self.db, None, Some(&self.room_id), None, action, result, audited).await;
-        let Some(command_id) = self.command_id.clone() else { return };
+        crate::remote::audit::audit(
+            &self.db,
+            None,
+            Some(&self.room_id),
+            None,
+            action,
+            result,
+            audited,
+        )
+        .await;
+        let Some(command_id) = self.command_id.clone() else {
+            return;
+        };
         let payload = StreamPayload::CommandAck {
             command_id,
             action: action.to_string(),
@@ -254,7 +285,12 @@ impl Reply {
         };
         if let Ok(json) = serde_json::to_vec(&payload) {
             let cipher = self.session.seal(&json);
-            let _ = self.out.send(Envelope::data(FrameType::Stream, &self.room_id, cipher, self.seq.next()));
+            let _ = self.out.send(Envelope::data(
+                FrameType::Stream,
+                &self.room_id,
+                cipher,
+                self.seq.next(),
+            ));
         }
     }
 }
@@ -263,7 +299,8 @@ impl Reply {
 mod tests {
     use super::*;
 
-    const P256DH: &str = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+    const P256DH: &str =
+        "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
     const AUTH: &str = "BTBZMqHH6r4Tts7J_aSIgg";
 
     fn cmd(v: serde_json::Value) -> CmdPayload {
@@ -293,14 +330,21 @@ mod tests {
             "action": "push_subscribe", "endpoint": "https://fcm.googleapis.com/x", "p256dh": P256DH, "auth": AUTH
         });
         for (field, value) in [
-            ("endpoint", serde_json::json!("https://169.254.169.254/latest")),
+            (
+                "endpoint",
+                serde_json::json!("https://169.254.169.254/latest"),
+            ),
             ("endpoint", serde_json::Value::Null),
             ("p256dh", serde_json::json!("BAAA")),
             ("auth", serde_json::json!("short")),
         ] {
             let mut v = base.clone();
             v[field] = value;
-            assert_eq!(validate_subscribe(&cmd(v)), Err(RejectReason::Malformed), "{field}");
+            assert_eq!(
+                validate_subscribe(&cmd(v)),
+                Err(RejectReason::Malformed),
+                "{field}"
+            );
         }
     }
 
@@ -308,7 +352,10 @@ mod tests {
     fn test_send_outcomes_map_to_ack_reasons() {
         assert_eq!(test_failure(&send::Outcome::Delivered), None);
         assert_eq!(test_failure(&send::Outcome::Gone), Some("not_found"));
-        assert_eq!(test_failure(&send::Outcome::Failed("http 500".into())), Some("push_failed"));
+        assert_eq!(
+            test_failure(&send::Outcome::Failed("http 500".into())),
+            Some("push_failed")
+        );
     }
 
     #[test]
@@ -328,14 +375,23 @@ mod tests {
             auth_failures: 0,
         };
         assert!(counts_as_subscribed(Some(&row(false, "K")), "K"));
-        assert!(!counts_as_subscribed(Some(&row(false, "OLD")), "K"), "made for another key");
-        assert!(!counts_as_subscribed(Some(&row(true, "K")), "K"), "removed on the desktop");
+        assert!(
+            !counts_as_subscribed(Some(&row(false, "OLD")), "K"),
+            "made for another key"
+        );
+        assert!(
+            !counts_as_subscribed(Some(&row(true, "K")), "K"),
+            "removed on the desktop"
+        );
         assert!(!counts_as_subscribed(None, "K"));
     }
 
     #[test]
     fn labels_are_bounded() {
-        assert_eq!(clean_label(Some(&"x".repeat(200))).chars().count(), MAX_LABEL_CHARS);
+        assert_eq!(
+            clean_label(Some(&"x".repeat(200))).chars().count(),
+            MAX_LABEL_CHARS
+        );
         assert_eq!(clean_label(None), "");
     }
 }

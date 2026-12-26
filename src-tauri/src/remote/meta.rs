@@ -142,10 +142,15 @@ fn permission_meta(store: &RunMetaStore, run_id: &str, permission_mode: Option<S
 /// Tell both surfaces a run's model pin changed (`pin` = None: unpinned), with
 /// the engine, the model its next spawn uses, and the Settings defaults.
 pub async fn publish_model_pin(app: &AppHandle, db: &Db, run_id: &str, pin: Option<String>) {
-    let Some((engine, model, _)) = crate::commands::runs::effective_run_model(db, run_id).await else {
+    let Some((engine, model, _)) = crate::commands::runs::effective_run_model(db, run_id).await
+    else {
         return;
     };
-    let key = if engine == "codex" { "codex_model" } else { "claude_model" };
+    let key = if engine == "codex" {
+        "codex_model"
+    } else {
+        "claude_model"
+    };
     let default_model: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
         .bind(key)
         .fetch_optional(db)
@@ -187,7 +192,10 @@ pub fn set_run_meta(
     permission_mode: Option<String>,
 ) {
     // `Some("")` = clear override; non-blank = set mode; None/whitespace = no-op.
-    if permission_mode.as_deref().is_some_and(|m| m.is_empty() || !m.trim().is_empty()) {
+    if permission_mode
+        .as_deref()
+        .is_some_and(|m| m.is_empty() || !m.trim().is_empty())
+    {
         apply_run_meta(&app, &store, &bus, &run_id, permission_mode);
     }
 }
@@ -200,7 +208,10 @@ mod tests {
     fn a_permission_change_carries_only_the_mode() {
         let store = RunMetaStore::default();
         let meta = permission_meta(&store, "r", Some("plan".into()));
-        assert_eq!(serde_json::to_value(&meta).unwrap(), serde_json::json!({ "permission_mode": "plan" }));
+        assert_eq!(
+            serde_json::to_value(&meta).unwrap(),
+            serde_json::json!({ "permission_mode": "plan" })
+        );
         // Whitespace = no opinion: the last selection stays.
         let meta = permission_meta(&store, "r", Some(" ".into()));
         assert_eq!(meta.permission_mode.as_deref(), Some("plan"));
@@ -216,14 +227,26 @@ mod tests {
 
         // `Some("")` clears it; the returned value signals "cleared".
         let cleared = store.merge("r", Some(String::new()));
-        assert_eq!(cleared.as_deref(), Some(""), "merge must return Some(\"\") for clear");
-        assert_eq!(store.permission_mode("r"), None, "store must be empty after clear");
+        assert_eq!(
+            cleared.as_deref(),
+            Some(""),
+            "merge must return Some(\"\") for clear"
+        );
+        assert_eq!(
+            store.permission_mode("r"),
+            None,
+            "store must be empty after clear"
+        );
 
         // The resulting meta has permission_mode = Some(""), serialized as "".
         let meta = permission_meta(&store, "r", Some(String::new()));
         assert_eq!(meta.permission_mode.as_deref(), Some(""));
         let v = serde_json::to_value(&meta).unwrap();
-        assert_eq!(v["permission_mode"], serde_json::json!(""), "empty-string permission_mode must be serialized");
+        assert_eq!(
+            v["permission_mode"],
+            serde_json::json!(""),
+            "empty-string permission_mode must be serialized"
+        );
 
         // None after clear: store still empty, meta has no field.
         let meta = permission_meta(&store, "r", None);

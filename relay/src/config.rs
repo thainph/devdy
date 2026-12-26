@@ -11,17 +11,17 @@ pub enum ConfigError {
     /// A required variable was missing or empty.
     Missing(&'static str),
     /// A variable held a value that could not be parsed.
-    Invalid {
-        key: &'static str,
-        reason: String,
-    },
+    Invalid { key: &'static str, reason: String },
 }
 
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ConfigError::Missing(key) => {
-                write!(f, "required environment variable `{key}` is missing or empty")
+                write!(
+                    f,
+                    "required environment variable `{key}` is missing or empty"
+                )
             }
             ConfigError::Invalid { key, reason } => {
                 write!(f, "environment variable `{key}` is invalid: {reason}")
@@ -79,8 +79,7 @@ impl Config {
         };
 
         let rate_limit_max = parse_u64("RELAY_RATE_LIMIT_MAX", 60)? as u32;
-        let rate_limit_window =
-            Duration::from_secs(parse_u64("RELAY_RATE_LIMIT_WINDOW_SECS", 10)?);
+        let rate_limit_window = Duration::from_secs(parse_u64("RELAY_RATE_LIMIT_WINDOW_SECS", 10)?);
         let ping_interval = Duration::from_secs(parse_u64("RELAY_PING_INTERVAL_SECS", 15)?.max(1));
         let peer_liveness_timeout =
             Duration::from_secs(parse_u64("RELAY_PEER_LIVENESS_TIMEOUT_SECS", 45)?.max(5));
@@ -115,10 +114,12 @@ fn env_or(key: &str, default: &str) -> String {
 
 fn parse_u64(key: &'static str, default: u64) -> Result<u64, ConfigError> {
     match std::env::var(key) {
-        Ok(v) if !v.trim().is_empty() => v.trim().parse::<u64>().map_err(|e| ConfigError::Invalid {
-            key,
-            reason: e.to_string(),
-        }),
+        Ok(v) if !v.trim().is_empty() => {
+            v.trim().parse::<u64>().map_err(|e| ConfigError::Invalid {
+                key,
+                reason: e.to_string(),
+            })
+        }
         _ => Ok(default),
     }
 }

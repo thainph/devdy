@@ -300,15 +300,17 @@ pub async fn startup_window_rgb(db: &Db, os_dark: bool) -> (u8, u8, u8) {
         "light" => false,
         _ => os_dark, // "system" / "schedule" both follow OS initially
     };
-    let bg_key = if dark { "tahoe_bg_dark" } else { "tahoe_bg_light" };
-    if let Some(hex) = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM settings WHERE key = ?",
-    )
-    .bind(bg_key)
-    .fetch_optional(db)
-    .await
-    .ok()
-    .flatten()
+    let bg_key = if dark {
+        "tahoe_bg_dark"
+    } else {
+        "tahoe_bg_light"
+    };
+    if let Some(hex) = sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
+        .bind(bg_key)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
     {
         if let Some(rgb) = parse_hex_color(&hex) {
             return rgb;
@@ -488,9 +490,7 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
             "window_mode" => settings.window_mode = value,
             "window_mode_overrides" => settings.window_mode_overrides = value,
             "window_dock_on_unplug" => settings.window_dock_on_unplug = value,
-            "permission_float_when_background" => {
-                settings.permission_float_when_background = value
-            }
+            "permission_float_when_background" => settings.permission_float_when_background = value,
             "split_compact_sidebar" => settings.split_compact_sidebar = value,
             "notifications_paused_until" => settings.notifications_paused_until = value,
             "tahoe_tone" => settings.tahoe_tone = normalize_tahoe_tone(&value),
@@ -537,7 +537,11 @@ pub async fn resolve_default_engine(db: &Db) -> String {
 /// means the engine's own default.
 pub async fn resolve_default_engine_model(db: &Db) -> (String, String) {
     let engine = resolve_default_engine(db).await;
-    let key = if engine == "codex" { "codex_model" } else { "claude_model" };
+    let key = if engine == "codex" {
+        "codex_model"
+    } else {
+        "claude_model"
+    };
     let model = sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
         .bind(key)
         .fetch_optional(db)
@@ -636,7 +640,16 @@ mod tests {
 
     #[test]
     fn all_color_themes_normalise_to_tahoe() {
-        for id in ["tahoe", "default", "contrast", "warmnight", "macos", "nord", "", "x"] {
+        for id in [
+            "tahoe",
+            "default",
+            "contrast",
+            "warmnight",
+            "macos",
+            "nord",
+            "",
+            "x",
+        ] {
             assert_eq!(normalize_color_theme(id), "tahoe");
         }
     }

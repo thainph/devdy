@@ -51,7 +51,10 @@ pub async fn get_instruction_warnings(
 }
 
 /// [`get_instruction_warnings`] without the Tauri state (shared with Remote Control).
-pub(crate) async fn get_instruction_warnings_inner(db: &Db, project_id: &str) -> Result<Vec<InstructionWarning>, String> {
+pub(crate) async fn get_instruction_warnings_inner(
+    db: &Db,
+    project_id: &str,
+) -> Result<Vec<InstructionWarning>, String> {
     use sqlx::Row;
     let row = sqlx::query("SELECT path FROM projects WHERE id = ?")
         .bind(project_id)
@@ -82,7 +85,9 @@ pub(crate) async fn get_instruction_warnings_inner(db: &Db, project_id: &str) ->
         candidates.push(format!(".agents/skills/{}", name));
     }
     // The user config new Codex runs load: the default account's CODEX_HOME.
-    let account_home = crate::commands::codex_accounts::resolve_codex_home(db).await.map(|(_, home)| home);
+    let account_home = crate::commands::codex_accounts::resolve_codex_home(db)
+        .await
+        .map(|(_, home)| home);
     // Filesystem walk + `git` subprocesses: keep them off the async workers.
     tokio::task::spawn_blocking(move || {
         let codex_home = account_home.or_else(codex_home);
@@ -123,7 +128,11 @@ fn tracked_paths(project: &Path, candidates: &[String]) -> Vec<String> {
         .collect();
     candidates
         .iter()
-        .filter(|c| files.iter().any(|f| f == *c || f.starts_with(&format!("{}/", c))))
+        .filter(|c| {
+            files
+                .iter()
+                .any(|f| f == *c || f.starts_with(&format!("{}/", c)))
+        })
         .cloned()
         .collect()
 }
@@ -136,7 +145,11 @@ fn codex_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex"))
 }
 
-pub fn check_project(project: &Path, codex_home: Option<&Path>, home: Option<&Path>) -> Vec<InstructionWarning> {
+pub fn check_project(
+    project: &Path,
+    codex_home: Option<&Path>,
+    home: Option<&Path>,
+) -> Vec<InstructionWarning> {
     let mut warnings = Vec::new();
     // Project config overrides the user config for the same key.
     let configs: Vec<PathBuf> = [
@@ -158,7 +171,10 @@ pub fn check_project(project: &Path, codex_home: Option<&Path>, home: Option<&Pa
             .map(|v| v.max(0) as u64)
             .unwrap_or(CODEX_DEFAULT_MAX_BYTES);
         if agents_size > limit {
-            warnings.push(InstructionWarning::AgentsMdTooLarge { size: agents_size, limit });
+            warnings.push(InstructionWarning::AgentsMdTooLarge {
+                size: agents_size,
+                limit,
+            });
         }
         if !has_claude_md(project, home) {
             warnings.push(InstructionWarning::ClaudeReadsAgentsMd);
@@ -168,7 +184,9 @@ pub fn check_project(project: &Path, codex_home: Option<&Path>, home: Option<&Pa
     for name in CLAUDE_MD_NAMES {
         let file = project.join(name);
         if fs::read_to_string(&file).is_ok_and(|c| imports_agents_md(&c)) {
-            warnings.push(InstructionWarning::ClaudeMdImportsAgentsMd { path: name.to_string() });
+            warnings.push(InstructionWarning::ClaudeMdImportsAgentsMd {
+                path: name.to_string(),
+            });
         }
     }
 
@@ -177,7 +195,10 @@ pub fn check_project(project: &Path, codex_home: Option<&Path>, home: Option<&Pa
             .and_then(|t| t.get("project_doc_fallback_filenames").cloned())
             .and_then(|v| v.as_array().cloned())
             .is_some_and(|names| {
-                names.iter().any(|n| n.as_str().is_some_and(|s| s.eq_ignore_ascii_case("CLAUDE.md")))
+                names.iter().any(|n| {
+                    n.as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("CLAUDE.md"))
+                })
             });
         if lists_claude_md {
             warnings.push(InstructionWarning::CodexReadsClaudeMd {
@@ -188,14 +209,21 @@ pub fn check_project(project: &Path, codex_home: Option<&Path>, home: Option<&Pa
 
     for dir in LINK_DIRS {
         if let Some(link) = first_symlink(&project.join(dir)) {
-            if git_tracks_path(project, &Path::new(dir).join(link.file_name().unwrap_or_default())) {
-                warnings.push(InstructionWarning::LinksNotIgnored { dir: dir.to_string() });
+            if git_tracks_path(
+                project,
+                &Path::new(dir).join(link.file_name().unwrap_or_default()),
+            ) {
+                warnings.push(InstructionWarning::LinksNotIgnored {
+                    dir: dir.to_string(),
+                });
             }
         }
     }
 
     let backups = crate::commands::project_links::project_backup_dir(project);
-    let batches = fs::read_dir(&backups).map(|d| d.flatten().count()).unwrap_or(0);
+    let batches = fs::read_dir(&backups)
+        .map(|d| d.flatten().count())
+        .unwrap_or(0);
     if batches > 0 {
         warnings.push(InstructionWarning::LegacyCopiesBackedUp {
             dir: backups.to_string_lossy().to_string(),
@@ -256,7 +284,8 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("devdy-checks-{}-{}", name, uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("devdy-checks-{}-{}", name, uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -266,11 +295,16 @@ mod tests {
         let project = tmp("large");
         fs::write(project.join("AGENTS.md"), "x".repeat(40 * 1024)).unwrap();
         let w = check_project(&project, None, None);
-        assert!(w.contains(&InstructionWarning::AgentsMdTooLarge { size: 40 * 1024, limit: CODEX_DEFAULT_MAX_BYTES }));
+        assert!(w.contains(&InstructionWarning::AgentsMdTooLarge {
+            size: 40 * 1024,
+            limit: CODEX_DEFAULT_MAX_BYTES
+        }));
         assert!(w.contains(&InstructionWarning::ClaudeReadsAgentsMd));
 
         fs::write(project.join("CLAUDE.md"), "# Project\n").unwrap();
-        assert!(!check_project(&project, None, None).contains(&InstructionWarning::ClaudeReadsAgentsMd));
+        assert!(
+            !check_project(&project, None, None).contains(&InstructionWarning::ClaudeReadsAgentsMd)
+        );
     }
 
     #[test]
@@ -281,7 +315,8 @@ mod tests {
         fs::create_dir_all(&project).unwrap();
         fs::write(home.join(".claude/CLAUDE.md"), "# me\n").unwrap();
         fs::write(project.join("AGENTS.md"), "rules\n").unwrap();
-        assert!(check_project(&project, None, Some(&home)).contains(&InstructionWarning::ClaudeReadsAgentsMd));
+        assert!(check_project(&project, None, Some(&home))
+            .contains(&InstructionWarning::ClaudeReadsAgentsMd));
     }
 
     #[test]
@@ -291,27 +326,39 @@ mod tests {
         fs::write(project.join("AGENTS.md"), "x".repeat(40 * 1024)).unwrap();
         fs::write(home.join("config.toml"), "project_doc_max_bytes = 65536\n").unwrap();
         let w = check_project(&project, Some(&home), None);
-        assert!(!w.iter().any(|w| matches!(w, InstructionWarning::AgentsMdTooLarge { .. })));
+        assert!(!w
+            .iter()
+            .any(|w| matches!(w, InstructionWarning::AgentsMdTooLarge { .. })));
     }
 
     #[test]
     fn flags_cross_reads() {
         let project = tmp("cross");
         let home = tmp("cross-home");
-        fs::write(project.join("CLAUDE.md"), "See @AGENTS.md for shared rules.\n").unwrap();
+        fs::write(
+            project.join("CLAUDE.md"),
+            "See @AGENTS.md for shared rules.\n",
+        )
+        .unwrap();
         fs::write(
             home.join("config.toml"),
             "project_doc_fallback_filenames = [\"TEAM.md\", \"CLAUDE.md\"]\n",
         )
         .unwrap();
         let w = check_project(&project, Some(&home), None);
-        assert!(w.contains(&InstructionWarning::ClaudeMdImportsAgentsMd { path: "CLAUDE.md".into() }));
-        assert!(w.iter().any(|w| matches!(w, InstructionWarning::CodexReadsClaudeMd { .. })));
+        assert!(w.contains(&InstructionWarning::ClaudeMdImportsAgentsMd {
+            path: "CLAUDE.md".into()
+        }));
+        assert!(w
+            .iter()
+            .any(|w| matches!(w, InstructionWarning::CodexReadsClaudeMd { .. })));
     }
 
     #[test]
     fn plain_mention_of_agents_md_is_not_an_import() {
-        assert!(!imports_agents_md("Codex reads AGENTS.md, Claude does not."));
+        assert!(!imports_agents_md(
+            "Codex reads AGENTS.md, Claude does not."
+        ));
         assert!(imports_agents_md("@./AGENTS.md"));
     }
 }

@@ -9,7 +9,10 @@ use crate::slack_threads::accounts::{list_rows, SlackAccount};
 async fn before_upgrade(label: &str, mcp: &[(&str, &str)]) -> Env {
     let env = Env::new(label).await;
     env.seed_thread();
-    sqlx::query("DELETE FROM slack_accounts").execute(&env.db).await.unwrap();
+    sqlx::query("DELETE FROM slack_accounts")
+        .execute(&env.db)
+        .await
+        .unwrap();
     env.vault().slack.clear();
     for (i, (id, token)) in mcp.iter().enumerate() {
         add_mcp(&env, id, token, i).await;
@@ -52,7 +55,8 @@ impl Env {
     fn team(&self, token: &str, team_id: &str, name: &str) {
         let url = format!("https://{}.slack.com/", name.to_lowercase());
         self.mock.with(|d| {
-            d.teams.insert(token.into(), (team_id.into(), name.into(), url));
+            d.teams
+                .insert(token.into(), (team_id.into(), name.into(), url));
         });
     }
 
@@ -68,7 +72,11 @@ impl Env {
     async fn row_tokens(&self) -> Vec<String> {
         let rows = self.rows().await;
         let v = self.vault();
-        assert_eq!(rows.len(), v.slack.len(), "every token has a row and vice versa");
+        assert_eq!(
+            rows.len(),
+            v.slack.len(),
+            "every token has a row and vice versa"
+        );
         rows.iter().map(|r| v.slack[&r.id].clone()).collect()
     }
 
@@ -91,7 +99,12 @@ impl Env {
 async fn upgrade_copies_each_mcp_token_once_and_threads_keep_working() {
     let env = before_upgrade(
         "upgrade",
-        &[("m1", TOKEN), ("m2", TOKEN), ("m3", "nonsense"), ("m4", "xoxb-acme")],
+        &[
+            ("m1", TOKEN),
+            ("m2", TOKEN),
+            ("m3", "nonsense"),
+            ("m4", "xoxb-acme"),
+        ],
     )
     .await;
     env.team("xoxb-acme", "T2", "Acme");
@@ -107,7 +120,10 @@ async fn upgrade_copies_each_mcp_token_once_and_threads_keep_working() {
     let st = env.restarted();
     st.ctx().ensure_imported().await;
     let rows = env.rows().await;
-    let shown: Vec<_> = rows.iter().map(|r| (r.team_name.as_str(), r.verified, r.is_bot)).collect();
+    let shown: Vec<_> = rows
+        .iter()
+        .map(|r| (r.team_name.as_str(), r.verified, r.is_bot))
+        .collect();
     assert_eq!(shown, [("name-m1", false, false), ("name-m4", false, true)]);
     assert_eq!(env.row_tokens().await, [TOKEN, "xoxb-acme"]);
     assert!(env.marked().await);
@@ -117,7 +133,10 @@ async fn upgrade_copies_each_mcp_token_once_and_threads_keep_working() {
     assert_eq!(env.status("old").await.0, "ready");
     st.ctx().verify_pending().await;
     let rows = env.rows().await;
-    assert_eq!((rows[0].team_name.as_str(), rows[0].host.as_str()), ("Malme", "malme.slack.com"));
+    assert_eq!(
+        (rows[0].team_name.as_str(), rows[0].host.as_str()),
+        ("Malme", "malme.slack.com")
+    );
     assert_eq!(rows[0].user_name.as_deref(), Some("alice"));
     assert!(rows.iter().all(|r| r.verified));
 
@@ -155,7 +174,12 @@ async fn keychain_failure_during_the_copy_is_retried_at_the_next_start() {
 
 #[tokio::test]
 async fn one_unreadable_mcp_server_does_not_hold_back_the_others() {
-    let servers = [("m1", TOKEN), ("m2", "xoxp-locked"), ("m3", "xoxp-gone"), ("m4", "xoxp-gone")];
+    let servers = [
+        ("m1", TOKEN),
+        ("m2", "xoxp-locked"),
+        ("m3", "xoxp-gone"),
+        ("m4", "xoxp-gone"),
+    ];
     let env = before_upgrade("locked", &servers).await;
     env.vault().mcp_locked = vec!["m2".into(), "m4".into()];
     let st = env.restarted();
@@ -218,14 +242,21 @@ async fn unreadable_keychain_is_not_the_same_as_no_account() {
 async fn offline_copy_is_verified_later() {
     let env = before_upgrade("offline", &[("m1", TOKEN), ("m2", "xoxp-acme")]).await;
     env.team("xoxp-acme", "T2", "Acme");
-    env.mock.with(|d| d.auth_down = vec![TOKEN.into(), "xoxp-acme".into()]);
+    env.mock
+        .with(|d| d.auth_down = vec![TOKEN.into(), "xoxp-acme".into()]);
     env.state.ctx().verify_pending().await;
     assert!(env.marked().await);
     let acc = env.state.ctx().list_accounts().await.unwrap();
-    assert!(acc.iter().all(|a| !a.verified && a.missing_scopes.is_none()));
+    assert!(acc
+        .iter()
+        .all(|a| !a.verified && a.missing_scopes.is_none()));
     let id = env.add(LINK).await;
     env.run(&id).await;
-    assert_eq!(env.status(&id).await.1.as_deref(), Some("network"), "not a missing token");
+    assert_eq!(
+        env.status(&id).await.1.as_deref(),
+        Some("network"),
+        "not a missing token"
+    );
     env.mock.with(|d| d.auth_down.clear());
     env.state.refresh(&id).await.unwrap();
     env.run(&id).await;
@@ -241,7 +272,13 @@ async fn two_tokens_of_one_workspace_become_one_account() {
         env.team("xoxp-first", "T1", "Malme");
         env.team("xoxp-second", "T1", "Malme");
         let ctx = env.state.ctx();
-        let ids: Vec<_> = ctx.list_accounts().await.unwrap().into_iter().map(|a| a.id).collect();
+        let ids: Vec<_> = ctx
+            .list_accounts()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
         // The first one was verified long ago.
         assert_eq!(ctx.test_account(&ids[0]).await.unwrap().id, ids[0]);
         if revoked {
@@ -267,7 +304,13 @@ async fn the_older_account_wins_when_it_is_verified_last() {
     env.team("xoxp-first", "T1", "Malme");
     env.team("xoxp-second", "T1", "Malme");
     let ctx = env.state.ctx();
-    let ids: Vec<_> = ctx.list_accounts().await.unwrap().into_iter().map(|a| a.id).collect();
+    let ids: Vec<_> = ctx
+        .list_accounts()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
     ctx.test_account(&ids[1]).await.unwrap();
     ctx.test_account(&ids[0]).await.unwrap();
     assert_eq!(env.row_tokens().await, ["xoxp-first"]);
@@ -289,14 +332,20 @@ async fn adding_verifies_first_and_replaces_the_token_of_a_known_workspace() {
     }
     env.team("xoxp-new", "T1", "Malme");
     env.mock.with(|d| d.auth_down = vec!["xoxp-new".into()]);
-    assert_eq!(ctx.add_account("xoxp-new").await.unwrap_err().code, "network");
+    assert_eq!(
+        ctx.add_account("xoxp-new").await.unwrap_err().code,
+        "network"
+    );
     env.mock.with(|d| d.auth_down.clear());
     assert_eq!(env.row_tokens().await, [TOKEN]);
 
     // Same workspace as the copied token, which nobody had checked yet.
     let old = env.rows().await.remove(0).id;
     let a = ctx.add_account(" xoxp-new\n").await.unwrap();
-    assert_eq!((a.id.as_str(), a.host.as_str()), (old.as_str(), "malme.slack.com"));
+    assert_eq!(
+        (a.id.as_str(), a.host.as_str()),
+        (old.as_str(), "malme.slack.com")
+    );
     assert_eq!(a.missing_scopes, Some(vec!["chat:write".to_string()]));
     assert!(!serde_json::to_string(&a).unwrap().contains("xoxp"));
     assert_eq!(env.row_tokens().await, ["xoxp-new"]);
@@ -305,8 +354,14 @@ async fn adding_verifies_first_and_replaces_the_token_of_a_known_workspace() {
     let b = ctx.add_account("xoxb-acme").await.unwrap();
     assert!(b.is_bot && b.id != a.id);
     assert_eq!(ctx.token_status().await.unwrap().state, "multiple");
-    assert_eq!(ctx.test_account("nope").await.unwrap_err().code, "not_found");
-    assert_eq!(ctx.delete_account("nope").await.unwrap_err().code, "not_found");
+    assert_eq!(
+        ctx.test_account("nope").await.unwrap_err().code,
+        "not_found"
+    );
+    assert_eq!(
+        ctx.delete_account("nope").await.unwrap_err().code,
+        "not_found"
+    );
     ctx.delete_account(&b.id).await.unwrap();
     assert_eq!(env.row_tokens().await, ["xoxp-new"]);
 }
@@ -390,7 +445,10 @@ async fn deleting_the_account_lets_the_running_job_finish() {
     release.notify_one();
     job.await.unwrap();
     assert_eq!(env.status(&id).await.0, "ready");
-    assert!(env.row_tokens().await.is_empty(), "the job does not bring it back");
+    assert!(
+        env.row_tokens().await.is_empty(),
+        "the job does not bring it back"
+    );
     // The next one has no token; what was saved stays.
     env.state.refresh(&id).await.unwrap();
     env.run(&id).await;

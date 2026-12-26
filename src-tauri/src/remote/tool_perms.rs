@@ -46,7 +46,9 @@ impl ToolPermOp {
     pub fn parse(op: Option<&str>, tool: Option<&str>) -> Option<Self> {
         let tool = || {
             tool.map(str::trim)
-                .filter(|t| !t.is_empty() && t.len() <= MAX_TOOL_LEN && t.chars().all(|c| !c.is_control()))
+                .filter(|t| {
+                    !t.is_empty() && t.len() <= MAX_TOOL_LEN && t.chars().all(|c| !c.is_control())
+                })
                 .map(str::to_string)
         };
         match op? {
@@ -74,14 +76,25 @@ fn pending() -> &'static Mutex<HashMap<String, oneshot::Sender<ToolPerms>>> {
 
 /// Apply `op` to `project_id`'s tool permissions in the main window and return
 /// the resulting lists.
-pub async fn request(app: &AppHandle, project_id: &str, op: ToolPermOp) -> Result<ToolPerms, String> {
+pub async fn request(
+    app: &AppHandle,
+    project_id: &str,
+    op: ToolPermOp,
+) -> Result<ToolPerms, String> {
     let request_id = uuid::Uuid::new_v4().to_string();
     let (tx, rx) = oneshot::channel();
-    pending().lock().map_err(|e| e.to_string())?.insert(request_id.clone(), tx);
+    pending()
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(request_id.clone(), tx);
     let sent = app.emit_to(
         "main",
         TOOL_PERMS_REQUEST_EVENT,
-        Request { request_id: &request_id, project_id, op: &op },
+        Request {
+            request_id: &request_id,
+            project_id,
+            op: &op,
+        },
     );
     let outcome = match sent {
         Ok(()) => match tokio::time::timeout(REPLY_TIMEOUT, rx).await {
@@ -99,7 +112,10 @@ pub async fn request(app: &AppHandle, project_id: &str, op: ToolPermOp) -> Resul
 /// Main window → Host: the lists after a [`TOOL_PERMS_REQUEST_EVENT`].
 #[tauri::command]
 pub fn remote_tool_perms_reply(request_id: String, allow: Vec<String>, deny: Vec<String>) {
-    let tx = pending().lock().ok().and_then(|mut map| map.remove(&request_id));
+    let tx = pending()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&request_id));
     if let Some(tx) = tx {
         let _ = tx.send(ToolPerms { allow, deny });
     }
@@ -111,21 +127,46 @@ mod tests {
 
     #[test]
     fn ops_need_a_short_printable_tool() {
-        assert_eq!(ToolPermOp::parse(Some("allow"), Some(" Bash ")), Some(ToolPermOp::Allow { tool: "Bash".into() }));
-        assert_eq!(ToolPermOp::parse(Some("reset_all"), None), Some(ToolPermOp::ResetAll));
+        assert_eq!(
+            ToolPermOp::parse(Some("allow"), Some(" Bash ")),
+            Some(ToolPermOp::Allow {
+                tool: "Bash".into()
+            })
+        );
+        assert_eq!(
+            ToolPermOp::parse(Some("reset_all"), None),
+            Some(ToolPermOp::ResetAll)
+        );
         assert_eq!(ToolPermOp::parse(Some("deny"), None), None);
         assert_eq!(ToolPermOp::parse(Some("deny"), Some("")), None);
         assert_eq!(ToolPermOp::parse(Some("deny"), Some("a\nb")), None);
-        assert_eq!(ToolPermOp::parse(Some("deny"), Some(&"x".repeat(MAX_TOOL_LEN + 1))), None);
-        assert_eq!(ToolPermOp::parse(Some("get"), None), None, "a read is not a wire op");
+        assert_eq!(
+            ToolPermOp::parse(Some("deny"), Some(&"x".repeat(MAX_TOOL_LEN + 1))),
+            None
+        );
+        assert_eq!(
+            ToolPermOp::parse(Some("get"), None),
+            None,
+            "a read is not a wire op"
+        );
         assert_eq!(ToolPermOp::parse(None, Some("Bash")), None);
     }
 
     #[test]
     fn request_carries_the_op_flat() {
-        let op = ToolPermOp::Reset { tool: "Bash".into() };
-        let v = serde_json::to_value(Request { request_id: "r", project_id: "p", op: &op }).unwrap();
-        assert_eq!(v, serde_json::json!({ "request_id": "r", "project_id": "p", "op": "reset", "tool": "Bash" }));
+        let op = ToolPermOp::Reset {
+            tool: "Bash".into(),
+        };
+        let v = serde_json::to_value(Request {
+            request_id: "r",
+            project_id: "p",
+            op: &op,
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "request_id": "r", "project_id": "p", "op": "reset", "tool": "Bash" })
+        );
     }
 
     #[test]
@@ -134,6 +175,12 @@ mod tests {
         pending().lock().unwrap().insert("req-1".into(), tx);
         remote_tool_perms_reply("req-1".into(), vec!["Bash".into()], vec![]);
         remote_tool_perms_reply("req-1".into(), vec![], vec![]);
-        assert_eq!(rx.try_recv().unwrap(), ToolPerms { allow: vec!["Bash".into()], deny: vec![] });
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            ToolPerms {
+                allow: vec!["Bash".into()],
+                deny: vec![]
+            }
+        );
     }
 }

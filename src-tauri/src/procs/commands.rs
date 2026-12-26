@@ -229,8 +229,12 @@ pub async fn stop_background_processes(
 
 /// Devdy Browser's Chrome is never signalled from here: it is closed through
 /// its manager (tabs, `Browser.close`, then signals), like Settings → Stop.
-fn split_browser(targets: Vec<super::StopTarget>) -> (Vec<super::StopTarget>, Vec<super::StopTarget>) {
-    targets.into_iter().partition(|t| t.kind == ProcKind::Browser)
+fn split_browser(
+    targets: Vec<super::StopTarget>,
+) -> (Vec<super::StopTarget>, Vec<super::StopTarget>) {
+    targets
+        .into_iter()
+        .partition(|t| t.kind == ProcKind::Browser)
 }
 
 async fn stop_browser_gracefully() -> Result<(), String> {
@@ -332,7 +336,10 @@ mod tests {
             target("r", ProcKind::Run),
             target("m", ProcKind::McpTest),
         ]);
-        assert_eq!(browser.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b"]);
+        assert_eq!(
+            browser.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            ["b"]
+        );
         assert!(rest.iter().all(|t| t.kind != ProcKind::Browser));
         assert_eq!(rest.len(), 2);
     }

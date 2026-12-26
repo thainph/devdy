@@ -59,7 +59,10 @@ pub async fn get_run_log(db: State<'_, Db>, run_id: String) -> Result<RunLog, St
         (Some("codex"), Some(sid)) => {
             // Prefer the cached rollout path; only walk the stores if it's gone
             // (refreshing which account stores there are first).
-            if transcript_path.as_deref().is_none_or(|p| !Path::new(p).is_file()) {
+            if transcript_path
+                .as_deref()
+                .is_none_or(|p| !Path::new(p).is_file())
+            {
                 crate::commands::codex_sessions::codex_sessions_roots(db.inner()).await;
             }
             let file = transcript_path
@@ -120,8 +123,7 @@ pub struct RunLogPath {
 pub async fn get_run_log_path(db: State<'_, Db>, run_id: String) -> Result<RunLogPath, String> {
     let row = fetch_run_log_row(db.inner(), &run_id).await?;
     Ok(RunLogPath {
-        path: resolve_log_source(&row, &run_id)
-            .map(|(_, p)| p.to_string_lossy().into_owned()),
+        path: resolve_log_source(&row, &run_id).map(|(_, p)| p.to_string_lossy().into_owned()),
     })
 }
 
@@ -263,7 +265,10 @@ pub(super) fn resolve_log_source(row: &RunLogRow, run_id: &str) -> Option<(LogSo
         .join(".devdy")
         .join("runs")
         .join(format!("{}.log", run_id));
-    if fs::metadata(&conv).map(|m| m.is_file() && m.len() > 0).unwrap_or(false) {
+    if fs::metadata(&conv)
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false)
+    {
         return Some((LogSource::Conventional, conv));
     }
     if let Some(t) = resolve_transcript(row) {
@@ -281,7 +286,12 @@ pub(super) fn build_revision(row: &RunLogRow, run_id: &str) -> RunLogRevision {
     let (source, path, size, mtime_ns) = match &resolved {
         Some((src, p)) => {
             let (size, mtime) = stat_file(p).unwrap_or((0, 0));
-            (Some(*src), Some(p.to_string_lossy().into_owned()), size, mtime)
+            (
+                Some(*src),
+                Some(p.to_string_lossy().into_owned()),
+                size,
+                mtime,
+            )
         }
         None => (None, None, 0, 0),
     };
@@ -673,7 +683,12 @@ pub struct RunAttach {
 
 impl RunAttach {
     pub(super) fn not_live() -> Self {
-        RunAttach { live: false, seq: None, end: None, page: None }
+        RunAttach {
+            live: false,
+            seq: None,
+            end: None,
+            page: None,
+        }
     }
 }
 
@@ -700,7 +715,11 @@ pub(super) async fn sync_live_run(
     // bounded so a run flapping between turns can't keep this going.
     for _ in 0..8 {
         // Looked up per ask: a resume that took over meanwhile has its own drain.
-        let Some((generation, ctl)) = registry.lock().await.get(run_id).map(|h| (h.generation, h.ctl.clone()))
+        let Some((generation, ctl)) = registry
+            .lock()
+            .await
+            .get(run_id)
+            .map(|h| (h.generation, h.ctl.clone()))
         else {
             return Ok(None);
         };
@@ -719,7 +738,8 @@ pub(super) async fn sync_live_run(
                 // Dropped unanswered: that drain is gone. Look again.
                 Ok(Err(_)) => break,
                 Err(_) => {
-                    let same = registry.lock().await.get(run_id).map(|h| h.generation) == Some(generation);
+                    let same =
+                        registry.lock().await.get(run_id).map(|h| h.generation) == Some(generation);
                     if !same {
                         break;
                     }
@@ -735,13 +755,24 @@ pub(super) async fn sync_live_run(
 }
 
 /// A tail page of a log file read before `end`.
-pub(super) fn log_page_before(path: &Path, end: u64, limit: usize, revision: RunLogRevision) -> Result<RunLogPage, String> {
+pub(super) fn log_page_before(
+    path: &Path,
+    end: u64,
+    limit: usize,
+    revision: RunLogRevision,
+) -> Result<RunLogPage, String> {
     const MAX_BYTES: u64 = 4 * 1024 * 1024;
-    let (records, cursor) =
-        read_records_backwards(path, end, limit, MAX_BYTES).map_err(|e| format!("read log: {}", e))?;
+    let (records, cursor) = read_records_backwards(path, end, limit, MAX_BYTES)
+        .map_err(|e| format!("read log: {}", e))?;
     let has_more = cursor > 0;
     let preamble = if has_more { read_preamble(path) } else { None };
-    Ok(RunLogPage { records, cursor, has_more, preamble, revision })
+    Ok(RunLogPage {
+        records,
+        cursor,
+        has_more,
+        preamble,
+        revision,
+    })
 }
 
 /// Start following a run that is on screen: makes the drain emit what it holds
@@ -778,7 +809,12 @@ pub async fn attach_run_log(
     })
     .await
     .map_err(|e| e.to_string())??;
-    Ok(RunAttach { live: true, seq: Some(point.seq), end: Some(point.end), page: Some(page) })
+    Ok(RunAttach {
+        live: true,
+        seq: Some(point.seq),
+        end: Some(point.end),
+        page: Some(page),
+    })
 }
 
 /// Mask credentials an error message may carry (a failed clone or push echoes
@@ -790,21 +826,26 @@ pub async fn attach_run_log(
 pub(super) fn scrub_credentials(text: &str) -> String {
     use regex::{Captures, Regex};
     use std::sync::LazyLock;
-    static URL_USER_PASS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@:]+):[^/\s@]+@").expect("valid regex"));
-    static URL_USER_ONLY: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@:]+)@").expect("valid regex"));
+    static URL_USER_PASS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@:]+):[^/\s@]+@").expect("valid regex")
+    });
+    static URL_USER_ONLY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@:]+)@").expect("valid regex")
+    });
     static PREFIXED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(x-access-token|oauth2|gitlab-ci-token|x-token-auth):[^@\s/]+@").expect("valid regex")
+        Regex::new(r"(?i)\b(x-access-token|oauth2|gitlab-ci-token|x-token-auth):[^@\s/]+@")
+            .expect("valid regex")
     });
     static QUERY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)([?&](?:access_token|refresh_token|token|password|passwd|secret|api_key|apikey|key)=)[^&\s#]+")
             .expect("valid regex")
     });
-    static BEARER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{16,}").expect("valid regex"));
-    static TOKEN_WORD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(token)\s+([A-Za-z0-9_.-]{20,})").expect("valid regex"));
+    static BEARER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{16,}").expect("valid regex")
+    });
+    static TOKEN_WORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(token)\s+([A-Za-z0-9_.-]{20,})").expect("valid regex")
+    });
     static KEYS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{16,}",
@@ -815,14 +856,21 @@ pub(super) fn scrub_credentials(text: &str) -> String {
     // The user part is a credential too when it looks like a token
     // (`https://<token>@host`, `https://<token>:x-oauth-basic@host`).
     let token_like = |user: &str| {
-        user.len() >= 20 && user.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        user.len() >= 20
+            && user
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     };
     let out = URL_USER_PASS.replace_all(text, |c: &Captures| {
         let user = if token_like(&c[2]) { "***" } else { &c[2] };
         format!("{}{}:***@", &c[1], user)
     });
     let out = URL_USER_ONLY.replace_all(&out, |c: &Captures| {
-        if token_like(&c[2]) { format!("{}***@", &c[1]) } else { c[0].to_string() }
+        if token_like(&c[2]) {
+            format!("{}***@", &c[1])
+        } else {
+            c[0].to_string()
+        }
     });
     let out = PREFIXED.replace_all(&out, "${1}:***@");
     let out = QUERY.replace_all(&out, "${1}***");
@@ -832,7 +880,10 @@ pub(super) fn scrub_credentials(text: &str) -> String {
     let out = TOKEN_WORD.replace_all(&out, |c: &Captures| {
         // Sentence punctuation after it is not part of it.
         let w = c[2].trim_end_matches(['.', '-']);
-        if w.len() >= 20 && w.bytes().any(|b| b.is_ascii_digit()) && w.bytes().any(|b| b.is_ascii_alphabetic()) {
+        if w.len() >= 20
+            && w.bytes().any(|b| b.is_ascii_digit())
+            && w.bytes().any(|b| b.is_ascii_alphabetic())
+        {
             format!("{} ***{}", &c[1], &c[2][w.len()..])
         } else {
             c[0].to_string()
@@ -889,7 +940,10 @@ pub(super) async fn append_log_record(
 
 /// The run's own log (`.devdy/runs/<id>.log` in its project).
 pub(super) fn conventional_log_path(row: &RunLogRow, run_id: &str) -> PathBuf {
-    Path::new(&row.project_path).join(".devdy").join("runs").join(format!("{}.log", run_id))
+    Path::new(&row.project_path)
+        .join(".devdy")
+        .join("runs")
+        .join(format!("{}.log", run_id))
 }
 
 /// Append one record to a log file, on a line of its own.
@@ -905,8 +959,13 @@ pub(super) fn append_record_to_file(path: &Path, record: &str) -> Result<(), Str
         .open(path)
         .map_err(|e| e.to_string())?;
     // A log cut mid-line (its writer was killed) must not swallow the record.
-    let lead = if size > 0 && !crate::runs::sidecar::ends_with_newline(path) { "\n" } else { "" };
-    f.write_all(format!("{lead}{record}").as_bytes()).map_err(|e| e.to_string())?;
+    let lead = if size > 0 && !crate::runs::sidecar::ends_with_newline(path) {
+        "\n"
+    } else {
+        ""
+    };
+    f.write_all(format!("{lead}{record}").as_bytes())
+        .map_err(|e| e.to_string())?;
     // A one-off record of a stopped run: no later flush would fsync it.
     let _ = f.sync_data();
     Ok(())
@@ -987,7 +1046,12 @@ mod log_page_tests {
     fn a_replaced_log_has_a_new_identity() {
         let p = temp_log("ident", "a\n");
         let before = file_id(&p).unwrap();
-        fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"b\n").unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&p)
+            .unwrap()
+            .write_all(b"b\n")
+            .unwrap();
         assert_eq!(file_id(&p), Some(before));
         let tmp = p.with_extension("tmp");
         fs::write(&tmp, "fresh\n").unwrap();
@@ -1218,7 +1282,11 @@ mod attach_tests {
     }
 
     fn point(seq: u64) -> crate::runs::SyncPoint {
-        crate::runs::SyncPoint { seq, end: 10, path: PathBuf::from("/x.log") }
+        crate::runs::SyncPoint {
+            seq,
+            end: 10,
+            path: PathBuf::from("/x.log"),
+        }
     }
 
     fn buf() -> Arc<TokioMutex<String>> {
@@ -1234,9 +1302,15 @@ mod attach_tests {
         // Its drain is gone (its control channel is closed).
         let (tx, rx) = crate::runs::control_channel();
         drop(rx);
-        registry.lock().await.insert("gone".into(), handles(Some(tx), buf()));
+        registry
+            .lock()
+            .await
+            .insert("gone".into(), handles(Some(tx), buf()));
         assert_eq!(sync_live_run(&registry, "gone", quick).await, Ok(None));
-        registry.lock().await.insert("no-drain".into(), handles(None, buf()));
+        registry
+            .lock()
+            .await
+            .insert("no-drain".into(), handles(None, buf()));
         assert_eq!(sync_live_run(&registry, "no-drain", quick).await, Ok(None));
     }
 
@@ -1247,14 +1321,22 @@ mod attach_tests {
         let registry = crate::runs::new_registry();
         let slice = Duration::from_millis(40);
         let (tx, mut rx) = crate::runs::control_channel();
-        registry.lock().await.insert("slow".into(), handles(Some(tx), buf()));
+        registry
+            .lock()
+            .await
+            .insert("slow".into(), handles(Some(tx), buf()));
         let drain = tokio::spawn(async move {
-            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else { panic!() };
+            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else {
+                panic!()
+            };
             tokio::time::sleep(slice * 3).await;
             reply.send(Ok(point(3))).unwrap();
             rx
         });
-        assert_eq!(sync_live_run(&registry, "slow", slice).await, Ok(Some(point(3))));
+        assert_eq!(
+            sync_live_run(&registry, "slow", slice).await,
+            Ok(Some(point(3)))
+        );
         let mut rx = drain.await.unwrap();
         assert!(rx.try_recv().is_err(), "asked once, not again per slice");
 
@@ -1276,15 +1358,26 @@ mod attach_tests {
     async fn attach_gets_the_drains_sync_point_and_retries_a_failed_write_once() {
         let registry = crate::runs::new_registry();
         let (tx, mut rx) = crate::runs::control_channel();
-        registry.lock().await.insert("r".into(), handles(Some(tx), buf()));
+        registry
+            .lock()
+            .await
+            .insert("r".into(), handles(Some(tx), buf()));
         let drain = tokio::spawn(async move {
-            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else { panic!() };
+            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else {
+                panic!()
+            };
             reply.send(Err("log not fully written".into())).unwrap();
-            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else { panic!() };
+            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else {
+                panic!()
+            };
             reply.send(Ok(point(7))).unwrap();
-            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else { panic!() };
+            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else {
+                panic!()
+            };
             reply.send(Err("log not fully written".into())).unwrap();
-            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else { panic!() };
+            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else {
+                panic!()
+            };
             reply.send(Err("log not fully written".into())).unwrap();
         });
         let t = Duration::from_secs(2);
@@ -1304,14 +1397,23 @@ mod attach_tests {
         registry.lock().await.insert("w".into(), first);
         let (_, kept) = crate::runs::take_turn(&mut *registry.lock().await, "w", g1);
         let mut kept = kept.expect("kept warm");
-        assert_eq!(sync_live_run(&registry, "w", Duration::from_millis(20)).await, Ok(None), "parked");
+        assert_eq!(
+            sync_live_run(&registry, "w", Duration::from_millis(20)).await,
+            Ok(None),
+            "parked"
+        );
         kept.generation = crate::runs::next_generation();
         registry.lock().await.insert("w".into(), kept);
         let drain = tokio::spawn(async move {
-            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else { panic!() };
+            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else {
+                panic!()
+            };
             reply.send(Ok(point(9))).unwrap();
         });
-        assert_eq!(sync_live_run(&registry, "w", Duration::from_secs(2)).await, Ok(Some(point(9))));
+        assert_eq!(
+            sync_live_run(&registry, "w", Duration::from_secs(2)).await,
+            Ok(Some(point(9)))
+        );
         drain.await.unwrap();
     }
 
@@ -1320,7 +1422,10 @@ mod attach_tests {
         let (record, line) = local_log_record("error", "⚠ failed:\nno pipe").unwrap();
         assert_eq!(record, "[stderr] ⚠ failed: no pipe\n");
         assert_eq!(line, "⚠ failed: no pipe");
-        assert_eq!(local_log_record("warn", "a\r\nb").unwrap().0, "[log:warn] a b\n");
+        assert_eq!(
+            local_log_record("warn", "a\r\nb").unwrap().0,
+            "[log:warn] a b\n"
+        );
         assert!(local_log_record("bogus", "x").is_err());
     }
 
@@ -1389,7 +1494,10 @@ mod attach_tests {
         let log = temp_log();
         let registry = crate::runs::new_registry();
         let tail = buf();
-        registry.lock().await.insert("r".into(), handles(None, tail.clone()));
+        registry
+            .lock()
+            .await
+            .insert("r".into(), handles(None, tail.clone()));
         tail.lock().await.push_str("{\"type\":\"assistant\"}\n");
         let (record, _) = local_log_record("error", "⚠ Couldn't send").unwrap();
         let mut emitted = false;
@@ -1415,12 +1523,20 @@ mod attach_tests {
     async fn a_local_line_of_an_idle_run_goes_to_the_end_of_its_log() {
         let log = temp_log();
         let registry = crate::runs::new_registry();
-        let live = append_log_record(&registry, "r", &log, "[stderr] first\n", || panic!("no emit")).await;
+        let live = append_log_record(&registry, "r", &log, "[stderr] first\n", || {
+            panic!("no emit")
+        })
+        .await;
         assert_eq!(live, Ok(false));
         assert_eq!(fs::read_to_string(&log).unwrap(), "[stderr] first\n");
         fs::write(&log, "{\"type\":\"user\"}\n{\"type\":\"assi").unwrap();
-        append_log_record(&registry, "r", &log, "[stderr] second\n", || {}).await.unwrap();
-        assert_eq!(fs::read_to_string(&log).unwrap(), "{\"type\":\"user\"}\n{\"type\":\"assi\n[stderr] second\n");
+        append_log_record(&registry, "r", &log, "[stderr] second\n", || {})
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&log).unwrap(),
+            "{\"type\":\"user\"}\n{\"type\":\"assi\n[stderr] second\n"
+        );
         let _ = fs::remove_dir_all(log.parent().unwrap().parent().unwrap().parent().unwrap());
     }
 
@@ -1441,23 +1557,40 @@ mod attach_tests {
                 .map(|i| {
                     let (registry, log) = (registry.clone(), log.clone());
                     tokio::spawn(async move {
-                        append_log_record(&registry, "r", &log, &format!("[stderr] {i}\n"), || {}).await.unwrap()
+                        append_log_record(&registry, "r", &log, &format!("[stderr] {i}\n"), || {})
+                            .await
+                            .unwrap()
                     })
                 })
                 .collect();
-            let claim = crate::runs::claim_run(&registry, "r").await.expect("the launch gets its claim");
-            let registered = register_spawned(&db, &registry, claim, "r", handles(None, tail.clone()), async { Ok(()) })
+            let claim = crate::runs::claim_run(&registry, "r")
                 .await
-                .expect("the launch succeeds");
+                .expect("the launch gets its claim");
+            let registered = register_spawned(
+                &db,
+                &registry,
+                claim,
+                "r",
+                handles(None, tail.clone()),
+                async { Ok(()) },
+            )
+            .await
+            .expect("the launch succeeds");
             assert!(registered);
             for a in appends {
                 a.await.unwrap();
             }
             let on_disk = fs::read_to_string(&log).unwrap_or_default();
-            let mut lines: Vec<String> =
-                on_disk.lines().chain(tail.lock().await.lines()).map(str::to_string).collect();
+            let mut lines: Vec<String> = on_disk
+                .lines()
+                .chain(tail.lock().await.lines())
+                .map(str::to_string)
+                .collect();
             lines.sort();
-            assert_eq!(lines, ["[stderr] 0", "[stderr] 1", "[stderr] 2", "[stderr] 3"]);
+            assert_eq!(
+                lines,
+                ["[stderr] 0", "[stderr] 1", "[stderr] 2", "[stderr] 3"]
+            );
             let _ = fs::remove_dir_all(log.parent().unwrap().parent().unwrap().parent().unwrap());
         }
     }

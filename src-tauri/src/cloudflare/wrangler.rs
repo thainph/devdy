@@ -111,7 +111,10 @@ pub fn installed_version_in(dir: &Path) -> Option<String> {
 
 /// Resolve the install in `dir` (everything but node). Every path is absolute
 /// and exists; every version is the pinned one.
-pub fn resolve_install_in(dir: &Path, node_path: PathBuf) -> Result<ResolvedWrangler, WranglerUnavailable> {
+pub fn resolve_install_in(
+    dir: &Path,
+    node_path: PathBuf,
+) -> Result<ResolvedWrangler, WranglerUnavailable> {
     let nm = dir.join("node_modules");
     let version = installed_version_in(dir).ok_or(WranglerUnavailable::Missing)?;
     if version != WRANGLER_PIN {
@@ -124,12 +127,17 @@ pub fn resolve_install_in(dir: &Path, node_path: PathBuf) -> Result<ResolvedWran
     for (pkg, pin) in [("dotenv", DOTENV_PIN), ("dotenv-expand", DOTENV_EXPAND_PIN)] {
         match package_version(&nm.join(pkg)) {
             Some(v) if v == pin => {}
-            Some(v) => return Err(WranglerUnavailable::Unsupported(format!("{WRANGLER_PIN} with {pkg} {v}"))),
+            Some(v) => {
+                return Err(WranglerUnavailable::Unsupported(format!(
+                    "{WRANGLER_PIN} with {pkg} {v}"
+                )))
+            }
             None => return Err(WranglerUnavailable::Missing),
         }
     }
     let dotenv_entry = package_main(&nm.join("dotenv")).ok_or(WranglerUnavailable::Missing)?;
-    let dotenv_expand_entry = package_main(&nm.join("dotenv-expand")).ok_or(WranglerUnavailable::Missing)?;
+    let dotenv_expand_entry =
+        package_main(&nm.join("dotenv-expand")).ok_or(WranglerUnavailable::Missing)?;
     if !node_path.is_absolute() || !entry_js.is_absolute() {
         return Err(WranglerUnavailable::Missing);
     }
@@ -212,8 +220,9 @@ pub async fn install_into(dir: &Path) -> Result<ManagedWranglerStatus, String> {
 
     let lease = crate::runs::sidecar::resolve_engine(crate::engines::Engine::Node)?;
     let node_bin = lease.bin.to_string_lossy().into_owned();
-    let (node, npm_argv, _) = crate::commands::mcp_packages::managed_node_argv("npm", &[], &node_bin)
-        .ok_or_else(|| "the managed Node.js has no bundled npm".to_string())?;
+    let (node, npm_argv, _) =
+        crate::commands::mcp_packages::managed_node_argv("npm", &[], &node_bin)
+            .ok_or_else(|| "the managed Node.js has no bundled npm".to_string())?;
     let parent = dir.parent().ok_or("invalid tools dir")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let stamp = std::time::SystemTime::now()
@@ -229,7 +238,12 @@ pub async fn install_into(dir: &Path) -> Result<ManagedWranglerStatus, String> {
         .arg("--prefix")
         .arg(&staging)
         .args(install_specs())
-        .args(["--no-audit", "--no-fund", "--save-exact", "--loglevel=error"])
+        .args([
+            "--no-audit",
+            "--no-fund",
+            "--save-exact",
+            "--loglevel=error",
+        ])
         .current_dir(&staging)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -237,7 +251,10 @@ pub async fn install_into(dir: &Path) -> Result<ManagedWranglerStatus, String> {
         .kill_on_drop(true);
     crate::runs::sidecar::augment_command_path(&mut cmd);
     let path = crate::runs::sidecar::command_path(&cmd);
-    cmd.env("PATH", crate::commands::mcp_packages::path_with_node(&node_bin, &path));
+    cmd.env(
+        "PATH",
+        crate::commands::mcp_packages::path_with_node(&node_bin, &path),
+    );
     // A user's npm config must not redirect the install (registry / scripts
     // tokens are theirs to set, but the Cloudflare env of the app is not used).
     for (key, _) in std::env::vars_os() {
@@ -296,10 +313,20 @@ async fn staged_version_ok(
     cwd: &Path,
     lease: Option<&crate::engines::EngineLease>,
 ) -> Result<(), String> {
-    let out = run_entry(node, entry_js, lease, cwd, &E1Command::Version, Duration::from_secs(60)).await?;
+    let out = run_entry(
+        node,
+        entry_js,
+        lease,
+        cwd,
+        &E1Command::Version,
+        Duration::from_secs(60),
+    )
+    .await?;
     let reported = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.success || reported != WRANGLER_PIN {
-        return Err(format!("installed wrangler did not report version {WRANGLER_PIN}"));
+        return Err(format!(
+            "installed wrangler did not report version {WRANGLER_PIN}"
+        ));
     }
     Ok(())
 }
@@ -372,7 +399,8 @@ pub struct E1Output {
 /// this seam so tests can substitute a fake wrangler.
 #[async_trait]
 pub trait WranglerRunner: Send + Sync {
-    async fn run(&self, dir: &Path, cmd: &E1Command, timeout: Duration) -> Result<E1Output, String>;
+    async fn run(&self, dir: &Path, cmd: &E1Command, timeout: Duration)
+        -> Result<E1Output, String>;
 }
 
 /// The real runner: the managed wrangler in the E1 env (cleared env, `HOME` and
@@ -381,9 +409,16 @@ pub struct ManagedRunner;
 
 #[async_trait]
 impl WranglerRunner for ManagedRunner {
-    async fn run(&self, dir: &Path, cmd: &E1Command, timeout: Duration) -> Result<E1Output, String> {
+    async fn run(
+        &self,
+        dir: &Path,
+        cmd: &E1Command,
+        timeout: Duration,
+    ) -> Result<E1Output, String> {
         let (w, lease) = resolve_wrangler_leased().map_err(|e| match e {
-            WranglerUnavailable::Missing => format!("{CLOUDFLARE_WRANGLER_MISSING}: {}", e.detail()),
+            WranglerUnavailable::Missing => {
+                format!("{CLOUDFLARE_WRANGLER_MISSING}: {}", e.detail())
+            }
             other => other.detail(),
         })?;
         run_entry(&w.node_path, &w.entry_js, lease.as_ref(), dir, cmd, timeout).await
@@ -399,7 +434,10 @@ async fn run_entry(
     cmd: &E1Command,
     timeout: Duration,
 ) -> Result<E1Output, String> {
-    let node_dir = node.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let node_dir = node
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let path = format!("{node_dir}:/usr/bin:/bin:/usr/sbin:/sbin");
     let mut c = tokio::process::Command::new(node);
     c.arg(entry_js)
@@ -437,7 +475,10 @@ mod staged_version_tests {
         let Some(node) = std::env::var_os("DEVDY_TEST_NODE")
             .map(PathBuf::from)
             .or_else(|| {
-                let out = std::process::Command::new("/bin/sh").args(["-c", "command -v node"]).output().ok()?;
+                let out = std::process::Command::new("/bin/sh")
+                    .args(["-c", "command -v node"])
+                    .output()
+                    .ok()?;
                 let p = String::from_utf8(out.stdout).ok()?.trim().to_string();
                 (!p.is_empty()).then(|| PathBuf::from(p))
             })
@@ -541,9 +582,13 @@ mod tests {
         fake_install(&dir, WRANGLER_PIN);
         let w = resolve_install_in(&dir, "/n/node".into()).unwrap();
         assert_eq!(w.version, WRANGLER_PIN);
-        assert!(w.entry_js.ends_with("node_modules/wrangler/bin/wrangler.js"));
+        assert!(w
+            .entry_js
+            .ends_with("node_modules/wrangler/bin/wrangler.js"));
         assert!(w.dotenv_entry.ends_with("node_modules/dotenv/lib/main.js"));
-        assert!(w.dotenv_expand_entry.ends_with("node_modules/dotenv-expand/lib/main.js"));
+        assert!(w
+            .dotenv_expand_entry
+            .ends_with("node_modules/dotenv-expand/lib/main.js"));
         assert!(status_in(&dir).supported);
         // Relative node path is refused.
         assert!(resolve_install_in(&dir, "node".into()).is_err());
@@ -585,17 +630,35 @@ mod tests {
         ];
         for c in &all {
             let a = e1_args(c, d);
-            assert!(!a.iter().any(|x| x == "--no-use-keyring" || x == "--use-keyring"), "{c:?}");
-            assert!(!(a.first().map(String::as_str) == Some("auth") && a.get(1).map(String::as_str) == Some("keyring")));
+            assert!(
+                !a.iter()
+                    .any(|x| x == "--no-use-keyring" || x == "--use-keyring"),
+                "{c:?}"
+            );
+            assert!(
+                !(a.first().map(String::as_str) == Some("auth")
+                    && a.get(1).map(String::as_str) == Some("keyring"))
+            );
             if *c != E1Command::Version {
-                let i = a.iter().position(|x| x == "--env-file").expect("--env-file");
+                let i = a
+                    .iter()
+                    .position(|x| x == "--env-file")
+                    .expect("--env-file");
                 assert_eq!(a[i + 1], "/acct/D/empty.env");
             }
         }
-        assert_eq!(&e1_args(&E1Command::AuthToken, d)[..3], ["auth", "token", "--json"]);
+        assert_eq!(
+            &e1_args(&E1Command::AuthToken, d)[..3],
+            ["auth", "token", "--json"]
+        );
         assert_eq!(&e1_args(&E1Command::Whoami, d)[..2], ["whoami", "--json"]);
         assert_eq!(
-            &e1_args(&E1Command::Login { scopes: Some(vec!["a:read".into(), "b:read".into()]) }, d)[..4],
+            &e1_args(
+                &E1Command::Login {
+                    scopes: Some(vec!["a:read".into(), "b:read".into()])
+                },
+                d
+            )[..4],
             ["login", "--scopes", "a:read", "b:read"]
         );
         assert_eq!(e1_args(&E1Command::Login { scopes: None }, d)[0], "login");

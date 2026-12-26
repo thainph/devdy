@@ -11,20 +11,21 @@
 //! sizes, and the exact set of patch keys a phone may touch. Every outcome is
 //! audited exactly once; writes are answered with a `command_ack`.
 
+use crate::commands::focus::to_rfc;
 use crate::commands::project_git_accounts::{self as git_accounts, Provider};
 use crate::commands::{mcp, notes, projects, rules, settings, todos, vps_servers};
-use crate::commands::focus::to_rfc;
 use crate::db::Db;
 use crate::focus::score::{effective_due, WorkHours};
 use crate::focus::settings as focus_settings;
 use crate::item_links::{self, ItemKind};
 use crate::remote::command::{MessageClaim, RejectReason};
 use crate::remote::handler::{
-    accept, command_ack, command_ack_item, message_claim_as, reject, send_payload, ClaimResult, HandlerCtx,
+    accept, command_ack, command_ack_item, message_claim_as, reject, send_payload, ClaimResult,
+    HandlerCtx,
 };
 use crate::remote::protocol::{
-    AccountToggle, BuiltinToggle, CmdPayload, NoteInfo, NoteSummary, StreamPayload, TodoInfo, ToggleItem,
-    NOTE_PREVIEW_CHARS,
+    AccountToggle, BuiltinToggle, CmdPayload, NoteInfo, NoteSummary, StreamPayload, TodoInfo,
+    ToggleItem, NOTE_PREVIEW_CHARS,
 };
 use serde_json::{Map, Value};
 use sqlx::Row;
@@ -123,7 +124,9 @@ fn opt_int(v: &Value, nullable: bool) -> Result<Option<i64>, RejectReason> {
 /// `update_todo_fields_inner`.
 pub fn todo_patch(wire: Option<&Value>) -> Result<Map<String, Value>, RejectReason> {
     use crate::focus::validate as v;
-    let obj = wire.and_then(Value::as_object).ok_or(RejectReason::Malformed)?;
+    let obj = wire
+        .and_then(Value::as_object)
+        .ok_or(RejectReason::Malformed)?;
     if obj.is_empty() || obj.keys().any(|k| !TODO_PATCH_KEYS.contains(&k.as_str())) {
         return Err(RejectReason::Malformed);
     }
@@ -133,13 +136,18 @@ pub fn todo_patch(wire: Option<&Value>) -> Result<Map<String, Value>, RejectReas
         let v = match key.as_str() {
             "text" => {
                 let s = opt_string(val)?;
-                let t = s.map(str::trim).filter(|t| !t.is_empty()).ok_or(RejectReason::Malformed)?;
+                let t = s
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .ok_or(RejectReason::Malformed)?;
                 bounded_text(t, MAX_TODO_TEXT)?;
                 Value::String(t.to_string())
             }
             "due_date" => valid_due_date(opt_string(val)?)?.map_or(Value::Null, Value::String),
             "project_id" => optional_id(opt_string(val)?)?.map_or(Value::Null, Value::String),
-            "due_time" => v::due_time(opt_string(val)?).map_err(bad)?.map_or(Value::Null, Value::String),
+            "due_time" => v::due_time(opt_string(val)?)
+                .map_err(bad)?
+                .map_or(Value::Null, Value::String),
             "priority" => {
                 let p = opt_int(val, false)?.ok_or(RejectReason::Malformed)?;
                 Value::from(v::priority(p).map_err(bad)?)
@@ -152,9 +160,9 @@ pub fn todo_patch(wire: Option<&Value>) -> Result<Map<String, Value>, RejectReas
                 let s = opt_string(val)?.ok_or(RejectReason::Malformed)?;
                 Value::String(v::status(s).map_err(bad)?)
             }
-            "snoozed_until" | "remind_at" => {
-                v::instant(key, opt_string(val)?).map_err(bad)?.map_or(Value::Null, Value::String)
-            }
+            "snoozed_until" | "remind_at" => v::instant(key, opt_string(val)?)
+                .map_err(bad)?
+                .map_or(Value::Null, Value::String),
             "actual_min" => match opt_int(val, true)? {
                 None => Value::Null,
                 Some(m) => Value::from(v::actual(m).map_err(bad)?),
@@ -183,7 +191,9 @@ pub struct NotePatch {
 /// `title` / `content` take a string (`null` = empty); whether the note keeps a
 /// title or content is checked against the merged result by the caller.
 pub fn note_patch(wire: Option<&Value>) -> Result<NotePatch, RejectReason> {
-    let obj = wire.and_then(Value::as_object).ok_or(RejectReason::Malformed)?;
+    let obj = wire
+        .and_then(Value::as_object)
+        .ok_or(RejectReason::Malformed)?;
     if obj.is_empty() || obj.keys().any(|k| !NOTE_PATCH_KEYS.contains(&k.as_str())) {
         return Err(RejectReason::Malformed);
     }
@@ -280,7 +290,8 @@ fn todo_info<Tz: chrono::TimeZone>(t: todos::Todo, wh: &WorkHours, tz: &Tz) -> T
 where
     Tz::Offset: std::fmt::Display,
 {
-    let effective_due = effective_due(t.due_date.as_deref(), t.due_time.as_deref(), wh).map(|d| to_rfc(d, tz));
+    let effective_due =
+        effective_due(t.due_date.as_deref(), t.due_time.as_deref(), wh).map(|d| to_rfc(d, tz));
     TodoInfo {
         id: t.id,
         text: t.text,
@@ -425,11 +436,46 @@ pub async fn project_toggles(db: &Db, project_id: &str) -> Result<StreamPayload,
             global: true,
         }),
         servers,
-        github_accounts: account_rows(db, "github_accounts", "project_github_accounts", "github_account_id", project_id).await?,
-        gitlab_accounts: account_rows(db, "gitlab_accounts", "project_gitlab_accounts", "gitlab_account_id", project_id).await?,
-        aws_accounts: account_rows(db, "aws_accounts", "project_aws_accounts", "aws_account_id", project_id).await?,
-        azure_accounts: account_rows(db, "azure_accounts", "project_azure_accounts", "azure_account_id", project_id).await?,
-        cloudflare_accounts: account_rows(db, "cloudflare_accounts", "project_cloudflare_accounts", "cloudflare_account_id", project_id).await?,
+        github_accounts: account_rows(
+            db,
+            "github_accounts",
+            "project_github_accounts",
+            "github_account_id",
+            project_id,
+        )
+        .await?,
+        gitlab_accounts: account_rows(
+            db,
+            "gitlab_accounts",
+            "project_gitlab_accounts",
+            "gitlab_account_id",
+            project_id,
+        )
+        .await?,
+        aws_accounts: account_rows(
+            db,
+            "aws_accounts",
+            "project_aws_accounts",
+            "aws_account_id",
+            project_id,
+        )
+        .await?,
+        azure_accounts: account_rows(
+            db,
+            "azure_accounts",
+            "project_azure_accounts",
+            "azure_account_id",
+            project_id,
+        )
+        .await?,
+        cloudflare_accounts: account_rows(
+            db,
+            "cloudflare_accounts",
+            "project_cloudflare_accounts",
+            "cloudflare_account_id",
+            project_id,
+        )
+        .await?,
     })
 }
 
@@ -452,7 +498,11 @@ pub fn add_claim_key(cmd: &CmdPayload) -> Option<String> {
     if !matches!(cmd.action.as_str(), "todo_add" | "note_add") {
         return None;
     }
-    let id = cmd.client_msg_id.as_deref().map(str::trim).filter(|id| !id.is_empty())?;
+    let id = cmd
+        .client_msg_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())?;
     Some(format!("{}:{id}", cmd.action))
 }
 
@@ -620,22 +670,31 @@ pub fn new_todo_focus(
 /// gets a `captured` link to it. Only a run of the item's own project — the
 /// web drops it once the capture moves to another project; a run elsewhere
 /// (or none) is refused rather than linked across projects.
-async fn capture_run(ctx: &HandlerCtx, cmd: &CmdPayload, project_id: Option<&str>) -> Result<Option<String>, Failure> {
+async fn capture_run(
+    ctx: &HandlerCtx,
+    cmd: &CmdPayload,
+    project_id: Option<&str>,
+) -> Result<Option<String>, Failure> {
     capture_run_in(&ctx.db, cmd.run_id.as_deref(), project_id).await
 }
 
-async fn capture_run_in(db: &Db, run_id: Option<&str>, project_id: Option<&str>) -> Result<Option<String>, Failure> {
+async fn capture_run_in(
+    db: &Db,
+    run_id: Option<&str>,
+    project_id: Option<&str>,
+) -> Result<Option<String>, Failure> {
     let Some(run_id) = optional_id(run_id)? else {
         return Ok(None);
     };
     let Some(project_id) = project_id else {
         return Err(RejectReason::Malformed.into());
     };
-    let run_project: Option<String> = sqlx::query_scalar("SELECT project_id FROM runs WHERE id = ?")
-        .bind(&run_id)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| Failure::Failed(e.to_string()))?;
+    let run_project: Option<String> =
+        sqlx::query_scalar("SELECT project_id FROM runs WHERE id = ?")
+            .bind(&run_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| Failure::Failed(e.to_string()))?;
     match run_project {
         Some(p) if p == project_id => Ok(Some(run_id)),
         Some(_) => Err(RejectReason::WrongRun.into()),
@@ -717,7 +776,13 @@ async fn note_get(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
     let note = notes::get_note(&ctx.db, &id)
         .await
         .map_err(|_| Failure::Rejected(RejectReason::NotFound))?;
-    send_payload(ctx, StreamPayload::Note { note: note_info(note) }).await;
+    send_payload(
+        ctx,
+        StreamPayload::Note {
+            note: note_info(note),
+        },
+    )
+    .await;
     Ok(None)
 }
 
@@ -823,10 +888,20 @@ async fn toggle_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
     let db = &ctx.db;
     let outcome = match kind {
         ToggleKind::BuiltinMcp => {
-            settings::set_setting(db, BUILTIN_DEVDY_KEY, if enabled { "true" } else { "false" }).await
+            settings::set_setting(
+                db,
+                BUILTIN_DEVDY_KEY,
+                if enabled { "true" } else { "false" },
+            )
+            .await
         }
         ToggleKind::BuiltinMcpGoogle => {
-            settings::set_setting(db, BUILTIN_GOOGLE_KEY, if enabled { "true" } else { "false" }).await
+            settings::set_setting(
+                db,
+                BUILTIN_GOOGLE_KEY,
+                if enabled { "true" } else { "false" },
+            )
+            .await
         }
         ToggleKind::Skill | ToggleKind::Rule | ToggleKind::Mcp => {
             let id = valid_id(cmd.item_id.as_deref())?;
@@ -839,8 +914,12 @@ async fn toggle_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
                 return Err(RejectReason::NotFound.into());
             }
             match (kind, enabled) {
-                (ToggleKind::Skill, true) => projects::apply_skill_to_project(db, &pid, &id, true).await,
-                (ToggleKind::Skill, false) => projects::unlink_skill_from_project(db, &pid, &id).await,
+                (ToggleKind::Skill, true) => {
+                    projects::apply_skill_to_project(db, &pid, &id, true).await
+                }
+                (ToggleKind::Skill, false) => {
+                    projects::unlink_skill_from_project(db, &pid, &id).await
+                }
                 (ToggleKind::Rule, true) => rules::apply_rule_to_project(db, &pid, &id, true).await,
                 (ToggleKind::Rule, false) => rules::unlink_rule_from_project(db, &pid, &id).await,
                 _ => mcp::set_project_mcp_server_enabled(db, &pid, &id, enabled).await,
@@ -873,7 +952,10 @@ async fn toggle_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
                 ToggleKind::GithubAccount | ToggleKind::GitlabAccount => {
                     git_accounts::set_enabled(db, provider, &pid, &id, enabled).await
                 }
-                _ => git_accounts::set_cloud_enabled(&ctx.app, db, provider, &pid, &id, enabled).await,
+                _ => {
+                    git_accounts::set_cloud_enabled(&ctx.app, db, provider, &pid, &id, enabled)
+                        .await
+                }
             }
         }
     };
@@ -893,10 +975,17 @@ mod tests {
     #[test]
     fn adds_with_a_client_msg_id_are_deduplicated_per_action() {
         let cmd = |action: &str, id: Option<&str>| -> CmdPayload {
-            serde_json::from_value(json!({ "kind": "cmd", "action": action, "client_msg_id": id })).unwrap()
+            serde_json::from_value(json!({ "kind": "cmd", "action": action, "client_msg_id": id }))
+                .unwrap()
         };
-        assert_eq!(add_claim_key(&cmd("todo_add", Some("m1"))).as_deref(), Some("todo_add:m1"));
-        assert_eq!(add_claim_key(&cmd("note_add", Some("m1"))).as_deref(), Some("note_add:m1"));
+        assert_eq!(
+            add_claim_key(&cmd("todo_add", Some("m1"))).as_deref(),
+            Some("todo_add:m1")
+        );
+        assert_eq!(
+            add_claim_key(&cmd("note_add", Some("m1"))).as_deref(),
+            Some("note_add:m1")
+        );
         // No id (an older Controller), a blank one, or another action: not deduplicated.
         assert_eq!(add_claim_key(&cmd("todo_add", None)), None);
         assert_eq!(add_claim_key(&cmd("note_add", Some("  "))), None);
@@ -917,8 +1006,10 @@ mod tests {
 
     #[test]
     fn todo_patch_takes_only_the_phone_fields() {
-        let p = todo_patch(Some(&json!({ "text": " Ship ", "due_date": "2026-11-01", "project_id": "p1" })))
-            .unwrap();
+        let p = todo_patch(Some(
+            &json!({ "text": " Ship ", "due_date": "2026-11-01", "project_id": "p1" }),
+        ))
+        .unwrap();
         assert_eq!(p["text"], "Ship");
         assert_eq!(p["due_date"], "2026-11-01");
         assert_eq!(p["project_id"], "p1");
@@ -930,16 +1021,33 @@ mod tests {
         let bad = |v: Value| todo_patch(Some(&v)).unwrap_err();
         assert_eq!(bad(json!({})), RejectReason::Malformed);
         for k in ["ai_plan", "ai_analyzed_at", "started_at", "source_url"] {
-            assert_eq!(bad(json!({ k: null })), RejectReason::Malformed, "{k} stays off the wire");
+            assert_eq!(
+                bad(json!({ k: null })),
+                RejectReason::Malformed,
+                "{k} stays off the wire"
+            );
         }
-        assert_eq!(bad(json!({ "done": true })), RejectReason::Malformed, "done goes through todo_toggle");
+        assert_eq!(
+            bad(json!({ "done": true })),
+            RejectReason::Malformed,
+            "done goes through todo_toggle"
+        );
         assert_eq!(bad(json!({ "text": "  " })), RejectReason::Malformed);
         assert_eq!(bad(json!({ "text": null })), RejectReason::Malformed);
         assert_eq!(bad(json!({ "text": 5 })), RejectReason::Malformed);
-        assert_eq!(bad(json!({ "due_date": "31/10/2026" })), RejectReason::Malformed);
-        assert_eq!(bad(json!({ "text": "x".repeat(MAX_TODO_TEXT + 1) })), RejectReason::Malformed);
+        assert_eq!(
+            bad(json!({ "due_date": "31/10/2026" })),
+            RejectReason::Malformed
+        );
+        assert_eq!(
+            bad(json!({ "text": "x".repeat(MAX_TODO_TEXT + 1) })),
+            RejectReason::Malformed
+        );
         assert_eq!(todo_patch(None).unwrap_err(), RejectReason::Malformed);
-        assert_eq!(todo_patch(Some(&json!("text"))).unwrap_err(), RejectReason::Malformed);
+        assert_eq!(
+            todo_patch(Some(&json!("text"))).unwrap_err(),
+            RejectReason::Malformed
+        );
     }
 
     #[test]
@@ -959,7 +1067,10 @@ mod tests {
         assert_eq!(p["status"], "doing");
         assert_eq!(p["snoozed_until"], "2026-11-04T09:00:00+07:00");
         assert_eq!(p["remind_at"], Value::Null);
-        let p = todo_patch(Some(&json!({ "estimate_min": null, "due_time": "", "snoozed_until": "" }))).unwrap();
+        let p = todo_patch(Some(
+            &json!({ "estimate_min": null, "due_time": "", "snoozed_until": "" }),
+        ))
+        .unwrap();
         assert_eq!(p["estimate_min"], Value::Null);
         assert_eq!(p["due_time"], Value::Null);
         assert_eq!(p["snoozed_until"], Value::Null);
@@ -982,13 +1093,22 @@ mod tests {
 
     #[test]
     fn todo_patch_takes_actual_time_and_estimate_source() {
-        let p = todo_patch(Some(&json!({ "actual_min": 95, "estimate_source": "ai", "estimate_min": 120 }))).unwrap();
+        let p = todo_patch(Some(
+            &json!({ "actual_min": 95, "estimate_source": "ai", "estimate_min": 120 }),
+        ))
+        .unwrap();
         assert_eq!(p["actual_min"], 95);
         assert_eq!(p["estimate_source"], "ai");
-        let p = todo_patch(Some(&json!({ "actual_min": null, "estimate_source": null }))).unwrap();
+        let p = todo_patch(Some(
+            &json!({ "actual_min": null, "estimate_source": null }),
+        ))
+        .unwrap();
         assert_eq!(p["actual_min"], Value::Null);
         assert_eq!(p["estimate_source"], Value::Null);
-        assert_eq!(todo_patch(Some(&json!({ "estimate_source": "user" }))).unwrap()["estimate_source"], "user");
+        assert_eq!(
+            todo_patch(Some(&json!({ "estimate_source": "user" }))).unwrap()["estimate_source"],
+            "user"
+        );
 
         let bad = |v: Value| todo_patch(Some(&v)).unwrap_err();
         for v in [
@@ -1015,30 +1135,56 @@ mod tests {
         );
         let long = format!("https://example.com/{}", "a".repeat(MAX_SOURCE_URL));
         assert_eq!(source_url(Some(&long)), Err(RejectReason::Malformed));
-        assert_eq!(source_url(Some("just some words")), Err(RejectReason::Malformed));
-        assert_eq!(source_url(Some("o/r#12")), Ok(Some("o/r#12".into())), "shorthand");
-        assert_eq!(source_url(Some("https://x.y/a\u{0}b")), Err(RejectReason::Malformed));
+        assert_eq!(
+            source_url(Some("just some words")),
+            Err(RejectReason::Malformed)
+        );
+        assert_eq!(
+            source_url(Some("o/r#12")),
+            Ok(Some("o/r#12".into())),
+            "shorthand"
+        );
+        assert_eq!(
+            source_url(Some("https://x.y/a\u{0}b")),
+            Err(RejectReason::Malformed)
+        );
     }
 
     #[test]
     fn new_todo_focus_fields() {
         let cmd = |v: Value| serde_json::from_value::<CmdPayload>(v).unwrap();
         let base = json!({ "kind": "cmd", "action": "todo_add", "text": "x" });
-        assert_eq!(new_todo_focus(&cmd(base.clone()), false), Ok((None, None, None)));
+        assert_eq!(
+            new_todo_focus(&cmd(base.clone()), false),
+            Ok((None, None, None))
+        );
         let mut full = base.clone();
         full["due_time"] = json!("09:15");
         full["priority"] = json!(3);
         full["estimate_min"] = json!(30);
-        assert_eq!(new_todo_focus(&cmd(full.clone()), true), Ok((Some("09:15".into()), Some(3), Some(30))));
-        assert_eq!(new_todo_focus(&cmd(full), false), Err(RejectReason::Malformed), "a time needs a date");
+        assert_eq!(
+            new_todo_focus(&cmd(full.clone()), true),
+            Ok((Some("09:15".into()), Some(3), Some(30)))
+        );
+        assert_eq!(
+            new_todo_focus(&cmd(full), false),
+            Err(RejectReason::Malformed),
+            "a time needs a date"
+        );
         let mut bad = base;
         bad["priority"] = json!(0);
-        assert_eq!(new_todo_focus(&cmd(bad), false), Err(RejectReason::Malformed));
+        assert_eq!(
+            new_todo_focus(&cmd(bad), false),
+            Err(RejectReason::Malformed)
+        );
     }
 
     #[test]
     fn note_patch_validation() {
-        let p = note_patch(Some(&json!({ "title": "T", "content": "# body", "project_id": "" }))).unwrap();
+        let p = note_patch(Some(
+            &json!({ "title": "T", "content": "# body", "project_id": "" }),
+        ))
+        .unwrap();
         assert_eq!(
             p,
             NotePatch {
@@ -1055,7 +1201,10 @@ mod tests {
         assert_eq!(bad(json!({})), RejectReason::Malformed);
         assert_eq!(bad(json!({ "position": 0 })), RejectReason::Malformed);
         assert_eq!(bad(json!({ "content": ["x"] })), RejectReason::Malformed);
-        assert_eq!(bad(json!({ "title": "x".repeat(MAX_NOTE_TITLE + 1) })), RejectReason::Malformed);
+        assert_eq!(
+            bad(json!({ "title": "x".repeat(MAX_NOTE_TITLE + 1) })),
+            RejectReason::Malformed
+        );
     }
 
     #[test]
@@ -1063,7 +1212,10 @@ mod tests {
         assert_eq!(search_query(Some("  csv ")), Ok(Some("csv".into())));
         assert_eq!(search_query(Some("   ")), Ok(None));
         assert_eq!(search_query(None), Ok(None));
-        assert_eq!(search_query(Some(&"q".repeat(MAX_QUERY + 1))), Err(RejectReason::Malformed));
+        assert_eq!(
+            search_query(Some(&"q".repeat(MAX_QUERY + 1))),
+            Err(RejectReason::Malformed)
+        );
     }
 
     #[test]
@@ -1090,7 +1242,10 @@ mod tests {
             item_id: None,
             count: None,
         };
-        assert!(serde_json::to_value(&plain).unwrap().get("item_id").is_none());
+        assert!(serde_json::to_value(&plain)
+            .unwrap()
+            .get("item_id")
+            .is_none());
     }
 
     #[test]
@@ -1108,7 +1263,10 @@ mod tests {
         });
         assert_eq!(row.preview.chars().count(), NOTE_PREVIEW_CHARS);
         let v = serde_json::to_value(&row).unwrap();
-        assert!(v.get("content").is_none(), "the list never carries the full body");
+        assert!(
+            v.get("content").is_none(),
+            "the list never carries the full body"
+        );
     }
 
     #[test]
@@ -1116,16 +1274,40 @@ mod tests {
         assert_eq!(ToggleKind::parse(Some("skill")), Ok(ToggleKind::Skill));
         assert_eq!(ToggleKind::parse(Some("rule")), Ok(ToggleKind::Rule));
         assert_eq!(ToggleKind::parse(Some("mcp")), Ok(ToggleKind::Mcp));
-        assert_eq!(ToggleKind::parse(Some("builtin_mcp")), Ok(ToggleKind::BuiltinMcp));
-        assert_eq!(ToggleKind::parse(Some("builtin_mcp_google")), Ok(ToggleKind::BuiltinMcpGoogle));
+        assert_eq!(
+            ToggleKind::parse(Some("builtin_mcp")),
+            Ok(ToggleKind::BuiltinMcp)
+        );
+        assert_eq!(
+            ToggleKind::parse(Some("builtin_mcp_google")),
+            Ok(ToggleKind::BuiltinMcpGoogle)
+        );
         assert_eq!(ToggleKind::parse(Some("server")), Ok(ToggleKind::Server));
-        assert_eq!(ToggleKind::parse(Some("github_account")), Ok(ToggleKind::GithubAccount));
-        assert_eq!(ToggleKind::parse(Some("gitlab_account")), Ok(ToggleKind::GitlabAccount));
-        assert_eq!(ToggleKind::parse(Some("aws_account")), Ok(ToggleKind::AwsAccount));
-        assert_eq!(ToggleKind::parse(Some("azure_account")), Ok(ToggleKind::AzureAccount));
-        assert_eq!(ToggleKind::parse(Some("cloudflare_account")), Ok(ToggleKind::CloudflareAccount));
+        assert_eq!(
+            ToggleKind::parse(Some("github_account")),
+            Ok(ToggleKind::GithubAccount)
+        );
+        assert_eq!(
+            ToggleKind::parse(Some("gitlab_account")),
+            Ok(ToggleKind::GitlabAccount)
+        );
+        assert_eq!(
+            ToggleKind::parse(Some("aws_account")),
+            Ok(ToggleKind::AwsAccount)
+        );
+        assert_eq!(
+            ToggleKind::parse(Some("azure_account")),
+            Ok(ToggleKind::AzureAccount)
+        );
+        assert_eq!(
+            ToggleKind::parse(Some("cloudflare_account")),
+            Ok(ToggleKind::CloudflareAccount)
+        );
         // The Claude account follows Settings: no per-project switch.
-        assert_eq!(ToggleKind::parse(Some("claude_account")), Err(RejectReason::Malformed));
+        assert_eq!(
+            ToggleKind::parse(Some("claude_account")),
+            Err(RejectReason::Malformed)
+        );
         for bad in [None, Some(""), Some("account"), Some("MCP")] {
             assert_eq!(ToggleKind::parse(bad), Err(RejectReason::Malformed));
         }
@@ -1234,10 +1416,22 @@ mod tests {
         };
         assert_eq!(ok(capture_run_in(&db, None, Some("p1")).await), None);
         assert_eq!(ok(capture_run_in(&db, Some(" "), None).await), None);
-        assert_eq!(ok(capture_run_in(&db, Some("r1"), Some("p1")).await), Some("r1".into()));
-        assert_eq!(reason(capture_run_in(&db, Some("r1"), Some("p2")).await), RejectReason::WrongRun);
-        assert_eq!(reason(capture_run_in(&db, Some("r1"), None).await), RejectReason::Malformed);
-        assert_eq!(reason(capture_run_in(&db, Some("nope"), Some("p1")).await), RejectReason::NotFound);
+        assert_eq!(
+            ok(capture_run_in(&db, Some("r1"), Some("p1")).await),
+            Some("r1".into())
+        );
+        assert_eq!(
+            reason(capture_run_in(&db, Some("r1"), Some("p2")).await),
+            RejectReason::WrongRun
+        );
+        assert_eq!(
+            reason(capture_run_in(&db, Some("r1"), None).await),
+            RejectReason::Malformed
+        );
+        assert_eq!(
+            reason(capture_run_in(&db, Some("nope"), Some("p1")).await),
+            RejectReason::NotFound
+        );
     }
 
     #[test]
@@ -1246,7 +1440,10 @@ mod tests {
             update_failure("todo_busy: this todo is being worked on".into()),
             Failure::Rejected(RejectReason::RunActive)
         ));
-        assert!(matches!(update_failure("db locked".into()), Failure::Failed(_)));
+        assert!(matches!(
+            update_failure("db locked".into()),
+            Failure::Failed(_)
+        ));
     }
 
     #[tokio::test]
@@ -1289,30 +1486,72 @@ mod tests {
         let payload = project_toggles(&db, "p1").await.unwrap();
         let v = serde_json::to_value(&payload).unwrap();
         assert_eq!(v["kind"], "project_toggles");
-        assert_eq!(v["mcp_servers"], json!([
-            { "id": "m2", "name": "google", "enabled": false },
-            { "id": "m1", "name": "pms", "enabled": true },
-        ]));
-        assert_eq!(v["skills"], json!([{ "id": "s1", "name": "git-flow", "enabled": false }]));
-        assert_eq!(v["rules"], json!([{ "id": "r1", "name": "git-rule", "enabled": false }]));
-        assert_eq!(v["builtin_devdy"], json!({ "enabled": false, "global": true }));
-        assert_eq!(v["servers"], json!([{ "id": "v1", "name": "prod", "enabled": true }]));
+        assert_eq!(
+            v["mcp_servers"],
+            json!([
+                { "id": "m2", "name": "google", "enabled": false },
+                { "id": "m1", "name": "pms", "enabled": true },
+            ])
+        );
+        assert_eq!(
+            v["skills"],
+            json!([{ "id": "s1", "name": "git-flow", "enabled": false }])
+        );
+        assert_eq!(
+            v["rules"],
+            json!([{ "id": "r1", "name": "git-rule", "enabled": false }])
+        );
+        assert_eq!(
+            v["builtin_devdy"],
+            json!({ "enabled": false, "global": true })
+        );
+        assert_eq!(
+            v["servers"],
+            json!([{ "id": "v1", "name": "prod", "enabled": true }])
+        );
         // The project's default account of a kind is marked on its row.
-        assert_eq!(v["github_accounts"], json!([{ "id": "g1", "name": "work", "enabled": true, "is_default": true }]));
+        assert_eq!(
+            v["github_accounts"],
+            json!([{ "id": "g1", "name": "work", "enabled": true, "is_default": true }])
+        );
         assert_eq!(v["gitlab_accounts"], json!([]));
-        assert_eq!(v["aws_accounts"], json!([{ "id": "aw1", "name": "aws-dev", "enabled": false, "is_default": false }]));
+        assert_eq!(
+            v["aws_accounts"],
+            json!([{ "id": "aw1", "name": "aws-dev", "enabled": false, "is_default": false }])
+        );
         assert_eq!(v["azure_accounts"], json!([]));
-        assert_eq!(v["cloudflare_accounts"], json!([{ "id": "cf1", "name": "cf-prod", "enabled": true, "is_default": true }]));
+        assert_eq!(
+            v["cloudflare_accounts"],
+            json!([{ "id": "cf1", "name": "cf-prod", "enabled": true, "is_default": true }])
+        );
 
         let mut seen = std::collections::BTreeSet::new();
         keys(&v, &mut seen);
         let allowed = [
-            "kind", "project_id", "mcp_servers", "skills", "rules", "builtin_devdy", "builtin_google",
-            "id", "name", "enabled", "global", "servers", "github_accounts", "gitlab_accounts",
-            "aws_accounts", "azure_accounts", "cloudflare_accounts", "is_default",
+            "kind",
+            "project_id",
+            "mcp_servers",
+            "skills",
+            "rules",
+            "builtin_devdy",
+            "builtin_google",
+            "id",
+            "name",
+            "enabled",
+            "global",
+            "servers",
+            "github_accounts",
+            "gitlab_accounts",
+            "aws_accounts",
+            "azure_accounts",
+            "cloudflare_accounts",
+            "is_default",
         ];
         for k in &seen {
-            assert!(allowed.contains(&k.as_str()), "unexpected field `{k}` in project_toggles");
+            assert!(
+                allowed.contains(&k.as_str()),
+                "unexpected field `{k}` in project_toggles"
+            );
         }
         let text = v.to_string();
         assert!(!text.contains("SECRET"), "server config leaked: {text}");

@@ -60,12 +60,22 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::
     std::fs::create_dir_all(dir)?;
     let existing = std::fs::metadata(path).ok();
     #[cfg(unix)]
-    if existing.as_ref().is_some_and(|m| std::os::unix::fs::MetadataExt::nlink(m) > 1) {
+    if existing
+        .as_ref()
+        .is_some_and(|m| std::os::unix::fs::MetadataExt::nlink(m) > 1)
+    {
         return write_in_place(path, bytes, requested);
     }
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     remove_stale_temps(dir, &name);
-    let tmp = dir.join(format!(".{name}{TMP_MARK}{}.{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+    let tmp = dir.join(format!(
+        ".{name}{TMP_MARK}{}.{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     #[cfg(unix)]
     let mode = mode.or_else(|| {
         use std::os::unix::fs::PermissionsExt;
@@ -128,10 +138,14 @@ fn write_in_place(path: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Resu
 /// those whose process is gone, or that are older than [`TMP_STALE_AFTER`].
 fn remove_stale_temps(dir: &Path, name: &str) {
     let prefix = format!(".{name}{TMP_MARK}");
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let file_name = entry.file_name();
-        let Some(rest) = file_name.to_str().and_then(|n| n.strip_prefix(&prefix)) else { continue };
+        let Some(rest) = file_name.to_str().and_then(|n| n.strip_prefix(&prefix)) else {
+            continue;
+        };
         let pid = rest.split('.').next().and_then(|p| p.parse::<u32>().ok());
         let old = entry
             .metadata()
@@ -148,9 +162,14 @@ fn remove_stale_temps(dir: &Path, name: &str) {
 
 #[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
     // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+    unsafe {
+        libc::kill(pid, 0) == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
 }
 
 #[cfg(not(unix))]
@@ -183,7 +202,8 @@ mod tests {
     use super::*;
 
     fn tmp_dir() -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("devdy-durable-{}", uuid::Uuid::new_v4().simple()));
+        let d =
+            std::env::temp_dir().join(format!("devdy-durable-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -213,10 +233,16 @@ mod tests {
         std::fs::write(&p, "old").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o750)).unwrap();
         write_atomic(&p, "new").unwrap();
-        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777, 0o750);
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o7777,
+            0o750
+        );
         let q = d.join("secret");
         write_atomic_mode(&q, "s", 0o600).unwrap();
-        assert_eq!(std::fs::metadata(&q).unwrap().permissions().mode() & 0o7777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&q).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -229,7 +255,10 @@ mod tests {
         let link = d.join("CLAUDE.md");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         write_atomic(&link, "new").unwrap();
-        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "new");
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -244,7 +273,10 @@ mod tests {
         std::fs::hard_link(&a, &c).unwrap();
         write_atomic(&c, "new").unwrap();
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "new");
-        assert_eq!(std::os::unix::fs::MetadataExt::nlink(&std::fs::metadata(&a).unwrap()), 2);
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::nlink(&std::fs::metadata(&a).unwrap()),
+            2
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -255,7 +287,10 @@ mod tests {
         let link = d.join("CLAUDE.md");
         std::os::unix::fs::symlink(d.join("missing.md"), &link).unwrap();
         assert!(write_atomic(&link, "x").is_err());
-        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert!(!d.join("missing.md").exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -288,11 +323,20 @@ mod tests {
         std::fs::hard_link(&a, d.join("token-link")).unwrap();
         write_atomic_mode(&a, "short", 0o600).unwrap();
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "short");
-        assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o7777, 0o600);
-        assert_eq!(std::os::unix::fs::MetadataExt::nlink(&std::fs::metadata(&a).unwrap()), 2);
+        assert_eq!(
+            std::fs::metadata(&a).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::nlink(&std::fs::metadata(&a).unwrap()),
+            2
+        );
         // Longer than before works too.
         write_atomic(&a, "longer than short").unwrap();
-        assert_eq!(std::fs::read_to_string(d.join("token-link")).unwrap(), "longer than short");
+        assert_eq!(
+            std::fs::read_to_string(d.join("token-link")).unwrap(),
+            "longer than short"
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -322,7 +366,10 @@ mod tests {
         let p = d.join("busy");
         std::fs::create_dir_all(p.join("x")).unwrap();
         assert!(write_atomic(&p, "new").is_err());
-        let names: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let names: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(names.len(), 1);
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -336,8 +383,10 @@ mod tests {
         std::fs::write(&p, &bytes).unwrap();
         assert!(std::fs::read_to_string(&p).is_err());
         let text = read_lossy(&p).unwrap();
-        let parsed: Vec<serde_json::Value> =
-            text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let parsed: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
         assert_eq!(parsed, vec![serde_json::json!({ "type": "user" })]);
         std::fs::remove_dir_all(&d).unwrap();
     }

@@ -131,7 +131,11 @@ fn acquire(version_dir: &Path) -> io::Result<Arc<FileLease>> {
     let file = leases.join(format!("{}-{id}{FLOCK_SUFFIX}", std::process::id()));
     // std opens with O_CLOEXEC: only spawners that pass it on hand it to a
     // child (see module doc).
-    let fd = OpenOptions::new().write(true).create(true).truncate(true).open(&file)?;
+    let fd = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&file)?;
     // Blocking: a probe holds LOCK_EX only for an instant.
     // SAFETY: `fd` owns a valid descriptor for the duration of the call.
     if unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_SH) } != 0 {
@@ -210,7 +214,9 @@ pub fn is_leased(version_dir: &Path) -> bool {
 // -------------------------------------------------------------- last-used --
 
 fn unix_secs(t: SystemTime) -> u64 {
-    t.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    t.duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Record a use now (best effort: a failure only makes GC see it older).
@@ -387,10 +393,12 @@ pub fn resolve_spec_in(
     };
     if !is_executable(&unguarded.bin) {
         drop(guard);
-        return Err(inspect(root, engine, spec).err().unwrap_or(EngineError::Missing {
-            engine,
-            version: spec.version.clone(),
-        }));
+        return Err(inspect(root, engine, spec)
+            .err()
+            .unwrap_or(EngineError::Missing {
+                engine,
+                version: spec.version.clone(),
+            }));
     }
     touch_last_used(&unguarded.root);
     Ok(EngineLease::from_spec(
@@ -443,7 +451,11 @@ fn tree_size(p: &Path) -> u64 {
         return m.len();
     }
     fs::read_dir(p)
-        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| tree_size(&e.path())).sum())
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| tree_size(&e.path()))
+                .sum()
+        })
         .unwrap_or(0)
 }
 
@@ -715,7 +727,11 @@ mod tests {
         assert!(a.is_guarded());
         assert_eq!(live_in_process(&dir), 1);
         assert_eq!(lease_files(&dir).len(), 1);
-        let name = lease_files(&dir)[0].file_name().unwrap().to_string_lossy().into_owned();
+        let name = lease_files(&dir)[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         assert!(name.starts_with(&format!("{}-", std::process::id())));
         assert!(name.ends_with(FLOCK_SUFFIX));
         assert!(last_used(&dir).is_some(), "last-used touched");
@@ -747,7 +763,11 @@ mod tests {
         write(&dir.join(LEASES_DIR).join("0-1"), "");
         assert!(!is_leased(&dir));
         // Our own pid (alive) from a file alone counts, like another app's.
-        write(&dir.join(LEASES_DIR).join(format!("{}-999", std::process::id())), "");
+        write(
+            &dir.join(LEASES_DIR)
+                .join(format!("{}-999", std::process::id())),
+            "",
+        );
         assert!(is_leased(&dir));
         assert!(pid_alive(std::process::id()));
         assert!(!pid_alive(0));
@@ -760,15 +780,22 @@ mod tests {
         let dir = install(&root, &spec_v("1.0.0"));
         fs::create_dir_all(dir.join(LEASES_DIR)).unwrap();
         // Our own (alive) pid but nobody holds the lock: a crashed holder.
-        let stale = dir.join(LEASES_DIR).join(format!("{}-7{FLOCK_SUFFIX}", std::process::id()));
+        let stale = dir
+            .join(LEASES_DIR)
+            .join(format!("{}-7{FLOCK_SUFFIX}", std::process::id()));
         write(&stale, "");
-        assert!(!is_leased(&dir), "an unlocked .flock file is expired, whatever its pid");
+        assert!(
+            !is_leased(&dir),
+            "an unlocked .flock file is expired, whatever its pid"
+        );
         // A holder through another open file description.
         let held = File::open(&stale).unwrap();
         assert!(flock(&held, libc::LOCK_SH).unwrap());
         assert!(is_leased(&dir));
         // A dead pid in the name does not matter while the lock is held.
-        let dead = dir.join(LEASES_DIR).join(format!("{}-8{FLOCK_SUFFIX}", dead_pid()));
+        let dead = dir
+            .join(LEASES_DIR)
+            .join(format!("{}-8{FLOCK_SUFFIX}", dead_pid()));
         fs::rename(&stale, &dead).unwrap();
         assert!(is_leased(&dir));
         drop(held);
@@ -791,7 +818,9 @@ mod tests {
         let fd = lease.lock_fd().expect("a guarded lease has a lock fd");
         // What `runs::sidecar::inherit_lease_fds` does: a copy kept across exec.
         // SAFETY: the lease is alive, so `fd` is open.
-        let copy = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned().unwrap();
+        let copy = unsafe { BorrowedFd::borrow_raw(fd) }
+            .try_clone_to_owned()
+            .unwrap();
         let copy_fd = copy.as_raw_fd();
         let mut cmd = std::process::Command::new("/bin/sleep");
         cmd.arg("30");
@@ -809,16 +838,30 @@ mod tests {
         drop(copy);
         drop(lease);
         assert_eq!(live_in_process(&dir), 0, "the app no longer holds it");
-        assert_eq!(lease_files(&dir).len(), 1, "the file stays while the child holds the lock");
+        assert_eq!(
+            lease_files(&dir).len(),
+            1,
+            "the file stays while the child holds the lock"
+        );
         assert!(is_leased(&dir));
-        assert_eq!(remove_version_in(&root, Engine::Codex, "1.0.0").unwrap_err().code(), "engine_in_use");
-        assert_eq!(gc_in(&root, Engine::Codex, "3.0.0", GcOptions::new(true)).unwrap(), 0);
+        assert_eq!(
+            remove_version_in(&root, Engine::Codex, "1.0.0")
+                .unwrap_err()
+                .code(),
+            "engine_in_use"
+        );
+        assert_eq!(
+            gc_in(&root, Engine::Codex, "3.0.0", GcOptions::new(true)).unwrap(),
+            0
+        );
         assert!(dir.exists());
 
         child.kill().unwrap();
         child.wait().unwrap();
         retry(|| (!is_leased(&dir)).then_some(()));
-        assert!(retry(|| remove_version_in(&root, Engine::Codex, "1.0.0").ok()));
+        assert!(retry(
+            || remove_version_in(&root, Engine::Codex, "1.0.0").ok()
+        ));
         assert!(!dir.exists());
         fs::remove_dir_all(root).ok();
     }
@@ -840,8 +883,14 @@ mod tests {
     #[test]
     fn gc_tmp_names_map_back_to_their_version() {
         let id = uuid::Uuid::new_v4().simple().to_string();
-        assert_eq!(gc_tmp_version(&format!(".tmp-gc-1.2.3-{id}")), Some("1.2.3"));
-        assert_eq!(gc_tmp_version(&format!(".tmp-gc-1.0.0-beta-{id}")), Some("1.0.0-beta"));
+        assert_eq!(
+            gc_tmp_version(&format!(".tmp-gc-1.2.3-{id}")),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            gc_tmp_version(&format!(".tmp-gc-1.0.0-beta-{id}")),
+            Some("1.0.0-beta")
+        );
         assert_eq!(gc_tmp_version(&format!(".tmp-{id}")), None);
         assert_eq!(gc_tmp_version(".tmp-gc-1.2.3-xyz"), None);
         assert_eq!(gc_tmp_version(&format!(".tmp-gc--{id}")), None);
@@ -880,18 +929,26 @@ mod tests {
         assert!(pinned_dir.exists() && recent.exists() && leased_dir.exists() && other.exists());
 
         // force_age: recent goes, leases and today's use still hold.
-        retry(|| (gc_in(&root, Engine::Codex, "3.0.0", GcOptions::new(true)).unwrap() > 0).then_some(()));
+        retry(|| {
+            (gc_in(&root, Engine::Codex, "3.0.0", GcOptions::new(true)).unwrap() > 0).then_some(())
+        });
         assert!(!recent.exists());
         assert!(pinned_dir.exists() && leased_dir.exists() && other.exists() && today.exists());
 
         drop(lease);
-        retry(|| (gc_in(&root, Engine::Codex, "3.0.0", GcOptions::new(true)).unwrap() > 0).then_some(()));
+        retry(|| {
+            (gc_in(&root, Engine::Codex, "3.0.0", GcOptions::new(true)).unwrap() > 0).then_some(())
+        });
         assert!(!leased_dir.exists(), "released → collectable");
         assert!(other.exists() && pinned_dir.exists());
         // No leftovers of the rename dance.
         assert!(!fs::read_dir(engine_dir_in(&root, Engine::Codex))
             .unwrap()
-            .any(|e| e.unwrap().file_name().to_string_lossy().starts_with(TMP_PREFIX)));
+            .any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(TMP_PREFIX)));
         fs::remove_dir_all(root).ok();
     }
 
@@ -900,24 +957,40 @@ mod tests {
         let root = tmp_root("remove");
         let spec = spec_v("1.0.0");
         let dir = install(&root, &spec);
-        assert!(!remove_version_in(&root, Engine::Codex, "0.1.0").unwrap(), "not installed");
+        assert!(
+            !remove_version_in(&root, Engine::Codex, "0.1.0").unwrap(),
+            "not installed"
+        );
 
         let lease = resolve_spec_in(&root, Engine::Codex, &spec).unwrap();
-        assert_eq!(remove_version_in(&root, Engine::Codex, "1.0.0").unwrap_err().code(), "engine_in_use");
+        assert_eq!(
+            remove_version_in(&root, Engine::Codex, "1.0.0")
+                .unwrap_err()
+                .code(),
+            "engine_in_use"
+        );
         assert!(dir.exists());
         drop(lease);
 
         let lock = retry(|| try_lock_engine(&root, Engine::Codex).unwrap());
         assert_eq!(
-            remove_version_in(&root, Engine::Codex, "1.0.0").unwrap_err().code(),
+            remove_version_in(&root, Engine::Codex, "1.0.0")
+                .unwrap_err()
+                .code(),
             "engine_installing"
         );
         drop(lock);
-        assert!(retry(|| remove_version_in(&root, Engine::Codex, "1.0.0").ok()));
+        assert!(retry(
+            || remove_version_in(&root, Engine::Codex, "1.0.0").ok()
+        ));
         assert!(!dir.exists());
         assert!(!fs::read_dir(engine_dir_in(&root, Engine::Codex))
             .unwrap()
-            .any(|e| e.unwrap().file_name().to_string_lossy().starts_with(TMP_PREFIX)));
+            .any(|e| e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(TMP_PREFIX)));
         fs::remove_dir_all(root).ok();
     }
 
@@ -928,10 +1001,15 @@ mod tests {
         set_age_days(&old, 30);
         let lock = retry(|| try_lock_engine(&root, Engine::Codex).unwrap());
         assert!(try_lock_engine(&root, Engine::Codex).unwrap().is_none());
-        assert_eq!(gc_in(&root, Engine::Codex, "9.0.0", GcOptions::new(true)).unwrap(), 0);
+        assert_eq!(
+            gc_in(&root, Engine::Codex, "9.0.0", GcOptions::new(true)).unwrap(),
+            0
+        );
         assert!(old.exists());
         drop(lock);
-        retry(|| (gc_in(&root, Engine::Codex, "9.0.0", GcOptions::new(true)).unwrap() > 0).then_some(()));
+        retry(|| {
+            (gc_in(&root, Engine::Codex, "9.0.0", GcOptions::new(true)).unwrap() > 0).then_some(())
+        });
         assert!(!old.exists());
         fs::remove_dir_all(root).ok();
     }
@@ -949,7 +1027,10 @@ mod tests {
         // Each resolves its own pin, never the other's.
         let dev_lease = resolve_spec_in(&root, Engine::Codex, &dev).unwrap();
         let rel_lease = resolve_spec_in(&root, Engine::Codex, &rel).unwrap();
-        assert_eq!((dev_lease.version.as_str(), rel_lease.version.as_str()), ("2.0.0", "1.0.0"));
+        assert_eq!(
+            (dev_lease.version.as_str(), rel_lease.version.as_str()),
+            ("2.0.0", "1.0.0")
+        );
 
         // Each app's GC (force) keeps the other's version while it is leased…
         gc_in(&root, Engine::Codex, "2.0.0", GcOptions::new(true)).unwrap();
@@ -967,7 +1048,11 @@ mod tests {
     fn resolve_reports_each_state() {
         let root = tmp_root("states");
         let spec = spec_v("2.0.0");
-        let code = |root: &Path| resolve_spec_in(root, Engine::Codex, &spec).unwrap_err().code();
+        let code = |root: &Path| {
+            resolve_spec_in(root, Engine::Codex, &spec)
+                .unwrap_err()
+                .code()
+        };
 
         assert_eq!(code(&root), "engine_missing");
         // Only a newer one (another app's pin): still missing.
@@ -976,7 +1061,11 @@ mod tests {
         // An older one: outdated.
         install(&root, &spec_v("1.9.0"));
         match resolve_spec_in(&root, Engine::Codex, &spec).unwrap_err() {
-            EngineError::Outdated { installed, required, .. } => {
+            EngineError::Outdated {
+                installed,
+                required,
+                ..
+            } => {
                 assert_eq!((installed.as_str(), required.as_str()), ("1.9.0", "2.0.0"))
             }
             e => panic!("{e:?}"),
@@ -1010,9 +1099,15 @@ mod tests {
         let old = version_dir_in(&root, Engine::Node, "1.0.0");
         fs::create_dir_all(&old).unwrap();
         let st = status_in(&root, Engine::Node);
-        assert_eq!((st.state, st.installed_version.as_deref()), (EngineState::Outdated, Some("1.0.0")));
+        assert_eq!(
+            (st.state, st.installed_version.as_deref()),
+            (EngineState::Outdated, Some("1.0.0"))
+        );
         let lock = retry(|| try_lock_engine(&root, Engine::Node).unwrap());
-        assert_eq!(status_in(&root, Engine::Node).state, EngineState::Installing);
+        assert_eq!(
+            status_in(&root, Engine::Node).state,
+            EngineState::Installing
+        );
         drop(lock);
         retry(|| (!lock_held(&root, Engine::Node)).then_some(()));
         let dir = version_dir_in(&root, Engine::Node, &spec.version);
@@ -1021,8 +1116,14 @@ mod tests {
         write(&bin, "#!/bin/sh\n");
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         let st = status_in(&root, Engine::Node);
-        assert_eq!((st.state, st.path.as_deref()), (EngineState::Ok, Some(bin.as_path())));
-        assert!(lease_files(&dir).is_empty() && live_in_process(&dir) == 0, "status takes no lease");
+        assert_eq!(
+            (st.state, st.path.as_deref()),
+            (EngineState::Ok, Some(bin.as_path()))
+        );
+        assert!(
+            lease_files(&dir).is_empty() && live_in_process(&dir) == 0,
+            "status takes no lease"
+        );
         fs::remove_dir_all(root).ok();
     }
 
