@@ -246,5 +246,7 @@
       "title": "{names} không được nạp vì máy này không bảo đảm được mức Chỉ đọc",
       "hint": "Session vẫn chạy, nhưng không có {names}. Cấu hình Claude trên máy không cho chạy bước kiểm tra của Devdy."
     }
-  }
+  },
+  "backToRunTitle": "Quay lại phiên AI",
+  "backToRunLabel": "Chạy AI"
 }

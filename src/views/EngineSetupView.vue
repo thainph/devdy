@@ -308,7 +308,7 @@ function formatProgress(id: EngineId): string {
           <!-- Claude -->
           <div class="grid grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-2 px-3.5 py-3 bg-card">
             <!-- locked checkbox (required) -->
-            <span class="flex h-4 w-4 items-center justify-center rounded bg-primary opacity-60" title="Required">
+            <span class="flex h-4 w-4 items-center justify-center rounded bg-primary opacity-60" :title="t('engines.setup.engines.claude.required')">
               <Check class="h-2.5 w-2.5 text-primary-foreground" :stroke-width="3" />
             </span>
             <div>
@@ -365,7 +365,7 @@ function formatProgress(id: EngineId): string {
 
           <!-- Node -->
           <div class="grid grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-2 px-3.5 py-3 bg-card border-t border-border">
-            <span class="flex h-4 w-4 items-center justify-center rounded bg-primary opacity-60" title="Required">
+            <span class="flex h-4 w-4 items-center justify-center rounded bg-primary opacity-60" :title="t('engines.setup.engines.node.required')">
               <Check class="h-2.5 w-2.5 text-primary-foreground" :stroke-width="3" />
             </span>
             <div>

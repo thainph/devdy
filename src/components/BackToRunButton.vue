@@ -6,7 +6,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import { Button } from '@/components/ui'
 import { ArrowLeft } from 'lucide-vue-next'
+import { useI18n } from 'vue-i18n'
 
+const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const tabsStore = useWorkspaceTabsStore()
@@ -25,8 +27,8 @@ function goToRun() {
 </script>
 
 <template>
-  <Button variant="ghost" size="sm" title="Back to AI run" @click="goToRun">
+  <Button variant="ghost" size="sm" :title="t('run.backToRunTitle')" @click="goToRun">
     <ArrowLeft class="h-3.5 w-3.5" :stroke-width="2" />
-    Run AI
+    {{ t('run.backToRunLabel') }}
   </Button>
 </template>
