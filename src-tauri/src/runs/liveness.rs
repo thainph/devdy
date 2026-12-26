@@ -261,8 +261,9 @@ impl Liveness {
         self.mark_output(now)
     }
 
-    /// A raw engine message (stream-json from the CLI / codex bridge).
-    pub fn on_engine_event(&mut self, now: Instant, v: &Value) -> Vec<Action> {
+    /// Engine progress with nothing more to look at: what every raw engine
+    /// message does, and all a partial-message delta (`stream_event`) does.
+    pub fn on_engine_progress(&mut self, now: Instant) -> Vec<Action> {
         let mut actions = self.mark_output(now);
         self.last_engine_event = now;
         self.unmonitored_next = QUIET_NOTICE_AFTER;
@@ -273,6 +274,12 @@ impl Liveness {
                 });
             }
         }
+        actions
+    }
+
+    /// A raw engine message (stream-json from the CLI / codex bridge).
+    pub fn on_engine_event(&mut self, now: Instant, v: &Value) -> Vec<Action> {
+        let mut actions = self.on_engine_progress(now);
         let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         let subtype = v.get("subtype").and_then(|t| t.as_str()).unwrap_or("");
         match (kind, subtype) {

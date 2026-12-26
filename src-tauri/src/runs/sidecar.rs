@@ -1631,6 +1631,34 @@ pub async fn drain_sidecar(
                     };
                     match line {
                         Ok(Some(l)) => {
+                            // Partial-message deltas (one per token chunk) are most of
+                            // stdout during a turn, but all they do here is prove the
+                            // engine alive and go to the webview: read only their kind
+                            // and thread (the whole line is still checked to be JSON)
+                            // instead of building a `Value` for each. The first engine
+                            // event of a turn takes the full path (init replay).
+                            if !init_pending {
+                                if let Some(main_thread) = partial_delta_head(&l) {
+                                    crate::runs::runtime::observe_delta(&run_id);
+                                    let actions = liveness.on_engine_progress(tokio::time::Instant::now());
+                                    if !actions.is_empty() {
+                                        events.flush(&app, &run_id);
+                                    }
+                                    apply_liveness(actions, &app, &log_buf, &remote_bus, &run_id).await;
+                                    // As `is_wake_activity` / `is_main_turn_activity`
+                                    // decide for a delta on the full path. Never logged
+                                    // nor forwarded to the remote (see `is_partial_delta`).
+                                    drain_close_deadline = None;
+                                    if main_thread {
+                                        turn_active = true;
+                                    }
+                                    events.push(l);
+                                    if events.is_full() {
+                                        events.flush(&app, &run_id);
+                                    }
+                                    continue;
+                                }
+                            }
                             let parsed = serde_json::from_str::<Value>(&l).ok();
                             let kind = parsed
                                 .as_ref()
@@ -2983,6 +3011,28 @@ fn is_main_turn_activity(value: &Value) -> bool {
         Some("system") => value.get("subtype").and_then(|s| s.as_str()) == Some("init"),
         _ => false,
     }
+}
+
+/// The parts of a stdout line [`partial_delta_head`] reads; everything else is
+/// skipped (still parsed, so a malformed line is not taken for a delta).
+#[derive(serde::Deserialize)]
+struct DeltaHead<'a> {
+    #[serde(rename = "type", borrow, default)]
+    kind: Option<std::borrow::Cow<'a, str>>,
+    #[serde(default)]
+    parent_tool_use_id: Option<serde::de::IgnoredAny>,
+}
+
+/// When `line` is a partial-message delta (a JSON object of type
+/// `stream_event`, see [`is_partial_delta`]): whether it belongs to the main
+/// thread (no `parent_tool_use_id`, as [`is_main_turn_activity`] decides).
+/// None for any other line, which then takes the full parse.
+fn partial_delta_head(line: &str) -> Option<bool> {
+    if !line.contains("stream_event") {
+        return None;
+    }
+    let head: DeltaHead = serde_json::from_str(line).ok()?;
+    (head.kind.as_deref() == Some("stream_event")).then_some(head.parent_tool_use_id.is_none())
 }
 
 /// Is this raw SDK message a partial-message delta (`includePartialMessages`)?
@@ -5016,6 +5066,26 @@ mod turn_end_tests {
         assert!(is_partial_delta(&serde_json::json!({ "type": "stream_event" })));
         assert!(!is_partial_delta(&serde_json::json!({ "type": "assistant" })));
         assert!(!is_partial_delta(&serde_json::json!({ "type": "result" })));
+    }
+
+    #[test]
+    fn delta_head_reads_kind_and_thread_without_a_full_parse() {
+        let main = r#"{"type":"stream_event","event":{"delta":{"text":"a \"stream_event\""}},"parent_tool_use_id":null}"#;
+        assert_eq!(partial_delta_head(main), Some(true));
+        let sub = r#"{"type":"stream_event","event":{},"parent_tool_use_id":"toolu_1"}"#;
+        assert_eq!(partial_delta_head(sub), Some(false));
+        assert_eq!(partial_delta_head(r#"{"event":{},"type":"stream_event"}"#), Some(true));
+        // Other kinds (even mentioning it) and malformed lines take the full path.
+        assert_eq!(partial_delta_head(r#"{"type":"assistant","text":"stream_event"}"#), None);
+        assert_eq!(partial_delta_head(r#"{"type":"stream_event","event":"#), None);
+        assert_eq!(partial_delta_head(r#"["stream_event"]"#), None);
+        assert_eq!(partial_delta_head("stream_event"), None);
+        // Agrees with the full-parse predicates.
+        for l in [main, sub] {
+            let v: Value = serde_json::from_str(l).unwrap();
+            assert!(is_partial_delta(&v));
+            assert_eq!(partial_delta_head(l), Some(is_main_turn_activity(&v)));
+        }
     }
 
     #[test]

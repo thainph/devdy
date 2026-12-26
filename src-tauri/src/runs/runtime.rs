@@ -714,6 +714,23 @@ pub fn begin(run_id: &str, engine: &str) {
     });
 }
 
+/// A partial-message delta (`stream_event`) of `run_id`: it only moves the
+/// activity stamp, exactly as [`observe`] would fold it in — without needing
+/// the line parsed.
+pub fn observe_delta(run_id: &str) {
+    let now = Utc::now();
+    with_store(|m| match m.get_mut(run_id) {
+        Some(a) => a.last_event_at = Some(now),
+        None => {
+            let a = RunActivity {
+                last_event_at: Some(now),
+                ..RunActivity::default()
+            };
+            m.insert(run_id.to_string(), a);
+        }
+    });
+}
+
 /// Fold one parsed stdout line of `run_id` in.
 pub fn observe(run_id: &str, v: &Value) {
     let now = Utc::now();
