@@ -2343,6 +2343,7 @@ pub async fn drain_sidecar(
             .bind(&run_id)
             .execute(&db_pool)
             .await;
+        crate::runs::runtime_snapshot::invalidate_today();
 
         if let Some(bus) = &remote_bus {
             bus.publish(crate::remote::RemoteRunEvent::Done {

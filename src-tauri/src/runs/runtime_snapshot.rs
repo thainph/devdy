@@ -177,14 +177,66 @@ pub async fn get_runtime_snapshot(
 // Each section degrades on its own: a failed query empties that section instead
 // of failing the whole snapshot. Only the error kind is logged.
 
+/// How long the "today" section is reused: the snapshot is polled every few
+/// seconds and the section scans every run finished since yesterday. A turn
+/// ending in Devdy invalidates it at once ([`invalidate_today`]), so the TTL
+/// only delays what lands from elsewhere (imported sessions, recovery).
+const TODAY_TTL: Duration = Duration::from_secs(20);
+
+/// Bumped whenever a run's final status is written (see [`invalidate_today`]).
+static TODAY_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The last "today" section computed: for which local day, when, and at
+/// which [`TODAY_EPOCH`].
+struct TodayCache {
+    day: DateTime<Utc>,
+    at: Instant,
+    epoch: u64,
+    value: RuntimeToday,
+}
+
+fn today_cache() -> &'static Mutex<Option<TodayCache>> {
+    static C: OnceLock<Mutex<Option<TodayCache>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(None))
+}
+
+/// A run finished (or its status changed): the next snapshot recomputes the
+/// "today" section instead of reusing the cached one.
+pub fn invalidate_today() {
+    TODAY_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
 async fn today_section<Tz: TimeZone>(db: &Db, now: DateTime<Tz>) -> RuntimeToday {
-    today_stats(db, now).await.unwrap_or_else(|e| {
-        tracing::warn!(
-            event = "runtime_snapshot_today_failed",
-            error = sql_error_kind(&e)
-        );
-        RuntimeToday::default()
-    })
+    let day = day_start(&now);
+    // Read before the query: an invalidation while it runs makes the stored
+    // value stale at once.
+    let epoch = TODAY_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
+    {
+        let cache = today_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cache.as_ref() {
+            if c.day == day && c.epoch == epoch && c.at.elapsed() < TODAY_TTL {
+                return c.value.clone();
+            }
+        }
+    }
+    match today_stats(db, now).await {
+        Ok(value) => {
+            *today_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(TodayCache {
+                day,
+                at: Instant::now(),
+                epoch,
+                value: value.clone(),
+            });
+            value
+        }
+        Err(e) => {
+            tracing::warn!(
+                event = "runtime_snapshot_today_failed",
+                error = sql_error_kind(&e)
+            );
+            RuntimeToday::default()
+        }
+    }
 }
 
 /// A short, data-free description of a query failure for the log.
@@ -710,6 +762,9 @@ mod tests {
         assert_eq!(today_section(&db, Utc::now()).await.recent.len(), 1);
         db.close().await;
         assert!(today_stats(&db, Utc::now()).await.is_err());
+        // The section is cached; a run ending invalidates it.
+        assert_eq!(today_section(&db, Utc::now()).await.recent.len(), 1);
+        invalidate_today();
         assert_eq!(
             today_section(&db, Utc::now()).await,
             RuntimeToday::default()
