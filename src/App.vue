@@ -17,18 +17,10 @@ import { useI18n } from 'vue-i18n'
 import { setLocale } from '@/i18n'
 import { Columns2, ListTodo, LockKeyhole, Slack, StickyNote } from 'lucide-vue-next'
 import { activeListPaneHidden, toggleActiveListPane } from '@/composables/useListPane'
-import WorkspaceTabs from '@/components/WorkspaceTabs.vue'
-import PendingApprovalsPill from '@/components/PendingApprovalsPill.vue'
-import AppTitlebar from '@/components/shell/AppTitlebar.vue'
-import AppSidebar from '@/components/shell/AppSidebar.vue'
-import SplitHost from '@/components/shell/SplitHost.vue'
-import FocusModePill from '@/components/shell/FocusModePill.vue'
 import type { SidebarBadge, SidebarRow } from '@/components/shell/sidebar'
 import type { PaletteMode } from '@/components/shell/palette'
-import RemoteIndicator from '@/components/RemoteIndicator.vue'
 import { ConfirmModal, PromptModal, ToastHost } from '@/components/ui'
 import SyncFreezeBanner from '@/components/deviceSync/SyncFreezeBanner.vue'
-import EngineSetupView from '@/views/EngineSetupView.vue'
 import { useEnginesStore } from '@/stores/engines'
 import { PR_INBOX_OPEN_WINDOW, PR_INBOX_WINDOW_OPEN_ROUTE, type PrInboxWindowOpenRoute } from '@/lib/prInboxWindow'
 import { CALENDAR_WINDOW_OPEN_ROUTE, type CalendarWindowOpenRoute } from '@/lib/calendarWindow'
@@ -76,7 +68,6 @@ import { navPathActive, sidebarSlots, type ListNavId } from '@/lib/sidebarLayout
 import { dockAllSurfaceWindows, entryLocation, listenSurfaceRequests, openSurface, rightPaneLocation } from '@/lib/surfaceOpen'
 import { monitorCount } from '@/lib/surfacePlacement'
 import { cleanParams, shouldDockOnMonitorChange, SURFACE_PATHS, surfaceForPath, surfaceTabId, type SurfaceKind } from '@/lib/surfaces'
-import SurfaceHost from '@/components/surfaces/SurfaceHost.vue'
 import ErrorBoundary from '@/components/ErrorBoundary.vue'
 import { IS_SESSION_WINDOW, SESSION_WINDOW_PROJECT_ID, SESSION_WINDOW_RUN_ID } from '@/lib/windowMode'
 import { getVersion } from '@tauri-apps/api/app'
@@ -103,7 +94,6 @@ import { useGoogleCalendarStore } from '@/stores/googleCalendar'
 import { focusSessionWindow } from '@/lib/sessionWindow'
 import { useBackgroundProcessesStore } from '@/stores/backgroundProcesses'
 import { EVT_TRAY_OPEN } from '@/lib/backgroundProcesses'
-import BackgroundProcessesDock from '@/components/processes/BackgroundProcessesDock.vue'
 import { getAllWebviewWindows } from '@tauri-apps/api/webviewWindow'
 
 // Pop-out windows load the same SPA with a query flag; render a bare,
@@ -157,6 +147,33 @@ const PaneRouterView = defineAsyncComponent(() => import('@/components/PaneRoute
 const OrphanProcessesPrompt = defineAsyncComponent(() => import('@/components/processes/OrphanProcessesPrompt.vue'))
 const InterruptedRunsDialog = defineAsyncComponent(() => import('@/components/recovery/InterruptedRunsDialog.vue'))
 const QuitProcessesDialog = defineAsyncComponent(() => import('@/components/processes/QuitProcessesDialog.vue'))
+// The main window's chrome (title bar, tabs, sidebar, split host, engine
+// setup…): async too, so neither the bare pop-outs nor a session window load it.
+// The main window fetches them all at once as it starts (in parallel, not one
+// by one as each first renders); they are local assets, so it is near-instant.
+const mainChrome = {
+  WorkspaceTabs: () => import('@/components/WorkspaceTabs.vue'),
+  PendingApprovalsPill: () => import('@/components/PendingApprovalsPill.vue'),
+  AppTitlebar: () => import('@/components/shell/AppTitlebar.vue'),
+  AppSidebar: () => import('@/components/shell/AppSidebar.vue'),
+  SplitHost: () => import('@/components/shell/SplitHost.vue'),
+  FocusModePill: () => import('@/components/shell/FocusModePill.vue'),
+  RemoteIndicator: () => import('@/components/RemoteIndicator.vue'),
+  EngineSetupView: () => import('@/views/EngineSetupView.vue'),
+  SurfaceHost: () => import('@/components/surfaces/SurfaceHost.vue'),
+  BackgroundProcessesDock: () => import('@/components/processes/BackgroundProcessesDock.vue'),
+}
+if (!isPopoutWindow && !isSessionWindow) for (const load of Object.values(mainChrome)) load().catch(() => {})
+const WorkspaceTabs = defineAsyncComponent(mainChrome.WorkspaceTabs)
+const PendingApprovalsPill = defineAsyncComponent(mainChrome.PendingApprovalsPill)
+const AppTitlebar = defineAsyncComponent(mainChrome.AppTitlebar)
+const AppSidebar = defineAsyncComponent(mainChrome.AppSidebar)
+const SplitHost = defineAsyncComponent(mainChrome.SplitHost)
+const FocusModePill = defineAsyncComponent(mainChrome.FocusModePill)
+const RemoteIndicator = defineAsyncComponent(mainChrome.RemoteIndicator)
+const EngineSetupView = defineAsyncComponent(mainChrome.EngineSetupView)
+const SurfaceHost = defineAsyncComponent(mainChrome.SurfaceHost)
+const BackgroundProcessesDock = defineAsyncComponent(mainChrome.BackgroundProcessesDock)
 
 const route = useRoute()
 const router = useRouter()
@@ -582,6 +599,8 @@ function openSurfaceFocused(kind: SurfaceKind, params: Record<string, unknown> =
 // Global listener that mirrors backend-reported active runs into the liveRuns
 // store (see onMounted). Torn down on unmount to avoid a dangling subscription.
 let unlistenProjectsChanged: UnlistenFn | null = null
+let unlistenScale: UnlistenFn | null = null
+let unmounted = false
 let unlistenActivated: UnlistenFn | null = null
 
 // Listeners for a session row / a `tray:act:` row clicked in the menu-bar
@@ -840,6 +859,9 @@ function routeCaptureContext() {
 }
 
 onBeforeUnmount(() => {
+  unmounted = true
+  unlistenScale?.()
+  unlistenScale = null
   unlistenProjectsChanged?.()
   unlistenProjectsChanged = null
   unlistenActivated?.()
@@ -1002,11 +1024,15 @@ async function stepUiScale(direction: -1 | 0 | 1) {
 }
 
 onMounted(async () => {
-  // Every window can show a run: keep the connector warnings of all of them.
-  void claudeConnectorsStore.start()
+  // Only the main window (RunView, Settings, MCP, project screens) and a session
+  // window (its RunView) show connectors; the bare pop-outs never do.
+  if (!isPopoutWindow) void claudeConnectorsStore.start()
   // Every window follows UI scale / reading size changes made in any other.
   void listenScaleSettings((v) => {
     if (appSettings.settings) Object.assign(appSettings.settings, v)
+  }).then((fn) => {
+    if (unmounted) fn?.()
+    else unlistenScale = fn
   })
   if (isPopoutWindow || isSessionWindow) {
     // A project added, removed or renamed from Remote Control or by a run's
