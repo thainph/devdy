@@ -9,7 +9,7 @@
 //
 // The host keys this component on the selection, so every skill starts from a
 // fresh editor (own undo history, own dirty baseline).
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   AlertCircle, Columns2, Download, Eye, FileText, FolderCheck, FolderOpen, LayoutTemplate,
@@ -18,7 +18,6 @@ import {
 import { AppSelect, Badge, Banner, Button, DropdownItem, DropdownMenu, DropdownSeparator, Input, SegmentedControl } from '@/components/ui'
 import DetailHeader from '@/components/listDetail/DetailHeader.vue'
 import DetailSection from '@/components/listDetail/DetailSection.vue'
-import SkillEditor from '@/components/SkillEditor.vue'
 import type { Skill, SkillTarget } from '@/stores/skills'
 import type { SkillDetailSource } from '@/lib/ports/library'
 import type { Group } from '@/stores/groups'
@@ -68,7 +67,10 @@ const original = ref(SKILL_TEMPLATE)
 const loaded = ref<Skill | null>(null)
 const loading = ref(false)
 const saving = ref(false)
-const editorRef = ref<InstanceType<typeof SkillEditor> | null>(null)
+// CodeMirror is a heavy chunk: load the editor only once the markdown is
+// actually edited (edit / split), never for a preview-only look.
+const SkillEditor = defineAsyncComponent(() => import('@/components/SkillEditor.vue'))
+const editorRef = ref<{ insertTemplate: () => void } | null>(null)
 
 const dirty = computed(() => content.value !== original.value)
 const fm = computed(() => parseFrontmatter(content.value))
@@ -113,6 +115,11 @@ function setTarget(value: string) {
 type ViewMode = 'edit' | 'split' | 'preview'
 const VIEW_KEY = 'devdy.skills.view'
 const viewMode = ref<ViewMode>(readViewMode())
+// Latched: once mounted the editor stays (v-show) so its undo history survives.
+const editorWanted = ref(viewMode.value !== 'preview')
+watch(viewMode, (m) => {
+  if (m !== 'preview') editorWanted.value = true
+})
 const viewModes = computed(() => [
   { value: 'edit' as const, label: t('skills.editor.markdown'), icon: Pencil },
   { value: 'split' as const, label: t('skills.detail.split'), icon: Columns2 },
@@ -265,7 +272,9 @@ function onKeydown(e: KeyboardEvent) {
 
 function insertTemplate() {
   activeFile.value = SKILL_MD
-  editorRef.value?.insertTemplate()
+  // Not loaded yet (preview only): set the text; the editor opens on it.
+  if (editorRef.value) editorRef.value.insertTemplate()
+  else content.value = SKILL_TEMPLATE
 }
 
 /** The folder can be shown (the desktop, once the skill is saved). */
@@ -418,6 +427,7 @@ defineExpose({ dirty, save })
           :class="viewMode === 'split' && 'border-r border-border/60'"
         >
           <SkillEditor
+            v-if="editorWanted"
             ref="editorRef"
             v-model="content"
             :is-dark="true"

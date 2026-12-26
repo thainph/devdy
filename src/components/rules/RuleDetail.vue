@@ -9,14 +9,13 @@
 // apply to all, export, delete) are emitted for the host to confirm and run.
 // Reads and saves go through `source` (the desktop's rules store, or the
 // Remote Control web layout's Host actions — lib/ports/library).
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   AlertCircle, Columns2, Download, Eye, FileText, FolderCheck, FolderOpen, LayoutTemplate,
   MoreHorizontal, Pencil, RefreshCw, Trash2, X,
 } from 'lucide-vue-next'
 import { AppSelect, Banner, Button, DropdownItem, DropdownMenu, DropdownSeparator, Input, SegmentedControl } from '@/components/ui'
-import SkillEditor from '@/components/SkillEditor.vue'
 import DetailHeader from '@/components/listDetail/DetailHeader.vue'
 import DetailSection from '@/components/listDetail/DetailSection.vue'
 import type { Rule, RuleTarget } from '@/stores/rules'
@@ -79,7 +78,15 @@ const loading = ref(false)
 /** Loading failed: the draft is still the template, so it must never be saved over the rule. */
 const loadFailed = ref(false)
 const saving = ref(false)
-const editorRef = ref<InstanceType<typeof SkillEditor> | null>(null)
+// CodeMirror is a heavy chunk: load the editor only once the markdown is
+// actually edited (edit / split), never for a preview-only look.
+const SkillEditor = defineAsyncComponent(() => import('@/components/SkillEditor.vue'))
+const editorRef = ref<{ insertTemplate: () => void } | null>(null)
+function insertTemplate() {
+  // Not loaded yet (preview only): set the text; the editor opens on it.
+  if (editorRef.value) editorRef.value.insertTemplate()
+  else content.value = RULE_TEMPLATE
+}
 
 const fm = computed(() => parseFrontmatter(content.value))
 const target = computed<RuleTarget>(() => (fm.value.target || 'both') as RuleTarget)
@@ -151,6 +158,11 @@ watch(
 type ViewMode = 'edit' | 'split' | 'preview'
 const VIEW_KEY = 'devdy.rules.view'
 const viewMode = ref<ViewMode>(readViewMode())
+// Latched: once mounted the editor stays (v-show) so its undo history survives.
+const editorWanted = ref(viewMode.value !== 'preview')
+watch(viewMode, (m) => {
+  if (m !== 'preview') editorWanted.value = true
+})
 const viewModes = computed(() => [
   { value: 'edit' as const, label: t('rules.detail.markdown'), icon: Pencil },
   { value: 'split' as const, label: t('rules.detail.split'), icon: Columns2 },
@@ -283,7 +295,7 @@ defineExpose({ dirty, save })
               <MoreHorizontal class="h-3.5 w-3.5" :stroke-width="1.75" />
             </Button>
           </template>
-          <DropdownItem :disabled="loading" @click="editorRef?.insertTemplate()">
+          <DropdownItem :disabled="loading" @click="insertTemplate">
             <LayoutTemplate class="h-3.5 w-3.5" :stroke-width="1.75" />
             {{ t('rules.editor.insertTemplate') }}
           </DropdownItem>
@@ -414,6 +426,7 @@ defineExpose({ dirty, save })
           :class="viewMode === 'split' && 'border-r border-border/60'"
         >
           <SkillEditor
+            v-if="editorWanted"
             ref="editorRef"
             v-model="content"
             :is-dark="true"
