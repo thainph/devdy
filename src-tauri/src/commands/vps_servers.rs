@@ -1011,7 +1011,7 @@ async fn run_ssh_probe(
             .map(|(_, pub_path)| pub_path.to_string_lossy().into_owned()),
     };
     let config_body = build_ssh_config(
-        &[mapped.clone()],
+        std::slice::from_ref(&mapped),
         user_sock.as_deref(),
         per_run_sock.as_deref(),
     );
