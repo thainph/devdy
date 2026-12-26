@@ -43,6 +43,7 @@ import { useRunActions } from '@/composables/useRunActions'
 import { useRunDock } from '@/composables/useRunDock'
 import { useRunNativeMenu } from '@/composables/useRunNativeMenu'
 import { useRunContentSplit } from '@/composables/useRunContentSplit'
+import { useRunMarkSeen } from '@/composables/useRunMarkSeen'
 import { HISTORY_STATUS_DOT } from '@/lib/runViewHelpers'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -427,34 +428,9 @@ const composerModelShortLabel = computed(() => shortModelLabel(composerModelLabe
 const contextRateLimit = computed(() => tMeta.value?.rateLimit ?? null)
 const currentSessionId = computed(() => tMeta.value?.sessionId || currentRun.value?.session_id || null)
 
-// A finished run on screen has been seen: the Host's read state clears its
-// unread dot on the Remote Control Inbox (every device). The backend only
-// counts it while the user is actually at the desktop. Checked when the run
-// finishes (after a beat, so its finish is stored first), when another run
-// opens, and when the window comes back to the front.
-const SEEN_DELAY_MS = 1500
-let seenTimer: ReturnType<typeof setTimeout> | null = null
-function markSeenSoon() {
-  if (seenTimer) clearTimeout(seenTimer)
-  seenTimer = setTimeout(() => {
-    seenTimer = null
-    const runId = currentRunId.value
-    if (!runId || currentStatus.value === 'running' || document.visibilityState !== 'visible') return
-    invoke('mark_run_seen', { runId })
-      .then(() => {
-        // Its History row stops reading as unread once it is off screen.
-        const row = runsStore.runs.find((r) => r.id === runId)
-        if (row) row.unread = false
-      })
-      .catch(() => { /* best effort */ })
-  }, SEEN_DELAY_MS)
-}
-watch([currentRunId, currentStatus], markSeenSoon, { immediate: true })
-window.addEventListener('focus', markSeenSoon)
-onBeforeUnmount(() => {
-  window.removeEventListener('focus', markSeenSoon)
-  if (seenTimer) clearTimeout(seenTimer)
-})
+// Marks the finished run on screen as seen (see useRunMarkSeen).
+useRunMarkSeen({ currentRunId, currentStatus })
+
 
 // ── Conductor ──────────────────────────────────────────────────────────────
 // The worker sidebar's state for a conductor session (see useRunConductor).
