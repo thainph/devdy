@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::device_sync::apply::SyncReport;
 use crate::device_sync::bundle::SyncCategories;
 use crate::device_sync::commands as core;
 use crate::device_sync::plan::{self, Plan, Side};
@@ -238,6 +239,23 @@ fn plan_refusal(p: &Plan) -> Option<&'static str> {
     None
 }
 
+/// Report line params holding free text (provider / OS / SQL messages): emptied before the
+/// report goes to the browser, which shows "details on the desktop app" instead.
+const FREE_TEXT_PARAMS: [&str; 3] = ["error", "message", "detail"];
+
+/// The report as the browser gets it: counts and warning codes as they are, free-text params
+/// emptied (the desktop's undo history keeps the full report).
+pub fn web_report(mut report: SyncReport) -> SyncReport {
+    for w in &mut report.warnings {
+        for k in FREE_TEXT_PARAMS {
+            if let Some(v) = w.params.get_mut(k) {
+                v.clear();
+            }
+        }
+    }
+    report
+}
+
 /// The browser's choices, bounded.
 fn valid_choices(raw: Option<HashMap<String, Side>>) -> Result<HashMap<String, Side>, RejectReason> {
     let choices = raw.unwrap_or_default();
@@ -420,7 +438,7 @@ async fn apply(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload, wire: SyncCmdWire) {
         let out = core::apply(&app, &db, plan_id, choices, &check, &emit).await;
         drop(emit);
         let _ = forwarder.await;
-        let out = out.and_then(|r| serde_json::to_value(r).map_err(|e| e.to_string()));
+        let out = out.and_then(|r| serde_json::to_value(web_report(r)).map_err(|e| e.to_string()));
         finish(&db, &room, "device_sync_apply", out.as_ref().err()).await;
         let Some(ctx) = weak.upgrade() else { return };
         send_payload(&ctx, result("apply", request_id, out, false)).await;
@@ -666,6 +684,26 @@ mod tests {
             panic!()
         };
         assert!(ok && plan.is_none() && report.is_some());
+    }
+
+    #[test]
+    fn report_warnings_lose_their_free_text() {
+        use crate::device_sync::bundle::SyncWarning;
+        let mut r = SyncReport::default();
+        r.warnings.push(SyncWarning::new(
+            "item_failed",
+            &[("section", "notes"), ("name", "n1"), ("error", "sqlite: /Users/x/db locked")],
+        ));
+        r.warnings.push(SyncWarning::other("keychain: secret xyz"));
+        r.warnings.push(SyncWarning::new(
+            "project_folder_missing",
+            &[("project", "p"), ("path", "/work/p")],
+        ));
+        let w = web_report(r).warnings;
+        assert_eq!(w[0].params["error"], "");
+        assert_eq!(w[0].params["name"], "n1");
+        assert_eq!(w[1].params["message"], "");
+        assert_eq!(w[2].params["path"], "/work/p");
     }
 
     #[test]
