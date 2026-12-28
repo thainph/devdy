@@ -7,6 +7,7 @@ import { useRunsStore } from '@/stores/runs'
 import { useLiveRunsStore } from '@/stores/liveRuns'
 import { useConductorStore } from '@/stores/conductor'
 import { useToast } from '@/composables/useToast'
+import { conductorsWithRunningWorker } from '@/lib/conductorRunning'
 
 export function useRunConductor(deps: {
   currentRunId: Readonly<Ref<string | null>>
@@ -70,15 +71,12 @@ export function useRunConductor(deps: {
   // so we surface the running state on the parent row too — its icon stays the live
   // spinner until every worker settles. Worker status comes live from liveRuns,
   // falling back to the DB snapshot for workers liveRuns isn't tracking.
-  const conductorIdsWithRunningWorker = computed(() => {
-    const ids = new Set<string>()
-    for (const r of runsStore.runs) {
-      if (!r.conductor_run_id) continue
-      const status = live.statusOf(r.id) ?? r.status
-      if (status === 'running') ids.add(r.conductor_run_id)
-    }
-    return ids
-  })
+  // `runs` holds only the on-screen project; a worker spawned into another project
+  // (todo_id / pr / project) is only in the cross-project `runMeta` cache, which
+  // `run:activated` fills for every new worker (App.vue).
+  const conductorIdsWithRunningWorker = computed(() =>
+    conductorsWithRunningWorker([runsStore.runs, runsStore.runMeta.values()], live.statusOf),
+  )
 
   // ── Worker-cap editing (sidebar header) ─────────────────────────────────────
   // Two states share one editor:
