@@ -5,7 +5,7 @@
 //
 // The content is mounted only while open or closing: a closed tool card keeps
 // no output DOM around (a run can hold hundreds). Open on first render shows at
-// once, without animating. Without `animate` (the phone layout) it is a plain
+// once, without animating. Without `animate` (a StreamLog without `motion`) it is a plain
 // `v-if`: no wrapper elements, exactly the markup it replaces.
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { prefersReducedMotion } from '@/lib/windowActivity'

@@ -70,6 +70,9 @@ const props = withDefaults(
     discoveredModels?: { codex: FetchedModel[] }
     /** True while the bound run is executing: Stop instead of Send, sending held until it ends. */
     running?: boolean
+    /** Chat motion (the session view, unless reduced motion): Stop / Send fade
+     * in with their icon turning into place (`composer-swap`, chat-motion.css). */
+    motion?: boolean
     /** True while a turn is being sent (disables the primary button). */
     sending?: boolean
     /** True when the connection isn't ready — typing stays enabled, but Send queues. */
@@ -1197,7 +1200,7 @@ defineExpose({ insertText })
 
       <!-- Prompt field: text from the left edge, action button on the right. -->
       <div
-        class="ui-field relative flex items-end gap-1 rounded-2xl border border-input-border bg-background pr-0.5 focus-within:ring-1 focus-within:ring-ring transition-colors"
+        class="phone-composer-field ui-field relative flex items-end gap-1 rounded-2xl border border-input-border bg-background pr-0.5 focus-within:ring-1 focus-within:ring-ring transition-colors"
       >
         <textarea
           ref="composerEl"
@@ -1218,6 +1221,7 @@ defineExpose({ insertText })
         <!-- Action buttons: Stop while running, Send unless a running session has nothing to send -->
         <div class="relative flex shrink-0 self-end pb-px">
           <!-- Stop button (running) — spinning ring + square icon, tap-twice confirm -->
+          <Transition name="composer-swap" :css="!!motion" enter-active-class="composer-swap-enter-active composer-swap--stop">
           <button
             v-if="running"
             type="button"
@@ -1244,6 +1248,8 @@ defineExpose({ insertText })
               :stroke-width="0"
             />
           </button>
+          </Transition>
+          <Transition name="composer-swap" :css="!!motion" enter-active-class="composer-swap-enter-active composer-swap--send">
           <Button
             v-if="!running || hasContent"
             size="icon"
@@ -1256,6 +1262,7 @@ defineExpose({ insertText })
           >
             <ArrowUp class="h-5 w-5" :stroke-width="2.25" />
           </Button>
+          </Transition>
         </div>
       </div>
 

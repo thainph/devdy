@@ -28,6 +28,8 @@ import PhoneSessionHeader from './PhoneSessionHeader.vue'
 import PhoneDetailsSheet from './PhoneDetailsSheet.vue'
 import { foldedChips, foldedStatusTone, type FoldedChip } from '@/lib/controllerComposer'
 import { useViewport } from '../composables/useViewport'
+import { useChatMotion } from '../composables/useChatMotion'
+import { trackWindowActivity } from '@/lib/windowActivity'
 import { sheetHeight } from '@/lib/controllerSheet'
 import { useOlderHistory } from '../useOlderHistory'
 import type { ConnStatus } from '../connection'
@@ -229,6 +231,14 @@ function runInfoForSheet() {
   }
 }
 
+// ── chat motion ─────────────────────────────────────────────────────────────
+// The desktop's chat motion (StreamLog `motion`), adapted to the phone: off
+// under reduced motion, where the screen stays exactly as it was without it.
+// Shimmer plays only while the page is visible and focused (`data-window-
+// active`); tracked from here too, so turning motion on later still has it.
+const motion = useChatMotion()
+trackWindowActivity()
+
 // ── auto-scroll ─────────────────────────────────────────────────────────────
 const mainEl = ref<HTMLElement | null>(null)
 const stickToBottom = ref(true)
@@ -250,7 +260,10 @@ function onScroll(): void {
     scrollFrame = 0
     const el = mainEl.value
     if (!el) return
-    stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    // Gliding down to the newest (`jumpToNewest`): still "at the bottom".
+    if (performance.now() >= glideUntil) {
+      stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    }
     older.onScroll()
   })
 }
@@ -274,6 +287,8 @@ const older = useOlderHistory({
 })
 
 function onStreamPointerDown(): void {
+  // A finger on the transcript takes over from a Newest glide.
+  glideUntil = 0
   pointerDownInStream.value = true
   lastStreamInteractionAt = Date.now()
 }
@@ -339,9 +354,24 @@ watch(
   },
 )
 
-/** Jump back down from the floating "Newest" button. */
+/** Jump back down from the floating "Newest" button: with motion, a glide,
+ * then an instant catch-up for whatever grew meanwhile. */
+const GLIDE_MS = 600
+let glideUntil = 0
+let glideTimer: ReturnType<typeof setTimeout> | undefined
 function jumpToNewest(): void {
   stickToBottom.value = true
+  const el = mainEl.value
+  if (motion.value && el && typeof el.scrollTo === 'function') {
+    glideUntil = performance.now() + GLIDE_MS
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    clearTimeout(glideTimer)
+    glideTimer = setTimeout(() => {
+      glideUntil = 0
+      if (shouldAutoScroll()) scrollToBottom()
+    }, GLIDE_MS)
+    return
+  }
   scrollToBottom()
 }
 
@@ -372,6 +402,7 @@ onUnmounted(() => {
   resizeObserver?.disconnect()
   cancelAnimationFrame(scrollFrame)
   cancelAnimationFrame(bottomFrame)
+  clearTimeout(glideTimer)
 })
 </script>
 
@@ -380,6 +411,7 @@ onUnmounted(() => {
        the soft keyboard without relying on dvh alone (buggy on older WebKit). -->
   <div
     class="app-shell ctl-shell-flush relative flex min-h-0 flex-col bg-background text-foreground"
+    :class="{ 'phone-motion': motion }"
     :style="[{ height: shellStyle?.height ?? '100dvh' }, shellStyle ?? {}]"
   >
     <!-- Phone session header: replaces ControllerHeader + SessionTitle + ConnectionBadge
@@ -492,19 +524,24 @@ onUnmounted(() => {
             <StreamLog
               :entries="entries" :running="running" :render-text="renderText" :file-matcher="fileMatcher"
               :can-edit-messages="canEditMessages" :reset-key="runKey"
+              :motion="motion" :status-tokens="motion ? contextTokens : undefined"
+              :awaiting-input="motion && !!pending"
               @open-file="(p, l) => files?.open(p, l)" @open-url="openUrl" @edit-message="handleEditMessage"
             />
           </template>
         </div>
       </main>
+      <!-- With motion, fades and scales in and out (`motion-pop`, chat-motion.css). -->
+      <Transition name="motion-pop" :css="motion">
       <button
         v-if="!stickToBottom && entries.length"
-        class="absolute bottom-3 z-10 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground shadow-md hover:bg-accent transition-colors cursor-pointer"
+        class="phone-newest absolute bottom-3 z-10 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground shadow-md hover:bg-accent transition-colors cursor-pointer"
         :style="sheetClearance ? { bottom: `calc(${sheetClearance} + ${CHIP_ROOM})` } : undefined"
         @click="jumpToNewest"
       >
         <ArrowDown class="h-3.5 w-3.5" :stroke-width="2" /> {{ t('controller.session.newest') }}
       </button>
+      </Transition>
     </div>
 
     <!-- B3: changed-files chip, just above the composer — lifted onto the
@@ -516,8 +553,11 @@ onUnmounted(() => {
       <SessionFiles :run-key="runKey" :entries="entries" :render-text="renderText" :hide-chip="folded" />
     </div>
 
-    <!-- Permission prompt: bottom sheet overlay so the transcript isn't squeezed. -->
-    <div v-if="pending" class="absolute inset-x-0 bottom-0 z-10">
+    <!-- Permission prompt: bottom sheet overlay so the transcript isn't squeezed.
+         With motion it slides up with one amber pulse and fades out when
+         answered, over the composer that replaces it (phone-motion.css). -->
+    <Transition name="motion-perm" :css="motion">
+    <div v-if="pending" class="phone-perm-sheet absolute inset-x-0 bottom-0 z-10">
       <ControllerPermissionPrompt
         :request="pending"
         :allow-always="allowAlways"
@@ -529,11 +569,13 @@ onUnmounted(() => {
         @answer="emit('answer', $event)"
       />
     </div>
+    </Transition>
 
     <!-- Composer -->
     <SessionComposer
-      v-else
+      v-if="!pending"
       ref="composerRef"
+      :motion="motion"
       :slash-commands="slashCommands"
       :saved-prompts="savedPrompts"
       :project-files="projectFiles"

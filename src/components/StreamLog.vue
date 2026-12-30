@@ -54,8 +54,8 @@ const props = defineProps<{
    */
   resetKey?: string | null
   /**
-   * Chat motion (the desktop app and the desktop web layout; the phone layout
-   * renders without it): new entries rise in while live, details open and
+   * Chat motion (the desktop app, the desktop web layout, and the phone layout
+   * unless the user asked for reduced motion): new entries rise in while live, details open and
    * close smoothly, a finished run of tool steps folds into a summary line,
    * the running status shows what the agent is doing — see chat-motion.css.
    */
@@ -2125,7 +2125,7 @@ function toolResult(e: StreamEntry): unknown {
 
 <style scoped>
 /* Calm by design (the app stays open all day): without `motion` (the phone
-   layout) icon and word are static. With it, the status line's label shimmers
+   layout under reduced motion) icon and word are static. With it, the status line's label shimmers
    — but only while the run is live AND the window is focused and visible
    (chat-motion.css, lib/windowActivity), so an idle window does no per-frame
    work. */
