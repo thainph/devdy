@@ -1061,7 +1061,7 @@ const { handleOpenInVscode, handleOpenInFolder, handleOpenInTerminal } = useRunP
       </div>
 
       <!-- Terminal panel (split-pane: Content | AI Result) -->
-      <div class="run-main flex-1 min-w-0 flex flex-col overflow-hidden bg-background">
+      <div class="run-main relative flex-1 min-w-0 flex flex-col overflow-hidden bg-background">
         <!-- No sessions yet: hide the Content / AI Result panels entirely and
              show a single centered empty state. -->
         <div v-if="noSession" class="flex-1 flex items-center justify-center p-6">
@@ -1177,6 +1177,7 @@ const { handleOpenInVscode, handleOpenInFolder, handleOpenInTerminal } = useRunP
               ref="convRef"
               :entries="tEntries"
               :reset-key="currentRunId"
+              :status-tokens="contextTokens"
               :running="currentStatus === 'running'"
               :awaiting-input="!!(currentRunId && pendingRequest(currentRunId))"
               :render-text="renderText"
@@ -1220,10 +1221,12 @@ const { handleOpenInVscode, handleOpenInFolder, handleOpenInTerminal } = useRunP
 
             <!-- Jump-to-latest: shown when the reader has scrolled up from the
                  end, or the window sits mid-log (after a jump). -->
-            <RunLatestButton
-              v-if="showConversation && tHasStream && !tLoading && (awayFromBottom || tHasNewer)"
-              @click="scrollToLatest"
-            />
+            <Transition name="motion-pop">
+              <RunLatestButton
+                v-if="showConversation && tHasStream && !tLoading && (awayFromBottom || tHasNewer)"
+                @click="scrollToLatest"
+              />
+            </Transition>
             </div>
 
           </div>
@@ -1232,31 +1235,34 @@ const { handleOpenInVscode, handleOpenInFolder, handleOpenInTerminal } = useRunP
         <!-- Split view: this run's permission / question prompt, docked in place
              of the composer. Not split, it is answered in the app-wide card stack
              or its own window instead (PermissionWindowManager). -->
-        <RunDock
-          v-if="dockedRequest"
-          ref="dockPromptRef"
-          :request="dockedRequest.request"
-          :allowed-tools="live.get(dockedRequest.runId)?.allowedTools ?? []"
-          :render-text="renderText"
-          @decide="onDockDecide"
-          @answer="onDockAnswer"
-        >
-          <template #actions>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              :title="t('run.popOutPrompt')"
-              :aria-label="t('run.popOutPrompt')"
-              @click="popOutDocked"
-            >
-              <SquareArrowOutUpRight class="h-3 w-3" :stroke-width="2" />
-            </Button>
-          </template>
-        </RunDock>
+        <!-- Answered, the prompt fades out over the composer that replaces it. -->
+        <Transition name="motion-perm">
+          <RunDock
+            v-if="dockedRequest"
+            ref="dockPromptRef"
+            :request="dockedRequest.request"
+            :allowed-tools="live.get(dockedRequest.runId)?.allowedTools ?? []"
+            :render-text="renderText"
+            @decide="onDockDecide"
+            @answer="onDockAnswer"
+          >
+            <template #actions>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                :title="t('run.popOutPrompt')"
+                :aria-label="t('run.popOutPrompt')"
+                @click="popOutDocked"
+              >
+                <SquareArrowOutUpRight class="h-3 w-3" :stroke-width="2" />
+              </Button>
+            </template>
+          </RunDock>
+        </Transition>
 
         <!-- Composer: prompt input on top, run controls in the footer below -->
         <RunComposer
-          v-else-if="composerVisible"
+          v-if="!dockedRequest && composerVisible"
           ref="composerRef"
           v-model="followUpInput"
           v-model:slash-index="slashIndex"

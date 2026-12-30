@@ -164,6 +164,9 @@ defineExpose({
 </script>
 
 <template>
+  <!-- The stack fades out with its last card; each front card slides up with
+       one amber pulse (`motion-perm-*`, chat-motion.css). -->
+  <Transition name="motion-perm-stack">
   <div
     v-if="visible"
     class="pointer-events-none fixed bottom-4 right-4 z-40 flex max-w-[calc(100vw-2rem)] flex-col items-stretch gap-2"
@@ -259,19 +262,20 @@ defineExpose({
     <!-- Front card: the full shared prompt, its header naming who is asking.
          Its Enter / Esc hotkeys (allow / deny) are handled by the prompt and stop
          here, so they never also reach app-wide shortcuts. -->
+    <Transition name="motion-perm">
     <div
       v-if="front"
       :key="`front-${front.runId}`"
       @keydown.enter.stop
       @keydown.esc.stop
       @keydown.esc.capture="onSheetEsc"
-      class="ui-card pointer-events-auto flex flex-col overflow-hidden rounded-lg border border-border bg-card shadow-lg"
+      class="ui-card motion-perm-card pointer-events-auto flex flex-col overflow-hidden rounded-lg border border-border bg-card shadow-lg"
       :class="
         expanded
           ? 'fixed left-1/2 top-1/2 h-[calc(100vh-6rem)] w-[min(780px,calc(100vw-3rem))] -translate-x-1/2 -translate-y-1/2'
           : isReading(front)
-            ? 'max-h-[min(720px,calc(100vh-5rem))]'
-            : 'max-h-[min(560px,calc(100vh-7rem))]'
+            ? 'relative max-h-[min(720px,calc(100vh-5rem))]'
+            : 'relative max-h-[min(560px,calc(100vh-7rem))]'
       "
     >
       <PermissionPrompt
@@ -320,5 +324,7 @@ defineExpose({
         </template>
       </PermissionPrompt>
     </div>
+    </Transition>
   </div>
+  </Transition>
 </template>

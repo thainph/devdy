@@ -3,7 +3,9 @@
 // composer (at most ~60% of the column, so the chat above stays readable). Not
 // split, it is answered in the app-wide card stack instead. Enter / Esc are the
 // prompt's hotkeys and stop here, short of app shortcuts. Header buttons (pop
-// out…) go in the `actions` slot.
+// out…) go in the `actions` slot. It slides up with one amber pulse when it
+// appears (`motion-perm-card`); callers wrap it in <Transition name="motion-perm">
+// to fade it out when answered.
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PermissionPrompt, { type PermissionRequest } from '@/components/PermissionPrompt.vue'
@@ -32,7 +34,7 @@ defineExpose({ focus: () => promptRef.value?.focus() })
 
 <template>
   <div
-    class="run-dock flex max-h-[60%] min-h-0 shrink-0 flex-col overflow-hidden border-t border-border shadow-[0_-6px_18px_rgba(0,0,0,0.08)]"
+    class="run-dock motion-perm-card relative flex max-h-[60%] min-h-0 shrink-0 flex-col overflow-hidden border-t border-border shadow-[0_-6px_18px_rgba(0,0,0,0.08)]"
     role="region"
     :aria-label="t('run.dockedPromptLabel')"
     @keydown.enter.stop
