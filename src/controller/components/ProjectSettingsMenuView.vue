@@ -8,7 +8,7 @@
  */
 import { computed, watch, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronRight, Cloud, CloudCog, CloudLightning, Github, Gitlab, Puzzle, Rocket, ScrollText, Server, UserCircle } from 'lucide-vue-next'
+import { ChevronRight, Cloud, CloudCog, CloudLightning, Github, Gitlab, Puzzle, Rocket, ScrollText, Server } from 'lucide-vue-next'
 import type { ProjectTogglesKind } from '../protocol'
 import { toggleGroupTitle, toggleRows, type ToggleGroup } from '../settingsMenu'
 
@@ -44,7 +44,6 @@ const SECTIONS: { id: ToggleGroup; icon: Component }[] = [
   { id: 'aws', icon: Cloud },
   { id: 'azure', icon: CloudCog },
   { id: 'cloudflare', icon: CloudLightning },
-  { id: 'claude', icon: UserCircle },
 ]
 
 /** "on / total" per screen, once the project's switches are in. */

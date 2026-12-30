@@ -412,14 +412,8 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
       tg.builtin_devdy.enabled = enabled
     } else if (kind === 'builtin_mcp_google') {
       if (tg.builtin_google) tg.builtin_google.enabled = enabled
-    } else if (kind === 'claude_account') {
-      // One linked account at most: switching one on switches the rest off.
-      for (const a of tg.claude_accounts) {
-        if (a.id === itemId) a.enabled = enabled
-        else if (enabled) a.enabled = false
-      }
     } else {
-      const lists: Record<Exclude<ToggleKind, 'builtin_mcp' | 'builtin_mcp_google' | 'claude_account'>, ToggleItem[]> = {
+      const lists: Record<Exclude<ToggleKind, 'builtin_mcp' | 'builtin_mcp_google'>, ToggleItem[]> = {
         skill: tg.skills,
         rule: tg.rules,
         mcp: tg.mcp_servers,

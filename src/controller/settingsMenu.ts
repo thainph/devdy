@@ -7,7 +7,7 @@
  */
 import type { ProjectTogglesKind, ToggleItem, ToggleKind } from './protocol'
 
-export type ToggleGroup = 'skill' | 'rule' | 'mcp' | 'server' | 'github' | 'gitlab' | 'aws' | 'azure' | 'cloudflare' | 'claude'
+export type ToggleGroup = 'skill' | 'rule' | 'mcp' | 'server' | 'github' | 'gitlab' | 'aws' | 'azure' | 'cloudflare'
 
 /** The switch kinds each project screen shows, in the desktop's section order. */
 export const TOGGLE_GROUPS: Record<ToggleGroup, readonly ToggleKind[]> = {
@@ -20,7 +20,6 @@ export const TOGGLE_GROUPS: Record<ToggleGroup, readonly ToggleKind[]> = {
   aws: ['aws_account'],
   azure: ['azure_account'],
   cloudflare: ['cloudflare_account'],
-  claude: ['claude_account'],
 }
 
 /** Each screen's title, as the desktop project settings name its section. */
@@ -30,7 +29,7 @@ export function toggleGroupTitle(group: ToggleGroup): string {
 
 /** One switch on a project screen. `builtin` rows are the app-wide servers
  * (devdy, google) heading the MCP screen; `isDefault` marks the project's
- * default git / cloud account, or the app-wide Claude account. */
+ * default git / cloud account. */
 export interface ToggleRow {
   kind: ToggleKind
   id: string | null
@@ -63,8 +62,6 @@ export function toggleRows(tg: ProjectTogglesKind, group: ToggleGroup): ToggleRo
     case 'aws': return rows('aws_account', tg.aws_accounts, defaults.aws)
     case 'azure': return rows('azure_account', tg.azure_accounts, defaults.azure)
     case 'cloudflare': return rows('cloudflare_account', tg.cloudflare_accounts ?? [], defaults.cloudflare)
-    case 'claude':
-      return tg.claude_accounts.map((a) => ({ kind: 'claude_account', id: a.id, name: a.name, enabled: a.enabled, isDefault: a.is_default }))
   }
 }
 

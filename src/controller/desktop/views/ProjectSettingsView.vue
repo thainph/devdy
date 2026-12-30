@@ -15,7 +15,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   AlertTriangle, ArrowLeft, CheckCircle2, Cloud, CloudCog, CloudLightning, ExternalLink, GitBranch, Github, Gitlab, GitMerge,
-  KanbanSquare, Plus, Puzzle, Rocket, ScrollText, Server, Settings, ShieldCheck, Trash2, UserCircle, X, XCircle,
+  KanbanSquare, Plus, Puzzle, Rocket, ScrollText, Server, Settings, ShieldCheck, Trash2, X, XCircle,
 } from 'lucide-vue-next'
 import { Badge, Banner, Button, Card, Input, PageHeader, ToggleSwitch } from '@/components/ui'
 import ProjectGroupToggles from '@/components/ProjectGroupToggles.vue'
@@ -40,7 +40,7 @@ const { dataStore } = session
 const hasData = computed(() => hostHas(session.hostFeatures.value, 'data'))
 const hasAdmin = computed(() => props.admin.available.value)
 
-type ToggleSectionId = 'skills' | 'rules' | 'mcp' | 'deploy' | 'github' | 'gitlab' | 'aws' | 'azure' | 'cloudflare' | 'claude'
+type ToggleSectionId = 'skills' | 'rules' | 'mcp' | 'deploy' | 'github' | 'gitlab' | 'aws' | 'azure' | 'cloudflare'
 type SectionId = ToggleSectionId | 'overview' | 'board' | 'tools' | 'conflicts'
 
 /** The desktop's sections that are switches. */
@@ -54,7 +54,6 @@ const TOGGLE_SECTIONS = [
   { id: 'aws', icon: Cloud, kind: 'aws_account', title: 'projectDetail.awsAccounts', empty: 'projectDetail.noAwsAccounts', hint: 'projectDetail.awsAccountHint', envVar: 'DEVDY_AWS_ACCOUNT' },
   { id: 'azure', icon: CloudCog, kind: 'azure_account', title: 'projectDetail.azureAccounts', empty: 'projectDetail.noAzureAccounts', hint: 'projectDetail.azureAccountHint', envVar: 'DEVDY_AZURE_ACCOUNT' },
   { id: 'cloudflare', icon: CloudLightning, kind: 'cloudflare_account', title: 'projectDetail.cloudflareAccounts', empty: 'projectDetail.noCloudflareAccounts', hint: 'projectDetail.cloudflareAccountHint', envVar: 'DEVDY_CLOUDFLARE_ACCOUNT' },
-  { id: 'claude', icon: UserCircle, kind: 'claude_account', title: 'projectDetail.linkedClaudeAccount', empty: 'projectDetail.noClaudeAccounts' },
 ] as const satisfies readonly {
   id: ToggleSectionId
   icon: unknown
@@ -129,25 +128,14 @@ const rows = computed<Row[]>(() => {
     case 'aws': return mark(tg.aws_accounts, defaults.aws)
     case 'azure': return mark(tg.azure_accounts, defaults.azure)
     case 'cloudflare': return mark(tg.cloudflare_accounts ?? [], defaults.cloudflare)
-    case 'claude': return tg.claude_accounts.map((a) => ({ ...a, isDefault: a.is_default }))
   }
   return []
 })
 
 const enabledCount = computed(() => rows.value.filter((r) => r.enabled).length)
 
-/** Claude: which account applies while none is linked. */
-const claudeHint = computed(() => {
-  const tg = toggles.value
-  if (!tg || tg.claude_accounts.some((a) => a.enabled)) return null
-  const def = tg.claude_accounts.find((a) => a.is_default)
-  return def
-    ? t('controller.projectToggles.claudeFollowDefault', { name: def.name })
-    : t('controller.projectToggles.claudeFollowDefaultNone')
-})
-
-/** A line above the rows (the accounts' env var, the Claude default). */
-const hasHint = computed(() => !!section.value && ('hint' in section.value || (section.value.id === 'claude' && !!claudeHint.value)))
+/** A line above the rows (the accounts' env var). */
+const hasHint = computed(() => !!section.value && 'hint' in section.value)
 
 function flip(item: ToggleItem): void {
   if (section.value) dataStore.setToggle(section.value.kind, item.id, !item.enabled)
@@ -731,9 +719,6 @@ const settingsLoading = computed(() => hasAdmin.value && !settings.value)
                 <p v-if="'hint' in section" class="px-4 pt-3 text-meta text-muted-foreground leading-relaxed">
                   {{ t(section.hint) }}
                   <code class="text-primary">{{ section.envVar }}=&lt;label&gt;</code>.
-                </p>
-                <p v-else-if="section.id === 'claude' && claudeHint" class="px-4 pt-3 text-meta text-muted-foreground leading-relaxed">
-                  {{ claudeHint }}
                 </p>
 
                 <!-- Loading -->
