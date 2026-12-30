@@ -279,6 +279,10 @@ impl ApproverResolver for ModalApproverResolver {
         // Copy the run's context out under a short synchronous lock; None (run
         // not registered / already ended) → caller fail-closed denies.
         let ctx = self.runs.lock().ok()?.get(run_id)?.clone();
+        // A prewarmed process before its turn never gets to ask anything.
+        if ctx.mcp_only {
+            return None;
+        }
         Some(Arc::new(ModalApprover::new(
             self.app.clone(),
             run_id.to_string(),
@@ -288,7 +292,11 @@ impl ApproverResolver for ModalApproverResolver {
     }
 
     fn run_project(&self, run_id: &str) -> Option<String> {
-        self.runs.lock().ok()?.get(run_id)?.project_id.clone()
+        crate::runs::broker_live_project(&self.runs, run_id)
+    }
+
+    fn mcp_run(&self, run_id: &str) -> Option<(String, bool)> {
+        crate::runs::broker_mcp_run(&self.runs, run_id)
     }
 }
 

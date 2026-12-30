@@ -2028,7 +2028,7 @@ pub const FEATURE_RUN_RECOVERY: &str = "run_recovery";
 /// a run's whole-session prompt index (with forward history pages),
 /// Settings-driven runs (model pin only), Discord threads and the Slack
 /// accounts.
-pub const HOST_FEATURES: [&str; 55] = [
+pub const HOST_FEATURES: [&str; 56] = [
     "data",
     "inbox",
     "remember",
@@ -2084,7 +2084,14 @@ pub const HOST_FEATURES: [&str; 55] = [
     FEATURE_MY_PRS,
     FEATURE_RUN_RECOVERY,
     FEATURE_DEVICE_SYNC,
+    FEATURE_PREWARM,
 ];
+
+/// What this Host advertises when a Controller may ask it to prewarm a
+/// finished run's process while the follow-up is typed (`prewarm_run`) and to
+/// let go of it (`release_prewarm`); see `commands::runs::prewarm_run`. The
+/// Host decides whether to (budget, memory, pool size) and answers either way.
+pub const FEATURE_PREWARM: &str = "prewarm";
 
 /// What this Host advertises (under the client's `data` flag, for a Controller that browses
 /// every run) when a browser may make it pull from another online Devdy desktop:
@@ -2921,7 +2928,8 @@ mod tests {
                 "slack_accounts",
                 "my_prs",
                 "run_recovery",
-                "device_sync"
+                "device_sync",
+                "prewarm"
             ])
         );
     }

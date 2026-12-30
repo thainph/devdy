@@ -12,6 +12,16 @@
 //! — the same graceful end a finished turn used to get — and the drain then
 //! finishes silently: process exit is no longer a turn event.
 //!
+//! Prewarm: a process can also be parked before its run's first turn on it —
+//! spawned with the config the next resume would use while the user is still
+//! typing the follow-up ([`ParkInfo::prewarmed`], `commands::runs::prewarm_run`),
+//! so the engine boot and MCP / connector handshakes overlap the typing. It is
+//! borrowed like any warm process; until then it has had no turn, and its
+//! broker registration is MCP-only (`BrokerRunCtx::mcp_only`): its MCP servers
+//! get their credentials to connect, every other broker request is denied.
+//! The borrowing resume makes the registration full for the turn. It never
+//! pushes another run's process out of a full pool ([`park_prewarmed`]).
+//!
 //! Released on: idle timeout ([`IDLE_TIMEOUT`]), eviction past [`MAX_WARM`]
 //! (oldest first), a config mismatch on resume, cancel / delete of the run, an
 //! account or MCP change ([`release_all`]), macOS memory pressure
@@ -33,8 +43,15 @@ use std::sync::{LazyLock, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
-/// How long a finished turn's process waits for a follow-up.
-pub const IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a finished turn's process waits for a follow-up. About half of all
+/// follow-ups come more than 3 minutes after the turn before, a quarter within
+/// 3–10 minutes: 10 minutes keeps most of those warm, while [`MAX_WARM`] and
+/// the memory-pressure release bound what it costs.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long a prewarmed process (see [`prewarm_admits`]) waits for the turn it
+/// was started for. Shorter than [`IDLE_TIMEOUT`]: it only guessed at a send,
+/// and the composer releases it itself once the draft is cleared or left.
+pub const PREWARM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Warm processes kept at once (each is a Node sidecar + CLI + MCP servers).
 pub const MAX_WARM: usize = 4;
 
@@ -133,6 +150,8 @@ pub enum Ctl {
 pub struct Lent {
     pub handles: RunHandles,
     pub go: oneshot::Sender<Option<u64>>,
+    /// The process was prewarmed: this is the first turn it runs.
+    pub prewarmed: bool,
 }
 
 /// What the drain parks with.
@@ -145,6 +164,8 @@ pub struct ParkInfo {
     /// holds: the drain's copy is the one that outlives a release, until the
     /// process has exited.
     pub leases: Vec<EngineLease>,
+    /// Spawned ahead of a turn (prewarm), not parked after one.
+    pub prewarmed: bool,
 }
 
 struct Parked {
@@ -197,6 +218,22 @@ impl Pool {
         (token, out)
     }
 
+    /// [`park`](Self::park) that never evicts another run's entry: with
+    /// `cap` entries of other runs parked it hands `info` back instead.
+    fn park_if_room(
+        &mut self,
+        run_id: &str,
+        info: ParkInfo,
+        now: Instant,
+        cap: usize,
+    ) -> Result<(u64, Vec<Parked>), ParkInfo> {
+        let others = self.entries.len() - usize::from(self.entries.contains_key(run_id));
+        if others >= cap.max(1) {
+            return Err(info);
+        }
+        Ok(self.park(run_id, info, now, cap))
+    }
+
     /// Remove the entries memory pressure `level` lets go of, oldest first.
     fn take_for_pressure(&mut self, level: crate::runs::mem_pressure::Pressure) -> Vec<Parked> {
         let n = crate::runs::mem_pressure::warm_release_count(level, self.entries.len());
@@ -246,6 +283,19 @@ pub fn park(run_id: &str, info: ParkInfo) -> u64 {
     release_entries(evicted);
     watch_pressure();
     token
+}
+
+/// Park a prewarmed process unless the pool is full of other runs' processes
+/// (checked under the pool lock, so a warm process parked since the prewarm
+/// was admitted is never evicted for it). `None`: not parked — the caller lets
+/// the process go.
+pub fn park_prewarmed(run_id: &str, info: ParkInfo) -> Option<u64> {
+    let (token, replaced) = lock(&POOL)
+        .park_if_room(run_id, info, Instant::now(), MAX_WARM)
+        .ok()?;
+    release_entries(replaced);
+    watch_pressure();
+    Some(token)
 }
 
 // ---- memory pressure --------------------------------------------------------
@@ -378,7 +428,8 @@ pub fn is_warm(run_id: &str) -> bool {
 /// `RELEASE_WAIT` passed), so two processes never work on one session.
 ///
 /// A parked process is not registered with the credential broker (whatever it
-/// left running in the background gets no credentials while the run is idle):
+/// left running in the background gets no credentials while the run is idle;
+/// a prewarmed one is registered MCP-only):
 /// the borrower registers the lent handles again before the new turn.
 pub async fn borrow(run_id: &str, key: &WarmKey, session_id: Option<&str>) -> Option<Lent> {
     let parked = lock(&POOL).entries.remove(run_id)?;
@@ -408,9 +459,104 @@ pub async fn borrow(run_id: &str, key: &WarmKey, session_id: Option<&str>) -> Op
     // Err: the drain let the process go meanwhile (idle timeout, exit). It
     // only drops a queued lend once that process is gone (see `park_warm`);
     // the timeout bounds a drain that never answers.
-    let lent = tokio::time::timeout(LEND_WAIT, rx).await.ok()?.ok()?;
+    let mut lent = tokio::time::timeout(LEND_WAIT, rx).await.ok()?.ok()?;
+    lent.prewarmed = info.prewarmed;
     Some(lent)
 }
+
+/// Keep `run_id`'s parked process when it could serve a resume with `key` for
+/// `session_id` (true); otherwise release it and wait until it is gone, like a
+/// mismatched [`borrow`] does (false — also when nothing is parked). A prewarm
+/// uses it so a process that would only be released at the send (its config
+/// changed since) is replaced now.
+pub async fn keep_if_reusable(run_id: &str, key: &WarmKey, session_id: Option<&str>) -> bool {
+    let parked = {
+        let mut pool = lock(&POOL);
+        match pool.entries.get(run_id) {
+            None => return false,
+            Some(p) if reusable(&p.info.key, p.info.session_id.as_deref(), key, session_id) => {
+                return true
+            }
+            Some(_) => pool.entries.remove(run_id),
+        }
+    };
+    if let Some(parked) = parked {
+        let (done_tx, done_rx) = oneshot::channel();
+        if parked.info.ctl.send(Ctl::Release(Some(done_tx))).is_ok() {
+            drop(parked);
+            let _ = tokio::time::timeout(RELEASE_WAIT, done_rx).await;
+        }
+    }
+    false
+}
+
+/// Release `run_id`'s process only if it is a prewarmed one that never ran a
+/// turn (the composer was cleared or left). A process kept warm after a real
+/// turn stays. Returns whether one was released.
+pub fn release_prewarmed(run_id: &str) -> bool {
+    let removed = {
+        let mut pool = lock(&POOL);
+        match pool.entries.get(run_id) {
+            Some(p) if p.info.prewarmed => pool.entries.remove(run_id),
+            _ => None,
+        }
+    };
+    let found = removed.is_some();
+    release_entries(removed.into_iter().collect());
+    found
+}
+
+/// Why a prewarm is not started, or Ok when it may be. A prewarm only guesses
+/// at a send, so it never pushes anything else out: not while memory is under
+/// pressure (the watcher would release it again at once), and not into a full
+/// pool, where parking would evict another run's warm process.
+pub fn prewarm_admits(
+    parked: usize,
+    pressure: crate::runs::mem_pressure::Pressure,
+) -> Result<(), &'static str> {
+    if pressure != crate::runs::mem_pressure::Pressure::Normal {
+        return Err("memory_pressure");
+    }
+    if parked >= MAX_WARM {
+        return Err("pool_full");
+    }
+    Ok(())
+}
+
+// ---- launch gate ------------------------------------------------------------
+
+/// One async lock per run, held by a prewarm for the whole time it resolves,
+/// spawns and parks the process, and by a resume until it has claimed the run.
+/// A resume that comes in while a prewarm is under way waits for it and then
+/// borrows what it parked, instead of being refused as "already launching"
+/// (or starting a second process for the session). A prewarm never waits: it
+/// skips when the gate is taken.
+static GATES: LazyLock<StdMutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+fn gate_of(run_id: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let mut gates = lock(&GATES);
+    // Drop the gates nobody holds or waits on, so the map stays small.
+    gates.retain(|id, g| id == run_id || std::sync::Arc::strong_count(g) > 1);
+    gates.entry(run_id.to_string()).or_default().clone()
+}
+
+/// Held by a resume until it has claimed the run (see [`GATES`]). Waits for a
+/// prewarm under way, at most [`GATE_WAIT`]: past that the resume goes on as
+/// it would have without one (a stuck prewarm never blocks a real turn).
+pub async fn launch_gate(run_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    tokio::time::timeout(GATE_WAIT, gate_of(run_id).lock_owned())
+        .await
+        .ok()
+}
+
+/// The gate for a prewarm, or None when a resume or another prewarm holds it.
+pub fn try_launch_gate(run_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    gate_of(run_id).try_lock_owned().ok()
+}
+
+/// How long a resume waits for a prewarm of the same run to finish parking.
+const GATE_WAIT: Duration = Duration::from_secs(20);
 
 /// How long a borrower waits for a lend: a parked drain answers at once, or
 /// after letting its process go (closing stdin, up to the exit grace, reaping).
@@ -578,6 +724,7 @@ mod tests {
             pgid: None,
             ctl: tx,
             leases: Vec::new(),
+            prewarmed: false,
         };
         (info, rx)
     }
@@ -812,7 +959,13 @@ mod tests {
                 ctl: None,
             };
             let (go, go_rx) = oneshot::channel();
-            assert!(reply.send(Lent { handles, go }).is_ok());
+            assert!(reply
+                .send(Lent {
+                    handles,
+                    go,
+                    prewarmed: false
+                })
+                .is_ok());
             go_rx.await.unwrap()
         });
         let lent = borrow("warm-test-lend", &key("opus"), Some("s"))
@@ -866,6 +1019,7 @@ mod tests {
             pgid: None,
             ctl: tx,
             leases: drain_leases.clone(),
+            prewarmed: false,
         };
         park("warm-test-lease", info);
         assert!(release("warm-test-lease"));
@@ -905,6 +1059,165 @@ mod tests {
         assert!(!is_warm("warm-test-using-on"));
         assert!(off_rx.try_recv().is_err() && is_warm("warm-test-using-off"));
         release("warm-test-using-off");
+    }
+
+    #[test]
+    fn the_idle_timeouts_hold_what_they_promise() {
+        assert_eq!(IDLE_TIMEOUT, Duration::from_secs(600));
+        assert!(PREWARM_IDLE_TIMEOUT <= IDLE_TIMEOUT);
+        assert_eq!(MAX_WARM, 4);
+    }
+
+    #[test]
+    fn a_prewarm_never_pushes_anything_out() {
+        use crate::runs::mem_pressure::Pressure;
+        assert_eq!(prewarm_admits(0, Pressure::Normal), Ok(()));
+        assert_eq!(prewarm_admits(MAX_WARM - 1, Pressure::Normal), Ok(()));
+        assert_eq!(prewarm_admits(MAX_WARM, Pressure::Normal), Err("pool_full"));
+        assert_eq!(prewarm_admits(0, Pressure::Warn), Err("memory_pressure"));
+        assert_eq!(
+            prewarm_admits(0, Pressure::Critical),
+            Err("memory_pressure")
+        );
+    }
+
+    #[test]
+    fn a_prewarm_parks_only_where_there_is_room() {
+        // A pool that filled up after the prewarm was admitted: the prewarm is
+        // refused instead of evicting another run's warm process.
+        let mut pool = Pool::default();
+        let now = Instant::now();
+        let mut rxs = Vec::new();
+        for i in 0..2 {
+            let (inf, rx) = info(key("m"));
+            rxs.push(rx);
+            pool.park(&format!("r{i}"), inf, now, 2);
+        }
+        let (mut inf, _rx) = info(key("m"));
+        inf.prewarmed = true;
+        let Err(back) = pool.park_if_room("new", inf, now, 2) else {
+            panic!("parked into a full pool");
+        };
+        assert!(back.prewarmed);
+        assert_eq!(pool.entries.len(), 2);
+        assert!(
+            rxs.iter_mut().all(|rx| rx.try_recv().is_err()),
+            "nothing evicted"
+        );
+        // Its own run's entry doesn't count: it is replaced, nothing else goes.
+        let (inf, _rx) = info(key("m"));
+        let (_, replaced) = pool.park_if_room("r0", inf, now, 2).ok().unwrap();
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(pool.entries.len(), 2);
+        // Room left: parked.
+        let mut pool = Pool::default();
+        let (inf, _rx) = info(key("m"));
+        let (_, evicted) = pool.park_if_room("solo", inf, now, 2).ok().unwrap();
+        assert!(evicted.is_empty() && pool.entries.contains_key("solo"));
+    }
+
+    #[tokio::test]
+    async fn release_prewarmed_leaves_a_real_turns_process_alone() {
+        let (inf, mut rx) = info(key("m"));
+        park("warm-test-pre-real", inf);
+        assert!(!release_prewarmed("warm-test-pre-real"));
+        assert!(rx.try_recv().is_err() && is_warm("warm-test-pre-real"));
+        release("warm-test-pre-real");
+
+        let (mut inf, mut rx) = info(key("m"));
+        inf.prewarmed = true;
+        park("warm-test-pre", inf);
+        assert!(release_prewarmed("warm-test-pre"));
+        assert!(matches!(rx.try_recv(), Ok(Ctl::Release(_))));
+        assert!(!is_warm("warm-test-pre"));
+        assert!(!release_prewarmed("warm-test-pre"), "nothing left");
+    }
+
+    #[tokio::test]
+    async fn a_prewarm_keeps_a_reusable_process_and_replaces_a_stale_one() {
+        assert!(!keep_if_reusable("warm-test-keep-none", &key("m"), Some("s")).await);
+
+        let (inf, mut rx) = info(key("opus"));
+        park("warm-test-keep", inf);
+        assert!(keep_if_reusable("warm-test-keep", &key("opus"), Some("s")).await);
+        assert!(
+            rx.try_recv().is_err() && is_warm("warm-test-keep"),
+            "kept as is"
+        );
+
+        // Config changed since: released (and waited for) now.
+        let drain = tokio::spawn(async move {
+            let Some(Ctl::Release(Some(done))) = rx.recv().await else {
+                panic!("expected a release")
+            };
+            done.send(()).unwrap();
+        });
+        assert!(!keep_if_reusable("warm-test-keep", &key("sonnet"), Some("s")).await);
+        assert!(!is_warm("warm-test-keep"));
+        drain.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_borrow_says_whether_the_process_was_prewarmed() {
+        let (mut inf, mut rx) = info(key("opus"));
+        inf.prewarmed = true;
+        park("warm-test-pre-lend", inf);
+        let drain = tokio::spawn(async move {
+            let Some(Ctl::Lend(reply)) = rx.recv().await else {
+                panic!("expected a lend")
+            };
+            let child = tokio::process::Command::new("true")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let handles = RunHandles {
+                generation: 1,
+                pgid: None,
+                child,
+                stdin: None,
+                session_id: std::sync::Arc::new(tokio::sync::Mutex::new(Some("s".into()))),
+                log_buf: std::sync::Arc::new(tokio::sync::Mutex::new(String::new())),
+                broker_run: None,
+                ssh_access: None,
+                proc: None,
+                ctl: None,
+            };
+            let (go, _go_rx) = oneshot::channel();
+            // The drain doesn't know; the pool entry does.
+            let _ = reply.send(Lent {
+                handles,
+                go,
+                prewarmed: false,
+            });
+        });
+        let lent = borrow("warm-test-pre-lend", &key("opus"), Some("s"))
+            .await
+            .expect("lent");
+        assert!(lent.prewarmed);
+        drain.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_resume_waits_for_a_prewarm_and_a_prewarm_never_waits() {
+        let run = "warm-test-gate";
+        let held = try_launch_gate(run).expect("free");
+        assert!(try_launch_gate(run).is_none(), "one prewarm at a time");
+        let started = Instant::now();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(held);
+        });
+        let resume = launch_gate(run)
+            .await
+            .expect("got it once the prewarm let go");
+        assert!(started.elapsed() >= Duration::from_millis(90));
+        assert!(
+            try_launch_gate(run).is_none(),
+            "no prewarm while a resume holds it"
+        );
+        drop(resume);
+        assert!(try_launch_gate(run).is_some());
+        release.await.unwrap();
     }
 
     #[test]

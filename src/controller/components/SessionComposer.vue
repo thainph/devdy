@@ -143,12 +143,18 @@ const emit = defineEmits<{
   /** The prompt field gained / lost focus (the session folds its strips meanwhile). */
   focusChange: [focused: boolean]
   'set-engine': [engine: string | null]
+  /** Whether the draft holds something, once the user has typed in this run
+   * (not for a draft restored from storage): drives the prewarm. */
+  draftChange: [hasDraft: boolean]
 }>()
 
 const MENTION_LIMIT = 50
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 const text = ref('')
+// The user typed or attached something in this run's draft (a restored
+// draft alone asks nothing).
+const typedHere = ref(false)
 // Where the caret was when the textarea lost focus (tapping the saved prompt
 // picker blurs it), so an inserted prompt lands there.
 let lastCaret: number | null = null
@@ -178,6 +184,7 @@ watch(
   () => props.draftKey,
   (key) => {
     text.value = readDraft(key)
+    typedHere.value = false
     lastCaret = null
     nextTick(autoResize)
     // Prompts are edited on the desktop: refresh whenever a session opens.
@@ -420,6 +427,8 @@ let fileSeq = 0
 
 function pushPendingImage(mime: string, data: string): void {
   pendingImages.value.push({ id: `img-${imageSeq++}`, mime, data, url: `data:${mime};base64,${data}` })
+  // An attachment is a draft too (as on the desktop): it prewarms.
+  typedHere.value = true
 }
 
 function addImageFile(file: File | null): void {
@@ -474,6 +483,7 @@ function addAttachedFile(file: File): void {
       data_base64: url.slice(comma + 1),
     })
     pendingFiles.value.push({ id, name: file.name, path: file.name })
+    typedHere.value = true
   }
   reader.readAsDataURL(file)
 }
@@ -646,7 +656,8 @@ function selectMention(path: string): void {
   })
 }
 
-function onInput(): void {
+function onInput(e?: Event): void {
+  if (e?.type === 'input') typedHere.value = true
   detectMention()
   detectSlash()
 }
@@ -660,6 +671,9 @@ const sendLabel = computed(() => {
 const hasContent = computed(
   () => !!text.value.trim() || pendingImages.value.length > 0 || pendingFiles.value.length > 0,
 )
+watch([hasContent, typedHere], ([has, typed]) => {
+  if (typed) emit('draftChange', has)
+})
 
 const primaryDisabled = computed(() => {
   // B6: `disabled` (disconnected) no longer blocks the button — the message

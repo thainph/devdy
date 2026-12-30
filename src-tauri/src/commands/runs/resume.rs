@@ -237,6 +237,7 @@ pub(crate) async fn resume_run_with(
     override_budget: Option<bool>,
     stamp_activity: bool,
 ) -> Result<(), String> {
+    crate::runs::turn_timing::begin(&run_id, "resume");
     let prior = sqlx::query_as::<_, (String, Option<String>)>(
         "SELECT status, finished_at FROM runs WHERE id = ?",
     )
@@ -256,9 +257,13 @@ pub(crate) async fn resume_run_with(
         run_id.clone(),
         permission_mode_override,
         override_budget,
-        stamp_activity,
+        Launch::Turn { stamp_activity },
     )
-    .await;
+    .await
+    .map(|_| ());
+    if result.is_err() {
+        crate::runs::turn_timing::abandon(&run_id);
+    }
     if result.is_ok() && was_interrupted {
         // Its next message (recovery's, or the user's) carries what its
         // workers did meanwhile.
@@ -266,6 +271,94 @@ pub(crate) async fn resume_run_with(
         crate::runs::recovery::notify_changed(&app);
     }
     result
+}
+
+/// Start the process `run_id`'s next resume will use while the user is still
+/// typing its follow-up, and park it warm: the engine boot and every MCP /
+/// claude.ai connector handshake then overlap the typing, and the send's
+/// resume borrows it (same [`WarmKey`](crate::runs::warm::WarmKey), so only
+/// when nothing changed in between — otherwise it is released and the send
+/// starts cold, as before).
+///
+/// `permission_mode_override` must be what the send will resume with (the
+/// composer's mode); the model, account, MCP servers… are resolved exactly as
+/// the resume resolves them. Best-effort and quiet: every reason not to
+/// prewarm (live, launching, already warm, budget block, full pool, memory
+/// pressure, no session to resume…) is an `Ok` skip code; only a failed
+/// spawn is an error. The process runs no turn, and until it is borrowed its
+/// broker registration serves MCP server credentials only (see
+/// `BrokerRunCtx::mcp_only`). Its SessionStart hooks run now, not at the send.
+#[tauri::command]
+pub async fn prewarm_run(
+    app: AppHandle,
+    run_id: String,
+    permission_mode_override: Option<String>,
+) -> Result<String, String> {
+    prewarm_run_inner(&app, &run_id, permission_mode_override)
+        .await
+        .map(str::to_string)
+}
+
+/// Core of [`prewarm_run`] (desktop composer and Remote Control).
+pub(crate) async fn prewarm_run_inner(
+    app: &AppHandle,
+    run_id: &str,
+    permission_mode_override: Option<String>,
+) -> Result<&'static str, String> {
+    let started = std::time::Instant::now();
+    let launched = resume_run_body(
+        app.clone(),
+        app.state::<Db>(),
+        app.state::<RunRegistry>(),
+        run_id.to_string(),
+        permission_mode_override,
+        Some(false),
+        Launch::Prewarm,
+    )
+    .await;
+    let outcome = match &launched {
+        Ok(Launched::Prewarmed) => "prewarmed",
+        Ok(Launched::Skipped(why)) => why,
+        Ok(Launched::Turn) => "turn",
+        Err(_) => "error",
+    };
+    tracing::debug!(
+        event = "prewarm_run",
+        run_id,
+        outcome,
+        ms = started.elapsed().as_millis() as u64
+    );
+    launched.map(|_| outcome)
+}
+
+/// Let go of `run_id`'s prewarmed process if it never ran a turn (the draft
+/// was cleared, or the user left the run). A process kept warm after a real
+/// turn is left alone. Returns whether one was released.
+#[tauri::command]
+pub async fn release_prewarm(run_id: String) -> Result<bool, String> {
+    Ok(crate::runs::warm::release_prewarmed(&run_id))
+}
+
+/// What [`resume_run_body`] launches the run's process for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Launch {
+    /// A turn (the caller sends its prompt next). `stamp_activity`: see
+    /// [`resume_run_with`].
+    Turn { stamp_activity: bool },
+    /// No turn: spawn the process the next resume would, and park it warm for
+    /// that resume to borrow (see `runs::warm`, [`prewarm_run`]).
+    Prewarm,
+}
+
+/// What [`resume_run_body`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Launched {
+    /// The run is live for a turn.
+    Turn,
+    /// A process is parked for the next turn.
+    Prewarmed,
+    /// No prewarm, and why (a short code, for the debug log / the caller).
+    Skipped(&'static str),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -276,9 +369,37 @@ pub(super) async fn resume_run_body(
     run_id: String,
     permission_mode_override: Option<String>,
     override_budget: Option<bool>,
-    stamp_activity: bool,
-) -> Result<(), String> {
+    launch_for: Launch,
+) -> Result<Launched, String> {
     use sqlx::Row;
+
+    let prewarm = launch_for == Launch::Prewarm;
+    let stamp_activity = matches!(
+        launch_for,
+        Launch::Turn {
+            stamp_activity: true
+        }
+    );
+    // A resume waits for a prewarm of this run that is under way, then borrows
+    // what it parked; a prewarm never waits (see `warm::GATES`). Held to the end.
+    let _launch_gate = if prewarm {
+        match crate::runs::warm::try_launch_gate(&run_id) {
+            Some(g) => Some(g),
+            None => return Ok(Launched::Skipped("launching")),
+        }
+    } else {
+        crate::runs::warm::launch_gate(&run_id).await
+    };
+    // Never in a full pool or under memory pressure (a process this run
+    // already has parked is judged once its config is known, below).
+    if prewarm && !crate::runs::warm::is_warm(&run_id) {
+        if let Err(why) = crate::runs::warm::prewarm_admits(
+            crate::runs::warm::count(),
+            crate::runs::mem_pressure::current(),
+        ) {
+            return Ok(Launched::Skipped(why));
+        }
+    }
 
     // Every resume path (desktop, Remote Control, a conductor's session_send):
     // a session working on a todo that moved to another project stops here.
@@ -328,32 +449,51 @@ pub(super) async fn resume_run_body(
 
     // Same budget guardrail as start_run — resuming a finished run starts a new
     // turn and consumes tokens, so it must be gated too. Checked against the
-    // account the resume will actually run under.
-    crate::commands::stats::enforce_budget(
+    // account the resume will actually run under. A prewarm never overrides
+    // it: a run the user would first have to confirm the budget for is not
+    // prewarmed at all.
+    let budget = crate::commands::stats::enforce_budget(
         db.inner(),
         &engine,
         claude_account
             .as_ref()
             .map(|a| a.id.as_str())
             .or(codex_account.as_ref().map(|a| a.id.as_str())),
-        override_budget.unwrap_or(false),
+        override_budget.unwrap_or(false) && !prewarm,
     )
-    .await?;
+    .await;
+    match budget {
+        Err(_) if prewarm => return Ok(Launched::Skipped("budget")),
+        other => other?,
+    }
+    crate::runs::turn_timing::phase(&run_id, "budget_checked");
 
     if engine != "claude" && engine != "codex" {
         return Err("Only Claude and Codex runs can be resumed".to_string());
     }
     if status == "running" {
+        if prewarm {
+            return Ok(Launched::Skipped("running"));
+        }
         return Err("Run is already active".to_string());
     }
-    let session_id = session_id
-        .ok_or_else(|| "This run has no captured session id — cannot resume".to_string())?;
+    let Some(session_id) = session_id else {
+        if prewarm {
+            return Ok(Launched::Skipped("no_session"));
+        }
+        return Err("This run has no captured session id — cannot resume".to_string());
+    };
 
     // Refuse if the run is live or another launch of it is under way, before any
     // per-run resource keyed by its id is set up (see `start_run_inner`).
-    let claim = crate::runs::claim_run(registry.inner(), &run_id)
-        .await
-        .ok_or_else(|| format!("{RUN_ALREADY_ACTIVE} (another launch of it is under way)"))?;
+    let Some(claim) = crate::runs::claim_run(registry.inner(), &run_id).await else {
+        if prewarm {
+            return Ok(Launched::Skipped("launching"));
+        }
+        return Err(format!(
+            "{RUN_ALREADY_ACTIVE} (another launch of it is under way)"
+        ));
+    };
 
     // A resumed top-level run is (or becomes) a conductor: re-inject its
     // `conductor` MCP server + framing on BOTH engines — neither the Claude SDK
@@ -441,6 +581,12 @@ pub(super) async fn resume_run_body(
         .await?;
         (mirrored.is_some(), mirrored)
     };
+    crate::runs::turn_timing::phase(&run_id, "transcript_ready");
+    // A prewarmed process resumes the session it is parked for: a fresh one
+    // (no transcript) is started by the turn itself, as before.
+    if prewarm && !transcript_available {
+        return Ok(Launched::Skipped("fresh_session"));
+    }
     // A fresh session (engine switched, or the transcript was cleaned up) starts
     // without the earlier turns; point it at this run's log so it can catch up —
     // the same "read the previous conversation" idea as the composer's handoff.
@@ -453,8 +599,10 @@ pub(super) async fn resume_run_body(
     }
     // The resumed CLI appends to the copy inside the resolved profile; point the
     // run at it so transcript readers follow the live file, not the old one.
+    // (Left to the turn's own resume when prewarming: nothing writes it before.)
     if let Some(path) = mirrored_transcript
         .as_ref()
+        .filter(|_| !prewarm)
         .map(|p| p.to_string_lossy().into_owned())
         .filter(|p| transcript_path.as_deref() != Some(p.as_str()))
     {
@@ -543,12 +691,14 @@ pub(super) async fn resume_run_body(
     let connectors =
         crate::commands::claude_connectors::run_connectors(db.inner(), &project_id, strict_mcp)
             .await;
-    if connectors.is_none() {
+    // Notices and refreshes belong to the turn (its own resume does them).
+    if connectors.is_none() && !prewarm {
         crate::commands::claude_connectors::on_run_without(&app, db.inner(), &run_id).await;
     }
-    if strict_mcp {
+    if strict_mcp && !prewarm {
         crate::commands::claude_connectors::refresh_if_stale(&app, db.inner());
     }
+    crate::runs::turn_timing::phase(&run_id, "mcp_resolved");
     let account_context =
         crate::runs::broker::token::build_account_context(db.inner(), &project_id, Some(&run_id))
             .await;
@@ -580,15 +730,40 @@ pub(super) async fn resume_run_body(
         &project_id,
     )
     .await;
+    crate::runs::turn_timing::phase(&run_id, "warm_key_ready");
+    if prewarm {
+        let Some(key) = warm_key.as_ref() else {
+            // It could never be borrowed.
+            return Ok(Launched::Skipped("no_warm_key"));
+        };
+        // The run already has a process the send can borrow: nothing to do.
+        // One it couldn't (its config changed since) is replaced now rather
+        // than released at the send.
+        if crate::runs::warm::keep_if_reusable(&run_id, key, Some(&session_id)).await {
+            return Ok(Launched::Skipped("already_warm"));
+        }
+    }
 
     // The run's previous turn may have left its process warm (see `runs::warm`):
     // with the very same config and session, the follow-up runs on it instead of
     // a cold start. Anything else releases it first.
-    if let (true, Some(key)) = (transcript_available, warm_key.as_ref()) {
+    if let (true, Some(key), false) = (transcript_available, warm_key.as_ref(), prewarm) {
         if let Some(lent) = crate::runs::warm::borrow(&run_id, key, Some(&session_id)).await {
+            crate::runs::turn_timing::path(
+                &run_id,
+                if lent.prewarmed { "prewarmed" } else { "warm" },
+            );
             let generation = crate::runs::next_generation();
             let mut handles = lent.handles;
             handles.generation = generation;
+            if lent.prewarmed {
+                // Its first turn: the log notes the resume boundary as a cold
+                // resume's does.
+                handles.log_buf.lock().await.push_str(&format!(
+                    "[stderr] --- resumed session {} at {} ---\n",
+                    session_id, started_at
+                ));
+            }
             // Registered with the credential broker only while it runs a turn
             // (see `warm::borrow`). Without the broker this turn can't be
             // served: let the process go (killed with its group) and fail as a
@@ -601,14 +776,20 @@ pub(super) async fn resume_run_body(
                 let _ = lent.go.send(None);
                 return Err("credential broker not initialized".to_string());
             };
-            handles.broker_run = Some(BrokerRunGuard::register(
-                runs,
-                run_id.clone(),
-                BrokerRunCtx {
-                    cwd: Some(run_cwd.clone()),
-                    project_id: Some(project_id.clone()),
-                },
-            ));
+            let ctx = BrokerRunCtx {
+                cwd: Some(run_cwd.clone()),
+                project_id: Some(project_id.clone()),
+                mcp_only: false,
+                reg_id: 0,
+            };
+            match &mut handles.broker_run {
+                // A prewarmed process's MCP-only registration becomes the
+                // turn's full one in place (it is never missing in between).
+                Some(guard) => guard.set_ctx(ctx),
+                None => {
+                    handles.broker_run = Some(BrokerRunGuard::register(runs, run_id.clone(), ctx));
+                }
+            }
             let mark = async {
                 bind_account(
                     sqlx::query(&mark_running).bind(&model),
@@ -637,10 +818,13 @@ pub(super) async fn resume_run_body(
             if stamp_activity {
                 crate::remote::live_lists::emit_runs_changed(&app);
             }
-            return registered.map(|_| ());
+            return registered.map(|_| Launched::Turn);
         }
     }
-    crate::runs::warm::release(&run_id);
+    if !prewarm {
+        crate::runs::warm::release(&run_id);
+        crate::runs::turn_timing::path(&run_id, "cold");
+    }
 
     let mut cmd = launch.command();
     cmd.current_dir(&run_cwd);
@@ -651,8 +835,27 @@ pub(super) async fn resume_run_body(
     apply_mcp_tool_timeout(&mut cmd);
     // Wire the broker + shims for both Claude and Codex resumes so resumed
     // sessions get the same per-project credential treatment as fresh runs.
-    let (broker, ssh_access) =
+    let (mut broker, ssh_access) =
         wire_broker(&app, db.inner(), &mut cmd, &run_id, &project_id, &run_cwd).await?;
+    // A prewarmed process is wired exactly like the turn's (same env), but
+    // registered MCP-only before it exists: its MCP servers (launcher-wrapped
+    // stdio env, headers helpers, the conductor's bearer) get their
+    // credentials so they connect while the user types, and every other
+    // broker request (gh, git, aws, az, terraform…) is denied until the
+    // resume that borrows it makes the registration full for its turn. It
+    // lives in the parked handles, so releasing the process removes it. One
+    // with transparent SSH could never be parked (see `can_keep_warm`).
+    if prewarm {
+        if ssh_access.is_some() {
+            return Ok(Launched::Skipped("ssh_access"));
+        }
+        broker.set_ctx(BrokerRunCtx {
+            cwd: Some(run_cwd.clone()),
+            project_id: Some(project_id.clone()),
+            mcp_only: true,
+            reg_id: 0,
+        });
+    }
     let broker_run: Option<BrokerRunGuard> = Some(broker);
     if engine == "codex" {
         cmd.env("DEVDY_PERMISSION_MODE", &permission_mode);
@@ -734,6 +937,7 @@ pub(super) async fn resume_run_body(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn sidecar ({}): {}", node_bin, e))?;
+    crate::runs::turn_timing::phase(&run_id, "spawned");
 
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
@@ -743,6 +947,94 @@ pub(super) async fn resume_run_body(
 
     let session_id_state = Arc::new(TokioMutex::new(Some(session_id.clone())));
     let log_buf = Arc::new(TokioMutex::new(String::new()));
+
+    if prewarm {
+        let Some(key) = warm_key else {
+            unreachable!("checked above");
+        };
+        let generation = crate::runs::next_generation();
+        let (ctl, ctl_rx) = crate::runs::control_channel();
+        let input = stdin_handle.map(|w| {
+            SidecarInput::spawn(
+                w,
+                input_stall_hook(&app, &run_id, registry.inner(), &log_path),
+            )
+        });
+        // Bring the session up now, without a prompt (the Claude sidecar starts
+        // its query on an empty input; the Codex one brings its thread up at
+        // spawn anyway and ignores the line).
+        if let Some(Err(e)) = input
+            .as_ref()
+            .map(|i| i.queue(format!("{}\n", serde_json::json!({ "type": "prewarm" }))))
+        {
+            abort_spawned(&mut child);
+            return Err(e);
+        }
+        // Cancelled (or deleted) while it was being set up: no process for it.
+        if claim.cancelled() {
+            abort_spawned(&mut child);
+            return Ok(Launched::Skipped("cancelled"));
+        }
+        // Parked before the gate opens: a resume waiting on it finds it. Never
+        // into a pool that filled up since the prewarm was admitted (it would
+        // evict another run's warm process): then it is let go at once.
+        let (warm_tx, warm_rx) = tokio::sync::mpsc::unbounded_channel();
+        let Some(token) = crate::runs::warm::park_prewarmed(
+            &run_id,
+            crate::runs::warm::ParkInfo {
+                key: key.clone(),
+                session_id: Some(session_id.clone()),
+                pgid: child.id(),
+                ctl: warm_tx,
+                leases: launch.leases(),
+                prewarmed: true,
+            },
+        ) else {
+            abort_spawned(&mut child);
+            return Ok(Launched::Skipped("pool_full"));
+        };
+        let handles = RunHandles {
+            generation,
+            proc: crate::procs::track(
+                crate::procs::ProcSpec::new(crate::procs::ProcKind::Run, "Session")
+                    .run(&run_id, &project_id),
+                child.id(),
+            ),
+            pgid: child.id(),
+            child,
+            stdin: input,
+            session_id: session_id_state.clone(),
+            log_buf: log_buf.clone(),
+            broker_run,
+            ssh_access: None,
+            ctl: Some(ctl),
+        };
+        crate::runs::warm::set_spawn_key(generation, key);
+        crate::runs::warm::set_spawn_leases(generation, launch.leases());
+        tokio::spawn(crate::runs::sidecar::drain_prewarmed(
+            app,
+            run_id.clone(),
+            run_cwd,
+            stdout,
+            stderr,
+            db.inner().clone(),
+            registry.inner().clone(),
+            session_id_state,
+            log_buf,
+            log_path,
+            generation,
+            ctl_rx,
+            crate::runs::sidecar::Prewarmed {
+                handles,
+                token,
+                ctl_rx: warm_rx,
+                account_id: account_id.clone(),
+            },
+        ));
+        drop(claim);
+        tracing::debug!(event = "warm_sidecar_prewarmed", run_id);
+        return Ok(Launched::Prewarmed);
+    }
 
     // Seed the buffer with a resume marker so the persisted log notes the resume
     // boundary between the original conversation and the new turns. The actual
@@ -811,11 +1103,12 @@ pub(super) async fn resume_run_body(
         mark,
     )
     .await?;
+    crate::runs::turn_timing::phase(&run_id, "registered");
     if stamp_activity {
         crate::remote::live_lists::emit_runs_changed(&app);
     }
     if !registered {
-        return Ok(());
+        return Ok(Launched::Turn);
     }
 
     let db_pool = db.inner().clone();
@@ -841,7 +1134,7 @@ pub(super) async fn resume_run_body(
         ctl_rx,
     ));
 
-    Ok(())
+    Ok(Launched::Turn)
 }
 
 #[cfg(test)]

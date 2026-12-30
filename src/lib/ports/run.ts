@@ -106,6 +106,12 @@ export interface RunSource extends RunDataSource {
   allowAlways(req: PermissionRequest): boolean
   /** Send a turn with attachments (a new session when there is no run yet). */
   sendTurn(turn: RunTurnInput): Promise<boolean>
+  /** Start `runId`'s process ahead of the send while its follow-up is typed,
+   * with the selection's permission mode (see `composerPrewarm.ts`); absent,
+   * or a no-op, where the backend can't. */
+  prewarm?(runId: string): void
+  /** Let go of `runId`'s prewarmed process (draft cleared, run left). */
+  releasePrewarm?(runId: string): void
 }
 
 // Re-exported for containers that answer prompts through the port.

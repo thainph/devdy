@@ -218,6 +218,40 @@ const tests = {
     assert.equal(o.settings.includeCoAuthoredBy, false)
   },
 
+  // Prewarm: the session starts with no prompt (the CLI boots and connects its
+  // servers while the user types); the next prompt is its first user turn, run
+  // with what the session was started with. A second prewarm is ignored.
+  async 'prewarm starts the session before its first prompt'() {
+    let started = false
+    let initBeforePrompt = false
+    let prompted = false
+    const { messages, code } = await runSidecar('permission', (msg, ctl) => {
+      if (msg.type === '_devdy_ready') ctl.send({ type: 'prewarm' })
+      if (msg.type === '_devdy_stderr' && msg.text === 'mock: query started') {
+        if (started) throw new Error('query started twice')
+        started = true
+        ctl.send({ type: 'prewarm' })
+        setTimeout(() => {
+          prompted = true
+          ctl.send({ type: 'prompt', text: 'typed meanwhile', options: { permissionMode: 'bypassPermissions' } })
+        }, 150)
+      }
+      if (msg.type === 'system' && msg.subtype === 'init' && !prompted) initBeforePrompt = true
+      if (msg.type === '_devdy_permission_request') {
+        ctl.send({ type: 'permission_response', requestId: msg.requestId, decision: 'allow' })
+        ctl.closeInput()
+      }
+    }, 10_000, { MOCK_ANNOUNCE_START: '1', DEVDY_RESUME_SESSION: 'sess-prewarm', DEVDY_PERMISSION_MODE: 'default' })
+    assert.ok(started, 'the session started on prewarm')
+    assert.equal(initBeforePrompt, false, 'no turn before the prompt')
+    const init = messages.find((m) => m.type === 'system' && m.subtype === 'init')
+    assert.equal(init.mock_prompt, 'typed meanwhile', 'the prompt is the first user turn')
+    assert.equal(init.mock_options.resume, 'sess-prewarm')
+    assert.equal(init.mock_options.permissionMode, 'default', 'the session keeps the options it started with')
+    assert.equal(of(messages, 'result')[0].mock_behavior, 'allow')
+    assert.equal(code, 0)
+  },
+
   // Devdy keeps a finished turn's sidecar warm: the session must stay up after a
   // result and run a later prompt as the next turn, until stdin closes.
   async 'a finished turn stays up; a follow-up prompt runs as the next turn'() {

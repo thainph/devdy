@@ -32,6 +32,8 @@ import {
   hostHas,
   listProjectFilesCmd,
   newSessionCmd,
+  prewarmRunCmd,
+  releasePrewarmCmd,
   requestHistoryCmd,
   respondPermissionCmd,
   runPromptIndexCmd,
@@ -422,6 +424,12 @@ export function createRunSource(
     allowAlways: (req) => webAllowAlways(req, has('remember')),
     send: (turn: RunTurn) => sendTurn({ ...turn, attachments: [] }),
     sendTurn,
+    prewarm(id: string) {
+      if (has('prewarm')) session.send(prewarmRunCmd(id, selection.value.permissionMode || null))
+    },
+    releasePrewarm(id: string) {
+      if (has('prewarm')) session.send(releasePrewarmCmd(id))
+    },
     cancel() {
       const id = runId.value
       if (id && !session.send(cancelRunCmd(id))) notice(t('controller.app.notConnected'))

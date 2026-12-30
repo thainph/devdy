@@ -577,6 +577,24 @@ export const useRunsStore = defineStore('runs', () => {
     touchRun(run_id)
   }
 
+  /**
+   * Start the process a finished run's next resume will use and park it, while
+   * the user is still typing its follow-up (see `composerPrewarm.ts`). Pass the
+   * permission mode the send will resume with. Resolves with what the backend
+   * did (`prewarmed`, or why not: `already_warm`, `budget`, `pool_full`…).
+   */
+  async function prewarmRun(run_id: string, permission_mode_override?: string): Promise<string> {
+    return invoke<string>('prewarm_run', {
+      runId: run_id,
+      permissionModeOverride: permission_mode_override ?? null,
+    })
+  }
+
+  /** Let go of a run's prewarmed process that never ran a turn. */
+  async function releasePrewarm(run_id: string): Promise<boolean> {
+    return invoke<boolean>('release_prewarm', { runId: run_id })
+  }
+
   async function listProjectFiles(project_path: string): Promise<ProjectEntry[]> {
     return invoke<ProjectEntry[]>('list_project_files', { projectPath: project_path })
   }
@@ -767,7 +785,7 @@ export const useRunsStore = defineStore('runs', () => {
   return {
     runs, loading, loadedProjectId, runMeta, orderStale,
     fetchRuns, sortRuns, refreshMeta, ensureConductorMeta, fetchIssue, fetchPr,
-    startRun, rerunRun, refetchRun, cancelRun, resumeRun,
+    startRun, rerunRun, refetchRun, cancelRun, resumeRun, prewarmRun, releasePrewarm,
     getRunLog, getRunLogRevision, getRunLogPage, getRunLogForward, attachRunLog, appendRunLogLine, getRunLogPath, getRunToolRecords, getRunBashRecords, getRunToolResult, getRunUserRecords, readRunInput,
     respondPermission, listPendingPermissions, listLiveRuns, sendUserMessage, endRunInput,
     listProjectFiles, readProjectFile, writeProjectFile, listDir,

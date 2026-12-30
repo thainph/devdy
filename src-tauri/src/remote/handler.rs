@@ -705,6 +705,7 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         "close_run" => handle_close_run(ctx, &cmd).await,
         "list_pending" => handle_list_pending(ctx, &cmd).await,
         "run_seen" => handle_run_seen(ctx, &cmd).await,
+        "prewarm_run" | "release_prewarm" => handle_prewarm(ctx, &cmd).await,
         "read_project_file" => crate::remote::files::handle(ctx, &cmd).await,
         "run_upload_file" => crate::remote::uploads::handle(ctx, &cmd).await,
         "run_tool_result" => crate::remote::tool_result::handle(ctx, &cmd).await,
@@ -1647,6 +1648,37 @@ async fn handle_run_seen(ctx: &HandlerCtx, cmd: &CmdPayload) {
     // Gate 0 already proved the run exists and is in scope.
     mark_seen(ctx, &run_id).await;
     accept(ctx, action, Some(&run_id), None).await;
+}
+
+/// `prewarm_run` / `release_prewarm` ([`crate::remote::protocol::FEATURE_PREWARM`]):
+/// the composer's prewarm while a follow-up is typed, exactly as the desktop
+/// asks for it (`commands::runs::prewarm_run`), with the mode the turn will
+/// resume with. Gate 0 already proved the run exists and is in scope. Always
+/// accepted unless malformed: whether a process was started is the Host's
+/// call and nothing the Controller acts on (a skip is not a failure).
+async fn handle_prewarm(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let action = cmd.action.as_str();
+    let Some(run_id) = cmd.run_id.clone().filter(|r| !r.trim().is_empty()) else {
+        reject(ctx, action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        return;
+    };
+    if action == "release_prewarm" {
+        crate::runs::warm::release_prewarmed(&run_id);
+    } else {
+        let mode = cmd.permission_mode.clone().filter(|s| !s.trim().is_empty());
+        // Ran off the handler: the resolution and spawn take a moment, and the
+        // ack doesn't wait for them.
+        let app = ctx.app.clone();
+        let id = run_id.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = crate::commands::runs::prewarm_run_inner(&app, &id, mode).await {
+                tracing::debug!(event = "remote_prewarm_failed", error = %e);
+            }
+        });
+    }
+    accept(ctx, action, Some(&run_id), None).await;
+    command_ack(ctx, cmd, true, None).await;
 }
 
 /// Close a run: stop streaming its transcript to save the phone's bandwidth.

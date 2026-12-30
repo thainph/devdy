@@ -274,7 +274,96 @@ pub async fn drain_sidecar(
     // handles, never those of a newer turn of the same run.
     generation: u64,
     // The receiving end of `RunHandles::ctl` (see `runs::RunCtl`).
+    ctl_rx: crate::runs::RunCtlRx,
+) {
+    drain_with(
+        app,
+        run_id,
+        cwd,
+        stdout,
+        stderr,
+        db_pool,
+        registry,
+        session_id_arc,
+        log_buf,
+        log_path,
+        merge_existing_log,
+        generation,
+        ctl_rx,
+        None,
+    )
+    .await
+}
+
+/// A process spawned ahead of its run's next turn and parked in the warm pool
+/// as `token` before any turn ran on it (prewarm, see `runs::warm`). Its drain
+/// starts parked, with these handles and this control channel.
+pub struct Prewarmed {
+    pub handles: crate::runs::RunHandles,
+    pub token: u64,
+    pub ctl_rx: tokio::sync::mpsc::UnboundedReceiver<crate::runs::warm::Ctl>,
+    /// The account (of the run's engine) it was spawned on. The run's row
+    /// still names the previous turn's until the borrowing resume marks it
+    /// running, so the drain must not read it from there.
+    pub account_id: Option<String>,
+}
+
+/// [`drain_sidecar`] for a prewarmed process: waits parked for the resume that
+/// borrows it (or lets it go), then drains its turns like any resumed run's.
+/// The lines a fresh process sends before its first turn (`_devdy_ready`, the
+/// Codex sidecar's `system.init`) are held and handled when that turn begins,
+/// so they are logged and shown with it.
+#[allow(clippy::too_many_arguments)]
+pub async fn drain_prewarmed(
+    app: AppHandle,
+    run_id: String,
+    cwd: String,
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+    db_pool: sqlx::SqlitePool,
+    registry: RunRegistry,
+    session_id_arc: Arc<TokioMutex<Option<String>>>,
+    log_buf: Arc<TokioMutex<String>>,
+    log_path: PathBuf,
+    generation: u64,
+    ctl_rx: crate::runs::RunCtlRx,
+    prewarmed: Prewarmed,
+) {
+    drain_with(
+        app,
+        run_id,
+        cwd,
+        stdout,
+        stderr,
+        db_pool,
+        registry,
+        session_id_arc,
+        log_buf,
+        log_path,
+        true,
+        generation,
+        ctl_rx,
+        Some(prewarmed),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drain_with(
+    app: AppHandle,
+    run_id: String,
+    cwd: String,
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+    db_pool: sqlx::SqlitePool,
+    registry: RunRegistry,
+    session_id_arc: Arc<TokioMutex<Option<String>>>,
+    log_buf: Arc<TokioMutex<String>>,
+    log_path: PathBuf,
+    merge_existing_log: bool,
+    generation: u64,
     mut ctl_rx: crate::runs::RunCtlRx,
+    prewarm: Option<Prewarmed>,
 ) {
     // Raw bytes, decoded lossily per line: one invalid UTF-8 byte must not read
     // as EOF and end the run.
@@ -290,8 +379,12 @@ pub async fn drain_sidecar(
     let mut ctl_done = false;
     // The sidecar's process group, kept here: cancel/resume replace the
     // registry entry, but the notices below are about THIS spawn.
-    let pgid = crate::runs::own_handles(&mut *registry.lock().await, &run_id, generation)
-        .and_then(|h| h.pgid);
+    // A prewarmed process is not registered yet: its handles are at hand.
+    let pgid = match &prewarm {
+        Some(p) => p.handles.pgid,
+        None => crate::runs::own_handles(&mut *registry.lock().await, &run_id, generation)
+            .and_then(|h| h.pgid),
+    };
     // Remote Control event tap (see `DrainCtx::remote_bus`).
     let remote_bus = app
         .try_state::<crate::remote::RemoteBus>()
@@ -322,10 +415,10 @@ pub async fn drain_sidecar(
         }
     };
     // The account (of this run's engine) the process runs on.
-    let account_id = if engine == "codex" {
-        codex_account_id
-    } else {
-        claude_account_id
+    let account_id = match &prewarm {
+        Some(p) => p.account_id.clone(),
+        None if engine == "codex" => codex_account_id,
+        None => claude_account_id,
     };
 
     // Which per-account snapshot key this run's live usage writes to, so
@@ -372,6 +465,31 @@ pub async fn drain_sidecar(
         plan_usage_key,
         has_warm_key: warm_key.is_some(),
     };
+
+    // A prewarmed process waits parked for its first turn (see `Prewarmed`).
+    let mut held: Vec<String> = Vec::new();
+    if let Some(p) = prewarm {
+        let next = park_warm(
+            &cx.app,
+            &cx.db_pool,
+            &cx.run_id,
+            p.handles,
+            p.token,
+            p.ctl_rx,
+            stdout_reader.as_mut().expect("stdout open"),
+            &mut stdout_buf,
+            stderr_reader.as_mut().expect("stderr open"),
+            &mut stderr_done,
+            &cx.plan_usage_key,
+            crate::runs::warm::PREWARM_IDLE_TIMEOUT,
+            Some(&mut held),
+        )
+        .await;
+        let Some(next) = next else {
+            return;
+        };
+        st.generation = next;
+    }
 
     loop {
         // A turn of a todo's session is under way (start, resume or follow-up).
@@ -436,6 +554,10 @@ pub async fn drain_sidecar(
             warm_input: None,
             init_pending: st.warm_turn,
         };
+        // What a prewarmed process said before this, its first turn.
+        for l in std::mem::take(&mut held) {
+            let _ = handle_stdout_line(&cx, &mut st, &mut turn, l).await;
+        }
 
         loop {
             // Read before the select: no arm's handler runs until one has won.
@@ -660,6 +782,7 @@ pub async fn drain_sidecar(
                         pgid: handles.pgid,
                         ctl: ctl_tx,
                         leases: engine_leases.clone(),
+                        prewarmed: false,
                     },
                 );
                 Some((handles, token, warm_ctl_rx))
@@ -760,6 +883,8 @@ pub async fn drain_sidecar(
             stderr_reader.as_mut().expect("stderr open"),
             &mut stderr_done,
             &cx.plan_usage_key,
+            crate::runs::warm::IDLE_TIMEOUT,
+            None,
         )
         .await;
         let Some(next) = next else {
@@ -871,6 +996,7 @@ async fn handle_stdout_line(
             turn.drain_close_deadline = None;
             if main_thread {
                 turn.turn_active = true;
+                crate::runs::turn_timing::first_token(&cx.run_id);
             }
             turn.events.push(l);
             if turn.events.is_full() {
@@ -889,6 +1015,12 @@ async fn handle_stdout_line(
     // control lines emit on their own channels, so release the
     // batch first to keep the webview's view in stdout order.
     let is_engine_event = parsed.is_some() && !kind.starts_with("_devdy_");
+    if is_engine_event {
+        crate::runs::turn_timing::first_event(&cx.run_id);
+        if kind == "assistant" {
+            crate::runs::turn_timing::first_token(&cx.run_id);
+        }
+    }
     let is_output_line =
         parsed.is_none() || matches!(kind, "_devdy_log" | "_devdy_stderr" | "_devdy_error");
     if !is_engine_event && !is_output_line {

@@ -150,9 +150,10 @@ use commands::runs::{
     delete_all_runs, delete_run, end_run_input, get_run_bash_records, get_run_log,
     get_run_log_forward, get_run_log_page, get_run_log_path, get_run_log_revision,
     get_run_tool_records, get_run_tool_result, get_run_user_records, list_active_runs,
-    list_live_runs, list_pending_permissions, mark_run_seen, read_run_input, rename_run,
-    reorder_pinned_runs, rerun_run, respond_permission, resume_run, send_user_message,
-    set_run_engine, set_run_model_pin, set_run_pinned, set_run_protected, start_run,
+    list_live_runs, list_pending_permissions, mark_run_seen, prewarm_run, read_run_input,
+    release_prewarm, rename_run, reorder_pinned_runs, rerun_run, respond_permission, resume_run,
+    send_user_message, set_run_engine, set_run_model_pin, set_run_pinned, set_run_protected,
+    start_run,
 };
 use commands::secret_vault::{
     secret_note_copy, secret_note_create, secret_note_delete, secret_note_from_note,
@@ -870,6 +871,8 @@ pub fn run() {
             end_run_input,
             read_run_input,
             resume_run,
+            prewarm_run,
+            release_prewarm,
             commands::recovery::list_interrupted_runs,
             commands::recovery::resume_interrupted_runs,
             commands::recovery::dismiss_interrupted_runs,

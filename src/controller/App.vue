@@ -19,6 +19,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } f
 import { useI18n } from 'vue-i18n'
 import { useMarkdown } from '@/lib/markdown'
 import { remoteContextModel } from '@/lib/remoteContextModel'
+import { ComposerPrewarm } from '@/lib/composerPrewarm'
 import LinkEntryView from './components/LinkEntryView.vue'
 import OtpEntryView from './components/OtpEntryView.vue'
 import SessionView from './components/SessionView.vue'
@@ -108,6 +109,8 @@ import {
   respondPermissionCmd,
   runSeenCmd,
   sendTurnCmd,
+  prewarmRunCmd,
+  releasePrewarmCmd,
   setRunMetaCmd,
   setRunModelPinCmd,
   setRunEngineCmd,
@@ -1396,8 +1399,52 @@ function warnNotSent(): void {
   store.state.notice = t('controller.app.notConnected')
 }
 
+// ── prewarm while typing (host feature `prewarm`) ─────────────────────────────
+// Typing a follow-up to a finished run asks the Host to start its process now,
+// so the send skips the cold start (same timing as the desktop composer:
+// lib/composerPrewarm). Older Hosts lack the feature: nothing is sent.
+const hasPrewarm = computed(() => hostHas(hostFeatures.value, 'prewarm'))
+/** Sends one prewarm command; resolves on the Host's ack, rejects otherwise. */
+function sendPrewarmCmd(cmd: ReturnType<typeof prewarmRunCmd>): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!hasPrewarm.value) return resolve()
+    const sent = conn.value?.sendCommand(cmd, (accepted) => (accepted ? resolve() : reject(new Error('rejected'))))
+    if (!sent) reject(new Error('not sent'))
+  })
+}
+const prewarm = new ComposerPrewarm({
+  prewarm: (id, mode) => sendPrewarmCmd(prewarmRunCmd(id, mode)),
+  release: (id) => sendPrewarmCmd(releasePrewarmCmd(id)),
+  setTimer: (fn, ms) => setTimeout(fn, ms),
+  clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+})
+/** The draft's last reported state (only reported once typed in). */
+let draftHasContent = false
+function updatePrewarm(): void {
+  prewarm.update({
+    runId: runId.value,
+    hasDraft: draftHasContent,
+    resumable: hasPrewarm.value && !running.value,
+    permissionMode: permissionMode.value || null,
+  })
+}
+function onDraftChange(has: boolean): void {
+  draftHasContent = has
+  updatePrewarm()
+}
+watch(runId, (_id, prev) => {
+  draftHasContent = false
+  prewarm.left(prev ?? null)
+})
+watch([running, permissionMode, hasPrewarm], () => {
+  if (draftHasContent) updatePrewarm()
+})
+onBeforeUnmount(() => prewarm.dispose())
+
 function onSend(turn: ComposerTurn): void {
   const id = runId.value
+  // The turn borrows a prewarmed process, if any: it is not released.
+  if (id) prewarm.sent(id)
   if (!id) {
     if (draftProjectId.value) sendNewSession(draftProjectId.value, turn)
     return
@@ -2133,6 +2180,7 @@ watch(shellShown, (shown) => {
     :history-loading="historyLoading"
     :outbox-entries="runOutbox"
     @send="onSend"
+    @draft-change="onDraftChange"
     @cancel="onCancel"
     @stop-attention="onStopAttention"
     @decide="onDecide"

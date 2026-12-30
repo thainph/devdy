@@ -14,9 +14,12 @@
 // MOCK_MCP_STATUS: successive answers of mcpServerStatus() (the last one repeats;
 //   "hang" never answers, "error" fails);
 // MOCK_MCP_STATUS_STRICT overrides it for a strict session.
+// MOCK_ANNOUNCE_START: a `_devdy_stderr` "mock: query started" once query() runs.
 
 export function query({ prompt, options }) {
   const scenario = process.env.MOCK_SCENARIO || 'permission'
+  // MOCK_ANNOUNCE_START: say (on the session's stderr) that the session started.
+  if (process.env.MOCK_ANNOUNCE_START) options.stderr?.('mock: query started')
   const input = prompt[Symbol.asyncIterator]()
 
   async function ask(toolName) {

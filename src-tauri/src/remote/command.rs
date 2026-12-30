@@ -23,12 +23,17 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 180] = [
+pub const ALLOW_LIST: [&str; 182] = [
     "respond_permission",
     "start_run",
     "request_history",
     "cancel_run",
     "send_chat_message",
+    // Start a finished run's process while its follow-up is typed, and let
+    // go of it again (host feature `prewarm`, `commands::runs::prewarm_run`).
+    // Commands, not reads: they spawn / stop processes, so the 30/min cap holds.
+    "prewarm_run",
+    "release_prewarm",
     "set_run_meta",
     // Pin / unpin a run's model (host feature `settings_driven_runs`).
     "set_run_model_pin",
@@ -1761,8 +1766,12 @@ mod tests {
             "send_chat_message",
             "set_run_meta",
             "set_run_model_pin",
+            // Spawn / stop a process: on the command budget.
+            "prewarm_run",
+            "release_prewarm",
         ] {
             assert!(!is_read_only_action(a), "{a} mutates run state");
+            assert!(is_allowed_action(a), "{a} is allow-listed");
         }
     }
 

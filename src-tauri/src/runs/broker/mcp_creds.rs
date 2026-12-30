@@ -32,6 +32,9 @@ use crate::secrets;
 /// `server` value that selects the conductor's loopback MCP server.
 pub const CONDUCTOR_SERVER: &str = "@conductor";
 
+/// Audit note on a request served to a prewarmed (MCP-only) run.
+pub const PREWARM_CONTEXT: &str = "prewarm: mcp-only context";
+
 /// Whether `tool` is served here rather than by the command-policy path.
 pub fn handles(tool: &str) -> bool {
     matches!(tool, "google" | "mcp")
@@ -57,11 +60,13 @@ pub async fn process(
     // Credentials only go to a run that is alive right now, and only for the
     // project that run was started in — the request's own `project_id` is just
     // a claim (any same-user process can send one).
-    match req.run_id.as_deref().and_then(|r| resolver.run_project(r)) {
+    // A prewarmed process (MCP-only registration) counts: its servers connect
+    // before its first turn. Its audit lines say so.
+    let mcp_only = match req.run_id.as_deref().and_then(|r| resolver.mcp_run(r)) {
         None => return deny("no live run for this request"),
-        Some(p) if p != req.project_id => return deny("run does not belong to this project"),
-        Some(_) => {}
-    }
+        Some((p, _)) if p != req.project_id => return deny("run does not belong to this project"),
+        Some((_, only)) => only,
+    };
 
     let resp = match req.tool.as_str() {
         "google" => google_token(req, db).await,
@@ -73,9 +78,16 @@ pub async fn process(
     };
     match resp {
         Ok(r) => {
-            audit::audit_request(run_id, &req.tool, &argv, "allow", None);
+            audit::audit_request(
+                run_id,
+                &req.tool,
+                &argv,
+                "allow",
+                mcp_only.then_some(PREWARM_CONTEXT),
+            );
             r
         }
+        Err(reason) if mcp_only => deny(&format!("{reason} ({PREWARM_CONTEXT})")),
         Err(reason) => deny(&reason),
     }
 }

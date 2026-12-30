@@ -852,6 +852,7 @@ mod switch_default_tests {
                 pgid: None,
                 ctl: tx,
                 leases: Vec::new(),
+                prewarmed: false,
             },
         );
 

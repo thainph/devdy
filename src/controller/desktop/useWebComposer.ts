@@ -24,6 +24,7 @@ import {
   turnMentions,
 } from '@/lib/remoteDesktop/runComposer'
 import { insertAtCaret } from '@/lib/insertAtCaret'
+import { ComposerPrewarm } from '@/lib/composerPrewarm'
 import type { RunMentionItem, RunPendingFile, RunPendingImage } from '@/lib/runViewTypes'
 import type { RunAttachment, RunSource } from '@/lib/ports/run'
 
@@ -83,6 +84,8 @@ export function useWebComposer(opts: {
     restore(key)
     slashOpen.value = false
     mentionOpen.value = false
+    if (prev) prewarm.left(prev)
+    typedHere = false
   })
   watch([text, images, files], () => {
     // Loading a draft is not an edit of it.
@@ -91,7 +94,35 @@ export function useWebComposer(opts: {
       return
     }
     save(opts.draftKey.value)
+    typedHere = true
+    updatePrewarm()
   }, { deep: true })
+
+  // ── prewarm while typing (host feature `prewarm`) ───────────────────────────
+  // As the desktop composer: typing a follow-up to a finished run asks the Host
+  // to start its process now, so the send doesn't wait for the cold start. The
+  // Host decides whether it may; an older Host is never asked.
+  const prewarm = new ComposerPrewarm({
+    prewarm: async (runId) => source.prewarm?.(runId),
+    release: async (runId) => source.releasePrewarm?.(runId),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+  })
+  // Only the user's own edits ask: opening a run with a saved draft does not.
+  let typedHere = false
+  function updatePrewarm(): void {
+    if (!typedHere) return
+    const key = opts.draftKey.value
+    prewarm.update({
+      // A draft key that isn't a run's (`new:<project>`) has nothing to resume.
+      runId: key && !key.startsWith('new:') ? key : null,
+      hasDraft: !!text.value.trim() || images.value.length > 0 || files.value.length > 0,
+      resumable: !source.running.value,
+      permissionMode: source.selection.value.permissionMode || null,
+    })
+  }
+  watch([() => source.selection.value.permissionMode, () => source.running.value], () => updatePrewarm())
+  onBeforeUnmount(() => prewarm.dispose())
 
   // ── attachments ──────────────────────────────────────────────────────────────
 
@@ -280,6 +311,8 @@ export function useWebComposer(opts: {
     const key = opts.draftKey.value
     const sentImages = images.value
     const sentFiles = files.value
+    // The turn borrows a prewarmed process, if any: it is not released.
+    prewarm.sent(key)
     const ok = await source.sendTurn({
       // Attached files go in as their paths on the Host, as the desktop sends them.
       text: composeFilePrompt(text.value.trim(), sentFiles.map((f) => f.path), t('run.attachFileLabel')),
