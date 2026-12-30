@@ -34,6 +34,7 @@ CI does not run it yet.
 
 - `phone.spec.ts` — phone screenshots (link, OTP, inbox, projects, a project's sessions, session, PRs, setting, todo).
 - `phone-tabbar.spec.ts` — the scrolling tab bar, Project → Sessions / Setting and Back, the Setting tab, the lists grouped by project (PR, Todo, Radar) and the session list without filters.
+- `phone-motion.spec.ts` — the phone session view's chat motion with motion on (`reducedMotion: 'no-preference'`): folded tool steps, live entries rising in, the status line, shimmer paused while hidden, the composer, permission sheet and Newest button; asserted on classes / attributes, not screenshots. Under reduced motion (the rest of the suite) the phone renders without motion.
 - `layout.spec.ts` — the 1024px switch keeps one connection; deep links; Back layers.
 - `desktop-app-slack.spec.ts` — the desktop app itself (`index.html`) over a mocked Tauri IPC: the Settings menu, Settings → Slack and Discord, links into Settings, the thread banner's Retry.
 - `pairing.spec.ts` — pairing links at ≥1024px, reconnect re-pulls in both layouts.
