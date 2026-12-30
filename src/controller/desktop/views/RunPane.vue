@@ -1151,8 +1151,10 @@ function nextTurn(): void {
 }
 /** Latest: back to the live tail (leaving a window opened mid-log). */
 function toLatest(): void {
+  // Glide down when the end is already loaded; a jumped window reloads first.
+  const loaded = !source.jumped.value && !source.hasNewer.value
   if (source.jumped.value) source.leaveJump()
-  follow.onLatestClick()
+  follow.onLatestClick(loaded)
 }
 // ⌘/Ctrl+⌥+↑/↓ steps between prompts, as on the desktop.
 function onTurnNavKey(e: KeyboardEvent): void {
@@ -1582,7 +1584,7 @@ function newSession(): void {
         </RunHistoryRail>
       </div>
 
-      <div class="run-main flex-1 min-w-0 flex flex-col overflow-hidden bg-background">
+      <div class="run-main relative flex-1 min-w-0 flex flex-col overflow-hidden bg-background">
         <div class="run-column relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden bg-background">
           <RunTitlebar
             :title="title"
@@ -1597,6 +1599,7 @@ function newSession(): void {
             ref="convRef"
             :entries="logEntries"
             :reset-key="runId"
+            :status-tokens="source.contextTokens.value"
             :running="running"
             :awaiting-input="!!pending"
             :render-text="renderText"
@@ -1628,24 +1631,29 @@ function newSession(): void {
               </p>
             </div>
           </div>
-          <RunLatestButton
-            v-if="runId && (source.jumped.value || follow.awayFromBottom.value || source.hasNewer.value) && source.entries.value.length"
-            @click="toLatest"
-          />
+          <Transition name="motion-pop">
+            <RunLatestButton
+              v-if="runId && (source.jumped.value || follow.awayFromBottom.value || source.hasNewer.value) && source.entries.value.length"
+              @click="toLatest"
+            />
+          </Transition>
         </div>
 
-        <RunDock
-          v-if="docked"
-          ref="dockRef"
-          :request="docked"
-          :allowed-tools="source.allowedTools?.value ?? []"
-          :render-text="renderText"
-          :allow-always="source.allowAlways(docked)"
-          @decide="onDockDecide"
-          @answer="onDockAnswer"
-        />
+        <!-- Answered, the prompt fades out over the composer that replaces it. -->
+        <Transition name="motion-perm">
+          <RunDock
+            v-if="docked"
+            ref="dockRef"
+            :request="docked"
+            :allowed-tools="source.allowedTools?.value ?? []"
+            :render-text="renderText"
+            :allow-always="source.allowAlways(docked)"
+            @decide="onDockDecide"
+            @answer="onDockAnswer"
+          />
+        </Transition>
         <RunComposer
-          v-else-if="projectId"
+          v-if="!docked && projectId"
           ref="composerRef"
           v-model="composer.text.value"
           v-model:slash-index="composer.slashIndex.value"

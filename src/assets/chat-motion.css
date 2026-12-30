@@ -1,0 +1,350 @@
+/* ---------------------------------------------------------------------------
+ * Chat motion: the session transcript, its composer and its permission prompt.
+ *
+ * Timings and easings come from the --motion-* / --ease-* tokens (base.css).
+ * Only opacity and transform animate, except the grid-rows collapse of a
+ * folded step group / detail. Everything here is scoped to opt-in classes:
+ * `.stream-log--motion` (a StreamLog rendered with `motion`, i.e. the desktop
+ * app and the desktop web layout — the phone layout renders without it), the
+ * composer / dock / latest-button classes the desktop run view uses. All of it
+ * is off under `prefers-reduced-motion: reduce` (bottom of this file).
+ * ------------------------------------------------------------------------- */
+
+@keyframes motion-rise {
+  from { opacity: 0; transform: translateY(5px); }
+}
+@keyframes motion-bubble {
+  from { opacity: 0; transform: translateY(14px) scale(0.97); }
+}
+@keyframes motion-shimmer {
+  from { background-position: 150% 0; }
+  to { background-position: -50% 0; }
+}
+@keyframes motion-pop {
+  0% { transform: scale(0.3); opacity: 0; }
+  60% { transform: scale(1.2); opacity: 1; }
+  100% { transform: scale(1); }
+}
+@keyframes motion-line-in {
+  from { opacity: 0; transform: translateX(-6px); }
+}
+@keyframes motion-icon-in-cw {
+  from { opacity: 0; transform: rotate(-90deg) scale(0.4); }
+}
+@keyframes motion-icon-in-ccw {
+  from { opacity: 0; transform: rotate(90deg) scale(0.4); }
+}
+/* One amber pulse on a permission card, drawn inset (the cards clip overflow). */
+@keyframes motion-nudge {
+  from {
+    box-shadow: inset 0 0 0 2px hsl(var(--warning) / 0.7);
+    background-color: hsl(var(--warning) / 0.1);
+  }
+  to {
+    box-shadow: inset 0 0 0 2px hsl(var(--warning) / 0);
+    background-color: hsl(var(--warning) / 0);
+  }
+}
+
+/* --- New entries while live (StreamLog `data-enter`) ---------------------- */
+/* Set only on entries that arrived at the end of a live log, never on history
+ * rendered when a run is opened or switched to. */
+.stream-log--motion > [data-enter='rise'] {
+  animation: motion-rise var(--motion-base) var(--ease-out-soft) backwards;
+}
+.stream-log--motion > [data-enter='bubble'] .user-bubble {
+  transform-origin: 100% 100%;
+  animation: motion-bubble var(--motion-slow) var(--ease-out-back) backwards;
+}
+
+/* --- Expand / collapse (MotionCollapse) ----------------------------------- */
+.motion-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--motion-base) var(--ease-out-soft);
+}
+.motion-collapse.is-open {
+  grid-template-rows: 1fr;
+}
+.motion-collapse > .motion-collapse__inner {
+  min-height: 0;
+  overflow: hidden;
+}
+.stream-log--motion :is(.log-chev, .step-group-chev, .motion-chev) {
+  transition: transform var(--motion-fast) var(--ease-out-soft);
+}
+
+/* --- Folded step groups (StreamLog `data-fold`, `data-fold-role`) ---------- */
+/* A finished run of tool steps folds into its first entry's summary line. Each
+ * entry of the run is its own grid: the head keeps its summary row (auto) and
+ * folds its content row; the other rows fold whole. The gap between steps
+ * (margin / padding, per skin) folds with them. */
+.stream-log--motion > [data-fold] {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows var(--motion-base) var(--ease-out-soft),
+    margin var(--motion-base) var(--ease-out-soft),
+    padding var(--motion-base) var(--ease-out-soft);
+}
+.stream-log--motion > [data-fold-role='head'] {
+  grid-template-rows: auto 1fr;
+}
+.stream-log--motion > [data-fold] > :not(.step-group-head) {
+  min-height: 0;
+  overflow: hidden;
+  visibility: visible;
+  transition:
+    opacity var(--motion-base) var(--ease-out-soft),
+    padding var(--motion-base) var(--ease-out-soft),
+    border-width var(--motion-base) var(--ease-out-soft),
+    visibility 0s;
+}
+.stream-log--motion > [data-fold='closed'] > :not(.step-group-head) {
+  opacity: 0;
+  visibility: hidden;
+  padding-block: 0 !important;
+  border-block-width: 0 !important;
+  transition:
+    opacity var(--motion-base) var(--ease-out-soft),
+    padding var(--motion-base) var(--ease-out-soft),
+    border-width var(--motion-base) var(--ease-out-soft),
+    visibility 0s var(--motion-base);
+}
+.stream-log--motion > [data-fold-role='row'][data-fold='closed'] {
+  grid-template-rows: 0fr;
+  margin-block: 0 !important;
+  padding-block: 0 !important;
+}
+/* Folded, the head is the last visible step before chat: the chat gap. */
+.stream-log--motion > [data-fold-role='head'][data-fold='closed'] {
+  grid-template-rows: auto 0fr;
+  padding-bottom: 0 !important;
+  margin-block-end: 1.25rem !important;
+}
+/* "Show in chat" opens a folded group at once, so the scroll lands right. */
+.stream-log--fold-instant > [data-fold],
+.stream-log--fold-instant > [data-fold] > * {
+  transition: none !important;
+}
+.stream-log--motion {
+  --step-group-head-h: 30px;
+}
+.step-group-head {
+  display: flex;
+  min-height: var(--step-group-head-h);
+  align-items: center;
+  gap: 0.375rem;
+  width: 100%;
+  min-width: 0;
+  padding-block: 0.375rem;
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+  color: hsl(var(--subtle-foreground));
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--motion-fast) ease;
+}
+.step-group-head:hover {
+  color: hsl(var(--foreground) / 0.85);
+}
+.step-group-head > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.step-group-chev {
+  width: 0.75rem;
+  height: 0.75rem;
+  flex: none;
+}
+/* A folded row is 0 tall, but a skin's markers (Tahoe's rail and dot) are
+ * positioned pseudo-elements that would still paint: fade them with it. */
+.stream-log--motion > [data-fold-role='row']::before,
+.stream-log--motion > [data-fold-role='row']::after {
+  transition: opacity var(--motion-base) var(--ease-out-soft);
+}
+.stream-log--motion > [data-fold-role='row'][data-fold='closed']::before,
+.stream-log--motion > [data-fold-role='row'][data-fold='closed']::after {
+  opacity: 0;
+}
+/* Tahoe draws steps on a rail. The summary line has a neutral dot of its own
+ * (on the rail, where a step's dot sits); the head step's own marker moves
+ * down to its row below it, and is hidden with that row while folded. */
+[data-theme='tahoe'] .stream-log--motion > [data-fold-role='head'] > .step-group-head::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 11px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: hsl(var(--muted-foreground) / 0.5);
+}
+[data-theme='tahoe'] .stream-log--motion > [data-fold-role='head']::after {
+  top: calc(10px + var(--step-group-head-h));
+  transition: opacity var(--motion-base) var(--ease-out-soft);
+}
+[data-theme='tahoe'] .stream-log--motion > [data-fold-role='head'] .thinking-head {
+  top: calc(8px + var(--step-group-head-h));
+}
+[data-theme='tahoe'] .stream-log--motion > [data-fold-role='head'][data-fold='closed']::after {
+  opacity: 0;
+}
+/* Folded, no rail runs on below the summary. */
+[data-theme='tahoe'] .stream-log--motion > [data-fold-role='head']::before {
+  transition: opacity var(--motion-base) var(--ease-out-soft);
+}
+[data-theme='tahoe'] .stream-log--motion > [data-fold-role='head'][data-fold='closed']::before {
+  opacity: 0;
+}
+
+/* --- Shimmer: the live status label and a running tool's label ------------ */
+/* Runs only while the run is live AND the window is focused and visible
+ * (`data-window-active` on <html>, see lib/windowActivity); paused otherwise,
+ * so an idle window open all day does no per-frame work. */
+.stream-log--motion.stream-log--live :is(.stream-status-label, [data-status='pending'] .log-label) {
+  background-image: linear-gradient(90deg, currentColor 30%, hsl(var(--foreground)) 50%, currentColor 70%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: motion-shimmer 1.8s linear infinite;
+  animation-play-state: paused;
+}
+:root[data-window-active] .stream-log--motion.stream-log--live :is(.stream-status-label, [data-status='pending'] .log-label) {
+  animation-play-state: running;
+}
+
+/* --- Compact tool rows ---------------------------------------------------- */
+/* Running: the spinner and the shimmering label say it; the "running…" word
+ * stays for screen readers only. */
+.stream-log--motion.stream-log--live [data-status='pending'] .log-status-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* Done while watched (`data-live`): the check pops in. */
+.stream-log--motion > [data-live][data-status='done'] .log-status > svg {
+  animation: motion-pop 340ms var(--ease-out-soft);
+}
+[data-theme='tahoe'] .stream-log--motion > [data-step='tool'][data-live][data-status='done']::after {
+  animation: motion-pop 340ms var(--ease-out-soft);
+}
+
+/* --- A diff that appears live: lines stagger in (DiffView `animate`) ------ */
+.diff-animate > div {
+  animation: motion-line-in 220ms var(--ease-out-soft) backwards;
+  animation-delay: calc(var(--i, 24) * 40ms);
+}
+
+/* --- Jump to latest (RunLatestButton in a <Transition name="motion-pop">) -- */
+.motion-pop-enter-active,
+.motion-pop-leave-active {
+  transition:
+    opacity var(--motion-fast) ease,
+    transform var(--motion-fast) var(--ease-out-soft);
+}
+.motion-pop-enter-from,
+.motion-pop-leave-to {
+  opacity: 0;
+  transform: translateY(4px) scale(0.9);
+}
+
+/* --- Composer: soft focus ring, Send <-> Stop morph ------------------------ */
+.run-composer-input {
+  transition:
+    border-color var(--motion-fast) ease,
+    box-shadow var(--motion-base) var(--ease-out-soft);
+}
+.run-composer-input:focus-within {
+  border-color: hsl(var(--primary) / 0.55);
+  box-shadow: 0 0 0 3px hsl(var(--primary) / 0.22);
+}
+.composer-swap-enter-active {
+  transition: opacity var(--motion-fast) ease;
+}
+.composer-swap-enter-from {
+  opacity: 0;
+}
+.composer-swap-enter-active.composer-swap--stop svg {
+  animation: motion-icon-in-cw var(--motion-morph) var(--ease-out-back) backwards;
+}
+.composer-swap-enter-active.composer-swap--send svg {
+  animation: motion-icon-in-ccw var(--motion-morph) var(--ease-out-back) backwards;
+}
+
+/* --- Permission card: slides up with one amber pulse, fades out ------------ */
+.motion-perm-card {
+  animation: motion-bubble var(--motion-slow) var(--ease-out-back) backwards;
+}
+.motion-perm-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  animation: motion-nudge 1s var(--motion-slow) ease-out both;
+}
+/* Leaving, it is lifted out of the flow so what replaces it (the composer)
+ * takes its place at once, under the fading card. */
+.motion-perm-leave-active {
+  pointer-events: none;
+  transition:
+    opacity var(--motion-fast) ease,
+    transform var(--motion-fast) ease;
+}
+.motion-perm-leave-active:not(.fixed) {
+  position: absolute !important;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 5;
+}
+.motion-perm-leave-to {
+  opacity: 0;
+}
+.motion-perm-leave-to:not(.fixed) {
+  transform: translateY(4px);
+}
+/* The app-wide card stack fades out with its last card. */
+.motion-perm-stack-leave-active {
+  transition: opacity var(--motion-fast) ease;
+}
+.motion-perm-stack-leave-to {
+  opacity: 0;
+}
+
+/* --- Reduced motion: none of the above ------------------------------------ */
+@media (prefers-reduced-motion: reduce) {
+  .stream-log--motion > [data-enter],
+  .stream-log--motion > [data-enter] .user-bubble,
+  .stream-log--motion > [data-live] .log-status > svg,
+  [data-theme='tahoe'] .stream-log--motion > [data-step='tool'][data-live][data-status='done']::after,
+  .diff-animate > div,
+  .composer-swap-enter-active svg,
+  .motion-perm-card,
+  .motion-perm-card::after {
+    animation: none !important;
+  }
+  .motion-collapse,
+  .stream-log--motion > [data-fold],
+  .stream-log--motion > [data-fold] > *,
+  .stream-log--motion :is(.log-chev, .step-group-chev, .motion-chev),
+  .motion-pop-enter-active,
+  .motion-pop-leave-active,
+  .composer-swap-enter-active,
+  .motion-perm-leave-active,
+  .motion-perm-stack-leave-active,
+  .run-composer-input {
+    transition: none !important;
+  }
+  .stream-log--motion.stream-log--live :is(.stream-status-label, [data-status='pending'] .log-label) {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}

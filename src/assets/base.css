@@ -6,6 +6,9 @@
 @import "./themes/tahoe.css";
 /* Static status edge for html[data-agent-state] (waiting / error). */
 @import "./agent-ambient.css";
+/* Chat motion (session transcript, composer, permission card); uses the
+ * --motion-* tokens below. */
+@import "./chat-motion.css";
 
 /* Inter variable — self-hosted so it works offline. One file covers all weights
  * (100–900) via the variable `wght` axis; a separate file for true italics. */
@@ -280,6 +283,22 @@
     outline: 2px solid hsl(var(--ring));
     outline-offset: 2px;
   }
+}
+
+/* ---------------------------------------------------------------------------
+ * Motion tokens: every duration / easing of the chat motion (chat-motion.css)
+ * and the JS that mirrors it reads these, not magic numbers. Reduced motion
+ * turns the effects off where they are declared, not by zeroing these.
+ * ------------------------------------------------------------------------- */
+:root {
+  --motion-fast: 180ms;
+  --motion-base: 240ms;
+  --motion-slow: 300ms;
+  --motion-morph: 260ms;
+  /* Decelerating, no overshoot: content settling into place. */
+  --ease-out-soft: cubic-bezier(0.2, 0.7, 0.2, 1);
+  /* A touch snappier: things the user just caused (a sent bubble, a card). */
+  --ease-out-back: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 /* ---------------------------------------------------------------------------

@@ -103,17 +103,30 @@ export function scoreMention(path: string, q: string): number {
 /** Classes briefly flashed on a tool step the Bash panel's "Show in chat" landed on. */
 export const TOOL_FLASH = ['ring-2', 'ring-primary/40', 'rounded-md']
 
+/** Asks the StreamLog holding a folded step to open its group (see StreamLog). */
+export const UNFOLD_EVENT = 'stream-unfold'
+
 /**
  * Scroll a transcript element into the middle of the view (instantly when the
- * user prefers reduced motion) and flash it for a moment.
+ * user prefers reduced motion) and flash it for a moment. A step folded into
+ * its group's summary line (`data-fold="closed"`) has its group opened first,
+ * and is scrolled to on the next frame, once it has its height back.
  */
 export function revealAndFlash(
-  el: Pick<HTMLElement, 'scrollIntoView' | 'classList'>,
+  el: Pick<HTMLElement, 'scrollIntoView' | 'classList'> & Partial<Pick<HTMLElement, 'getAttribute' | 'dispatchEvent'>>,
   reduceMotion: boolean,
 ): void {
-  el.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' })
-  el.classList.add(...TOOL_FLASH)
-  setTimeout(() => el.classList.remove(...TOOL_FLASH), 1200)
+  const reveal = () => {
+    el.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' })
+    el.classList.add(...TOOL_FLASH)
+    setTimeout(() => el.classList.remove(...TOOL_FLASH), 1200)
+  }
+  if (el.getAttribute?.('data-fold') === 'closed' && el.dispatchEvent && typeof requestAnimationFrame === 'function') {
+    el.dispatchEvent(new CustomEvent(UNFOLD_EVENT, { bubbles: true }))
+    requestAnimationFrame(reveal)
+    return
+  }
+  reveal()
 }
 
 /** A prompt row of the desktop Messages panel. */

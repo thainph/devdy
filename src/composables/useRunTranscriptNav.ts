@@ -425,9 +425,12 @@ export function useRunTranscriptNav(deps: {
       const runId = tr.runId
       await tr.openLatest({ why: 'latest' })
       if (currentRunId.value !== runId) return
+      scrollOutputToBottom()
+      follow.onLatestClick()
+      return
     }
-    scrollOutputToBottom()
-    follow.onLatestClick()
+    // The end is already loaded: glide down to it.
+    follow.onLatestClick(true)
   }
 
   function onConvScroll() {

@@ -256,7 +256,8 @@ function onPermKey(e: KeyboardEvent): void {
       </div>
 
       <!-- Prompt input card: textarea on top, controls toolbar below -->
-      <div class="run-composer-input relative rounded-lg border border-border bg-background focus-within:ring-1 focus-within:ring-ring transition-colors">
+      <!-- Focus draws a soft primary ring (`.run-composer-input`, chat-motion.css). -->
+      <div class="run-composer-input relative rounded-lg border border-border bg-background">
         <!-- Drag-and-drop hint -->
         <div
           v-if="dragging"
@@ -509,7 +510,10 @@ function onPermKey(e: KeyboardEvent): void {
             </transition>
           </div>
 
+          <!-- Send <-> Stop: the button that appears fades in, its icon turning
+               into place (`composer-swap`, chat-motion.css). -->
           <div class="ml-auto flex items-center gap-1.5 shrink-0">
+            <Transition name="composer-swap" enter-active-class="composer-swap-enter-active composer-swap--stop">
             <Button
               v-if="status === 'running'"
               variant="destructive"
@@ -520,6 +524,8 @@ function onPermKey(e: KeyboardEvent): void {
               <Square class="h-3.5 w-3.5" :stroke-width="2" fill="currentColor" />
               {{ t('run.cancel') }}
             </Button>
+            </Transition>
+            <Transition name="composer-swap" enter-active-class="composer-swap-enter-active composer-swap--send">
             <Button
               v-if="status !== 'running' || !primaryDisabled"
               class="shrink-0"
@@ -536,6 +542,7 @@ function onPermKey(e: KeyboardEvent): void {
               <component :is="sendIsRun ? Play : Send" class="h-3.5 w-3.5" :stroke-width="2" />
               {{ sendLabel }}
             </Button>
+            </Transition>
           </div>
         </div>
       </div>

@@ -10,17 +10,29 @@ const props = defineProps<{
   after: string
   /** Unchanged-line padding kept around each change before folding. */
   context?: number
+  /** A diff that appears live: its lines stagger in (chat-motion.css). Read once, at mount. */
+  animate?: boolean
 }>()
+
+// Latched: the stagger plays once per mount, whatever the prop does after.
+const stagger = !!props.animate
+
+/** Only the first lines stagger; the rest come in with the last of them. */
+const STAGGER_ROWS = 24
 
 const result = computed(() => computeDiff(props.before, props.after, { context: props.context ?? 3 }))
 </script>
 
 <template>
-  <div class="rounded-md border border-border overflow-hidden font-mono text-meta leading-relaxed max-h-[28rem] overflow-y-auto">
+  <div
+    class="rounded-md border border-border overflow-hidden font-mono text-meta leading-relaxed max-h-[28rem] overflow-y-auto"
+    :class="{ 'diff-animate': stagger }"
+  >
     <div
       v-for="(row, i) in result.rows"
       :key="i"
       class="flex"
+      :style="stagger && i < STAGGER_ROWS ? { '--i': i } : undefined"
       :class="{
         'bg-success/10': row.type === 'add',
         'bg-destructive/10': row.type === 'del',

@@ -22,6 +22,10 @@ export default defineConfig({
     locale: 'en-US',
     timezoneId: 'UTC',
     colorScheme: 'dark',
+    // The desktop layout's chat motion (and every other CSS motion) is off
+    // under reduced motion: no transition can make an assertion or a
+    // screenshot race an animation.
+    reducedMotion: 'reduce',
     serviceWorkers: 'block',
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],

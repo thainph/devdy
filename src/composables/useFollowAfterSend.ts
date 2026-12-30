@@ -60,6 +60,7 @@ import {
   type FollowState,
   type ScrollMetrics,
 } from '@/lib/followScroll'
+import { prefersReducedMotion } from '@/lib/windowActivity'
 
 export function useFollowAfterSend(
   scrollEl: Ref<HTMLElement | null> | ComputedRef<HTMLElement | null>,
@@ -79,6 +80,11 @@ export function useFollowAfterSend(
 
   // rAF handle for the follow scroll itself
   let followFrame = 0
+  // A smooth jump-to-latest is gliding until then: growth waits for it
+  // instead of cutting it short with an instant scroll.
+  let smoothUntil = 0
+  let smoothTimer: ReturnType<typeof setTimeout> | undefined
+  const SMOOTH_SCROLL_MS = 600
 
   // Observers
   let ro: ResizeObserver | null = null
@@ -139,6 +145,7 @@ export function useFollowAfterSend(
   /** `force`: the reader asked for it (a send, Latest), whatever they hold. */
   function scheduleFollowScroll(force = false) {
     if (state.value !== 'following') return
+    if (!force && performance.now() < smoothUntil) return
     if (followFrame) {
       if (!force) return
       cancelAnimationFrame(followFrame)
@@ -222,6 +229,7 @@ export function useFollowAfterSend(
     mo?.disconnect()
     if (followFrame) { cancelAnimationFrame(followFrame); followFrame = 0 }
     if (scrollCheckFrame) { cancelAnimationFrame(scrollCheckFrame); scrollCheckFrame = 0 }
+    clearTimeout(smoothTimer)
   })
 
   // ── Intent detection ───────────────────────────────────────────────────────
@@ -356,9 +364,25 @@ export function useFollowAfterSend(
     scheduleFollowScroll(true)
   }
 
-  /** User clicked the jump-to-latest / "latest" button (any run status). */
-  function onLatestClick() {
+  /**
+   * User clicked the jump-to-latest / "latest" button (any run status).
+   * `smooth`: glide there (not under reduced motion); following resumes, with
+   * an instant catch-up for anything that grew meanwhile, once it has landed.
+   */
+  function onLatestClick(smooth = false) {
     dispatch('latest-click')
+    const el = scrollEl.value
+    if (smooth && el && typeof el.scrollTo === 'function' && !prefersReducedMotion()) {
+      if (followFrame) { cancelAnimationFrame(followFrame); followFrame = 0 }
+      smoothUntil = performance.now() + SMOOTH_SCROLL_MS
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+      clearTimeout(smoothTimer)
+      smoothTimer = setTimeout(() => {
+        smoothUntil = 0
+        scheduleFollowScroll(true)
+      }, SMOOTH_SCROLL_MS)
+      return
+    }
     scheduleFollowScroll(true)
   }
 

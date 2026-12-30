@@ -23,6 +23,16 @@ import { visibleInterval } from '@/lib/visibleInterval'
 import StreamLogChunk from './StreamLogChunk.vue'
 import { intlLocale } from '@/lib/dateValue'
 import { shortModelId } from '@/lib/runDisplay'
+import MotionCollapse from './run/MotionCollapse.vue'
+import CountUp from './run/CountUp.vue'
+import StreamStatusLine from './run/StreamStatusLine.vue'
+import {
+  isFoldableRun, isStep, joinSummary, stepRunAround, stepRunBefore, summarizeTools, type SummaryPart,
+} from '@/lib/toolSummary'
+import { streamStatus } from '@/lib/streamStatus'
+import { dropGroups, markGroup, sweepArrivals, type FoldMark } from '@/lib/chatMotion'
+import { motionMs, prefersReducedMotion, trackWindowActivity } from '@/lib/windowActivity'
+import { UNFOLD_EVENT } from '@/lib/runViewHelpers'
 
 const { t, locale } = useI18n()
 
@@ -43,6 +53,15 @@ const props = defineProps<{
    * StreamLog reused across runs doesn't accumulate every run's state.
    */
   resetKey?: string | null
+  /**
+   * Chat motion (the desktop app and the desktop web layout; the phone layout
+   * renders without it): new entries rise in while live, details open and
+   * close smoothly, a finished run of tool steps folds into a summary line,
+   * the running status shows what the agent is doing — see chat-motion.css.
+   */
+  motion?: boolean
+  /** Context tokens for the live status line (with `motion`), when known. */
+  statusTokens?: number
 }>()
 
 const emit = defineEmits<{
@@ -504,6 +523,143 @@ const lastUserKey = computed(() => {
 
 const expanded = ref<Record<number, boolean>>({})
 
+// ── Chat motion (`motion`) ──────────────────────────────────────────────────
+// What arrived while the reader watched, decided as entries are first seen
+// (the watch below), never for history rendered when a run is opened or
+// switched to. Plain sets, not reactive: an entry reads them once, when it
+// first renders, and its attribute may linger harmlessly afterwards (the
+// animation it started doesn't replay).
+// - `enterKeys`: entries that rise in (`data-enter`), by when they arrived; a
+//   user bubble slides up. Each key is dropped once well past its animation.
+// - `liveTools`: tool calls seen pending while live (`data-live`): their check
+//   pops when they finish, an Edit's +/− counts count up and its diff staggers
+//   (once: `diffStaggered` records the diffs that already did).
+const enterKeys = new Map<number, number>()
+const liveTools = new Set<number>()
+const diffStaggered = new Set<number>()
+/** Bulk arrivals (a page of history, a reload) are not "live" arrivals. */
+const LIVE_BATCH_MAX = 10
+/** An entry keeps `data-enter` this long: past its rise, before any re-render could replay it. */
+const ENTER_KEEP_MS = 1000
+/** A pass has run for the log on screen (the first one renders history). */
+let motionPrimed = false
+let lastSeenLength = 0
+let enterSweep: ReturnType<typeof setTimeout> | undefined
+
+function sweepEnterKeys() {
+  enterSweep = undefined
+  const next = sweepArrivals(enterKeys, performance.now(), ENTER_KEEP_MS)
+  if (next !== null) enterSweep = setTimeout(sweepEnterKeys, next)
+}
+// Folded step groups: entry key → its group (the head entry carries the
+// summary), and whether each group (by head key) is open. Per-key reactive
+// records, like `expanded`, so a fold re-renders only the entries it touches.
+const foldOf = ref<Record<number, FoldMark>>({})
+const groupOpen = ref<Record<number, boolean>>({})
+/** "Show in chat" opened a group: skip its transition so the scroll lands. */
+const foldInstant = ref(false)
+if (props.motion) trackWindowActivity()
+
+function motionPass(list: readonly StreamEntry[], unseen: number[]) {
+  // `unseenAtEnds` lists the unseen head (ascending from 0), then the tail.
+  let h = 0
+  while (h < unseen.length && unseen[h] === h) h++
+  let head = unseen.slice(0, h)
+  let tail = unseen.slice(h)
+  // A log that was empty: what lands first is new, unless it is a bulk load.
+  if (motionPrimed && lastSeenLength === 0 && tail.length === 0 && head.length <= 2) {
+    tail = head
+    head = []
+  }
+  const live = motionPrimed && tail.length > 0 && tail.length <= LIVE_BATCH_MAX
+  if (live) {
+    const now = performance.now()
+    for (const i of tail) {
+      const e = list[i]
+      const k = keyOf(e)
+      if (e.kind === 'user') enterKeys.set(k, now)
+      else if (props.running) {
+        enterKeys.set(k, now)
+        if (e.kind === 'tool' && !e.result) liveTools.add(k)
+      }
+    }
+    if (enterKeys.size && enterSweep === undefined) enterSweep = setTimeout(sweepEnterKeys, ENTER_KEEP_MS)
+  }
+  // A step run is finished once a chat entry follows it: fold it then.
+  for (const i of unseen) {
+    if (i > 0 && !isStep(list[i]) && isStep(list[i - 1])) {
+      const run = stepRunBefore(list, i)
+      if (run) foldRun(list, run.start, run.end, live && tail.includes(i))
+    }
+  }
+  // History prepended in front of a run that was cut at the window's edge.
+  if (h > 0 && h < list.length && isStep(list[h])) {
+    const run = stepRunAround(list, h)
+    if (run) foldRun(list, run.start, run.end, false)
+  }
+  motionPrimed = true
+  lastSeenLength = list.length
+}
+
+function foldRun(list: readonly StreamEntry[], start: number, end: number, animate: boolean) {
+  const keys = list.slice(start, end).map(keyOf)
+  const head = keys[0]
+  if (foldOf.value[head]?.role === 'head') return
+  // Older history prepended in front of a run cut at the window's edge: the
+  // run was folded from its first visible entry. Replace that group, and keep
+  // it as the reader left it (open or closed).
+  const wasOpen = dropGroups(foldOf.value, groupOpen.value, keys)
+  if (!isFoldableRun(list, start, end, (e) => !!expanded.value[keyOf(e as StreamEntry)])) return
+  markGroup(foldOf.value, keys, summarizeTools(list.slice(start, end)))
+  if (wasOpen !== undefined || !animate) {
+    groupOpen.value[head] = !!wasOpen
+    return
+  }
+  // Rendered open first (the rows were plain until now), then closed on a
+  // later frame, so the fold transitions instead of snapping shut.
+  groupOpen.value[head] = true
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (foldOf.value[head]) groupOpen.value[head] = false
+  }))
+}
+
+function toggleGroup(head: number) {
+  groupOpen.value[head] = !groupOpen.value[head]
+}
+
+function groupSummary(parts: readonly SummaryPart[] | undefined): string {
+  const list = (parts ?? []).map((p) => t(`streamLog.group.${p.category === 'todo' ? 'other' : p.category}`, { n: p.count }, p.count))
+  return joinSummary(list, t('streamLog.group.separator'), (l) => t('streamLog.group.summary', { list: l }))
+}
+
+// "Show in chat" landed on a folded step (`revealAndFlash`): open its group.
+function onUnfold(e: Event) {
+  const el = (e.target as HTMLElement | null)?.closest?.('[data-tool-id]')
+  const id = el?.getAttribute('data-tool-id')
+  if (!id) return
+  const entry = props.entries.find((x) => x.kind === 'tool' && x.id === id)
+  const mark = entry ? foldOf.value[keyOf(entry)] : undefined
+  if (!mark) return
+  foldInstant.value = true
+  groupOpen.value[mark.head] = true
+  requestAnimationFrame(() => requestAnimationFrame(() => { foldInstant.value = false }))
+}
+
+// Memo deps / attributes of an entry for the motion above.
+function foldDep(k: number): unknown {
+  const m = foldOf.value[k]
+  return m ? `${m.role}:${groupOpen.value[m.head] ? 1 : 0}` : ''
+}
+function motionAttrs(entry: StreamEntry, k: number): Record<string, unknown> {
+  const m = foldOf.value[k]
+  return {
+    'data-enter': enterKeys.has(k) ? (entry.kind === 'user' ? 'bubble' : 'rise') : undefined,
+    'data-live': liveTools.has(k) ? '' : undefined,
+    'data-fold': m ? (groupOpen.value[m.head] ? 'open' : 'closed') : undefined,
+    'data-fold-role': m?.role,
+  }
+}
+
 // A tool card's initial open state is decided the first time its entry is
 // seen. Only the unseen entries at either end are visited (`unseenAtEnds`) —
 // that is where new ones arrive — rather than the whole log on every flush.
@@ -521,7 +677,8 @@ watch(
       resetEntryState()
     }
     const list = props.entries
-    for (const i of unseenAtEnds(list, (e) => seenKeys.has(keyOf(e)))) {
+    const unseen = unseenAtEnds(list, (e) => seenKeys.has(keyOf(e)))
+    for (const i of unseen) {
       const e = list[i]
       const k = keyOf(e)
       seenKeys.add(k)
@@ -532,6 +689,7 @@ watch(
         expanded.value[k] = isPlanTool(e.name) || !!e.result?.is_error
       }
     }
+    if (props.motion) motionPass(list, unseen)
   },
   { immediate: true }
 )
@@ -539,6 +697,27 @@ watch(
 function toggle(entry: StreamEntry) {
   const k = keyOf(entry)
   expanded.value[k] = !expanded.value[k]
+}
+
+// A thinking step opens from its one-line preview (Tahoe) to the full text.
+// That is the same element re-wrapping, not a body appearing, so with `motion`
+// its height is tweened between the two sizes it measures.
+function toggleThinking(entry: StreamEntry, e: MouseEvent) {
+  const body = e.currentTarget as HTMLElement | null
+  if (!props.motion || !body || typeof body.animate !== 'function' || prefersReducedMotion()) {
+    toggle(entry)
+    return
+  }
+  const from = body.offsetHeight
+  toggle(entry)
+  nextTick(() => {
+    const to = body.offsetHeight
+    if (Math.abs(to - from) < 2) return
+    body.animate(
+      [{ height: `${from}px`, overflow: 'hidden' }, { height: `${to}px`, overflow: 'hidden' }],
+      { duration: motionMs('--motion-base', 240), easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)' },
+    )
+  })
 }
 
 // ── Another log on screen ───────────────────────────────────────────────────
@@ -549,6 +728,14 @@ function resetEntryState() {
   copiedCmd.value = {}
   fullOutput.value = new Set()
   seenKeys.clear()
+  enterKeys.clear()
+  liveTools.clear()
+  diffStaggered.clear()
+  runningSeenAt = props.running ? Date.now() : 0
+  foldOf.value = {}
+  groupOpen.value = {}
+  motionPrimed = false
+  lastSeenLength = 0
   prevChunks = []
   revokeImageUrls()
   resetEpoch.value++
@@ -814,6 +1001,32 @@ const lastEntryIsResult = computed(() => {
   return last?.kind === 'result'
 })
 
+// ── Live status line (`motion`) ─────────────────────────────────────────────
+// What the turn is doing (from the last entry), and since when: the time of
+// the user message that started this turn, else when this log first saw the
+// run running (a turn the conductor started has no user message of its own —
+// a `result` ends the previous turn first). Reset with the log on screen
+// (`resetEntryState`), so switching between two running runs never carries
+// the other one's time over.
+let runningSeenAt = 0
+const mountedAt = Date.now()
+watch(() => props.running, (on) => {
+  if (on && !runningSeenAt) runningSeenAt = Date.now()
+  else if (!on) runningSeenAt = 0
+}, { immediate: true })
+const liveStatus = computed(() => {
+  if (!props.motion || !props.running) return null
+  const list = props.entries
+  let userTs = 0
+  for (let i = list.length - 1; i >= 0; i--) {
+    const e = list[i]
+    if (e.kind === 'result') break
+    if (e.kind === 'user') { userTs = e.ts ?? 0; break }
+  }
+  const status = streamStatus(list[list.length - 1], !!props.awaitingInput)
+  return { ...status, since: userTs || runningSeenAt || mountedAt }
+})
+
 // --- Entry height measurement (feeds `content-visibility`) ------------------
 // An entry may only be skipped off-screen once we know how tall it really is;
 // see the `.stream-entry[data-measured]` rule. One shared ResizeObserver across
@@ -942,6 +1155,7 @@ const renderEpoch = computed(() => {
 })
 
 onBeforeUnmount(() => {
+  clearTimeout(enterSweep)
   stopDayTimer()
   revokeImageUrls()
   widthObserver?.disconnect()
@@ -977,6 +1191,7 @@ function entryMemo(entry: StreamEntry, index: number, dividers: ReadonlyMap<numb
     entry, user && props.canEditMessages, toolResult(entry), expanded.value[k], expandedCompacts.value.has(k),
     copiedCmd.value[k], fullOutput.value.has(k), props.fileMatcher, renderEpoch.value, user ? index : -1,
     user && k === lastUserKey.value, dividerDep(entry, dividers), locale.value, resetEpoch.value,
+    props.motion && foldDep(k),
   ]
 }
 
@@ -987,6 +1202,7 @@ function entryMemo(entry: StreamEntry, index: number, dividers: ReadonlyMap<numb
 // the timeline skins.
 function entryAttrs(entry: StreamEntry, index: number): Record<string, unknown> {
   return {
+    ...(props.motion ? motionAttrs(entry, keyOf(entry)) : {}),
     'data-entry': '',
     'data-user-turn': entry.kind === 'user' ? index : undefined,
     'data-tool-id': entry.kind === 'tool' ? entry.id : undefined,
@@ -1007,7 +1223,12 @@ function toolResult(e: StreamEntry): unknown {
 </script>
 
 <template>
-  <div ref="rootEl" class="stream-log space-y-5" :class="{ 'stream-log--live': running }">
+  <div
+    ref="rootEl"
+    class="stream-log space-y-5"
+    :class="{ 'stream-log--live': running, 'stream-log--motion': motion, 'stream-log--fold-instant': foldInstant }"
+    v-on="motion ? { [UNFOLD_EVENT]: onUnfold } : {}"
+  >
     <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ announcement }}</div>
     <!-- v-memo (in StreamLogChunk, deps from `entryMemo`): freeze a finalized
          entry so a streamed update to the LAST entry (or a tool result
@@ -1044,6 +1265,19 @@ function toolResult(e: StreamEntry): unknown {
       :entry-size="vEntrySize"
     >
     <template #default="{ entry, dividers }">
+      <!-- A finished run of tool steps folded into one line (with `motion`):
+           the summary sits on the run's first step and opens the rows. -->
+      <button
+        v-if="motion && foldOf[keyOf(entry)]?.role === 'head'"
+        type="button"
+        class="step-group-head"
+        :aria-expanded="!!groupOpen[keyOf(entry)]"
+        :title="groupOpen[keyOf(entry)] ? t('streamLog.group.collapse') : t('streamLog.group.expand')"
+        @click="toggleGroup(keyOf(entry))"
+      >
+        <ChevronRight class="step-group-chev" :class="{ 'rotate-90': groupOpen[keyOf(entry)] }" :stroke-width="2" />
+        <span>{{ groupSummary(foldOf[keyOf(entry)]?.parts) }}</span>
+      </button>
       <!-- Day divider, inside the entry so it shares its memo. Only chat
            entries get one (see `dividers`), so it never sits inside a
            timeline step. -->
@@ -1159,15 +1393,16 @@ function toolResult(e: StreamEntry): unknown {
           </button>
           <span class="h-px flex-1 bg-border" />
         </div>
-        <div
-          v-if="expandedCompacts.has(keyOf(entry))"
-          v-file-links
-          v-mermaid
-          v-copy-code
-          v-html="renderText(entry.summary)"
-          class="markdown-output mt-2 text-xs leading-relaxed text-foreground/70 bg-muted/40 border border-border rounded-lg px-3 py-2.5"
-          @click="onProseClick"
-        />
+        <MotionCollapse :open="expandedCompacts.has(keyOf(entry))" :animate="motion">
+          <div
+            v-file-links
+            v-mermaid
+            v-copy-code
+            v-html="renderText(entry.summary)"
+            class="markdown-output mt-2 text-xs leading-relaxed text-foreground/70 bg-muted/40 border border-border rounded-lg px-3 py-2.5"
+            @click="onProseClick"
+          />
+        </MotionCollapse>
       </div>
 
       <!-- Local slash command (e.g. /compact) the user ran — a slim marker, not a chat bubble -->
@@ -1199,15 +1434,16 @@ function toolResult(e: StreamEntry): unknown {
           <span v-if="entry.label" class="min-w-0 truncate font-medium text-foreground/75" :class="entry.source === 'task' ? '' : 'font-mono'">{{ entry.label }}</span>
           <ChevronRight class="h-3 w-3 transition-transform" :class="expandedCompacts.has(keyOf(entry)) ? 'rotate-90' : ''" :stroke-width="2" />
         </button>
-        <div
-          v-if="expandedCompacts.has(keyOf(entry))"
-          v-file-links
-          v-mermaid
-          v-copy-code
-          v-html="renderText(entry.text)"
-          class="markdown-output w-full mt-1 text-xs leading-relaxed text-foreground/70 bg-muted/40 border border-border rounded-lg px-3 py-2.5"
-          @click="onProseClick"
-        />
+        <MotionCollapse :open="expandedCompacts.has(keyOf(entry))" :animate="motion">
+          <div
+            v-file-links
+            v-mermaid
+            v-copy-code
+            v-html="renderText(entry.text)"
+            class="markdown-output w-full mt-1 text-xs leading-relaxed text-foreground/70 bg-muted/40 border border-border rounded-lg px-3 py-2.5"
+            @click="onProseClick"
+          />
+        </MotionCollapse>
       </div>
 
       <!-- Assistant text — always rendered in full, never collapsed. StreamText
@@ -1221,6 +1457,7 @@ function toolResult(e: StreamEntry): unknown {
         :streaming="!!entry.streaming"
         :render-text="renderText"
         :slot-deps="fileMatcher"
+        :fade="motion"
       >
         <div
           v-file-links="html"
@@ -1246,7 +1483,7 @@ function toolResult(e: StreamEntry): unknown {
         </div>
         <div
           class="thinking-body whitespace-pre-wrap"
-          @click="toggle(entry)"
+          @click="toggleThinking(entry, $event)"
         >{{ entry.text }}</div>
       </div>
 
@@ -1271,7 +1508,7 @@ function toolResult(e: StreamEntry): unknown {
           <Terminal class="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" :stroke-width="1.75" />
           <!-- Primary line: the command's purpose (description), or the command
                itself when no description was provided. -->
-          <span class="text-xs text-foreground/80 truncate">{{ bashHeadline(entry.name, entry.input) }}</span>
+          <span class="log-label text-xs text-foreground/80 truncate">{{ bashHeadline(entry.name, entry.input) }}</span>
           <span
             v-if="bashInfo(entry.input).background"
             class="text-2xs uppercase tracking-wider text-subtle-foreground border border-border rounded px-1 shrink-0"
@@ -1282,49 +1519,51 @@ function toolResult(e: StreamEntry): unknown {
           <span v-else-if="entry.result" class="log-status ml-auto text-2xs text-success/80 shrink-0 flex items-center gap-0.5">
             <CheckCircle2 class="h-3 w-3" :stroke-width="1.75" />
           </span>
-          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.running') }}</span>
+          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" /><span class="log-status-text">{{ t('streamLog.running') }}</span></span>
         </button>
-        <div v-if="expanded[keyOf(entry)]" class="border-t border-border">
-          <!-- Real command executed on the machine — terminal look + copy.
-               Shell-management tools (BashOutput/KillShell) carry no command,
-               so skip the block entirely rather than render an empty `$`. -->
-          <div v-if="bashInfo(entry.input).command" class="px-3 py-2 bg-zinc-950/90 dark:bg-black/40 relative group/cmd">
-            <div class="text-2xs uppercase tracking-wider text-white/40 mb-1 flex items-center justify-between">
-              <span>{{ t('streamLog.command') }}</span>
+        <MotionCollapse :open="!!expanded[keyOf(entry)]" :animate="motion">
+          <div class="border-t border-border">
+            <!-- Real command executed on the machine — terminal look + copy.
+                 Shell-management tools (BashOutput/KillShell) carry no command,
+                 so skip the block entirely rather than render an empty `$`. -->
+            <div v-if="bashInfo(entry.input).command" class="px-3 py-2 bg-zinc-950/90 dark:bg-black/40 relative group/cmd">
+              <div class="text-2xs uppercase tracking-wider text-white/40 mb-1 flex items-center justify-between">
+                <span>{{ t('streamLog.command') }}</span>
+                <button
+                  class="inline-flex items-center gap-1 text-white/60 hover:text-white cursor-pointer"
+                  :title="copiedCmd[keyOf(entry)] ? t('streamLog.copied') : t('streamLog.copyCommand')"
+                  @click.stop="copyCommand(entry, entry.input)"
+                >
+                  <component :is="copiedCmd[keyOf(entry)] ? Check : Copy" class="h-3 w-3" :stroke-width="1.75" />
+                  <span class="text-2xs">{{ copiedCmd[keyOf(entry)] ? t('streamLog.copiedShort') : t('streamLog.copyShort') }}</span>
+                </button>
+              </div>
+              <pre class="text-meta font-mono text-emerald-300/90 whitespace-pre-wrap break-words leading-relaxed max-h-60 overflow-auto"><span class="select-none text-emerald-500/60">$ </span>{{ outputText(entry, bashInfo(entry.input).command) }}</pre>
               <button
-                class="inline-flex items-center gap-1 text-white/60 hover:text-white cursor-pointer"
-                :title="copiedCmd[keyOf(entry)] ? t('streamLog.copied') : t('streamLog.copyCommand')"
-                @click.stop="copyCommand(entry, entry.input)"
-              >
-                <component :is="copiedCmd[keyOf(entry)] ? Check : Copy" class="h-3 w-3" :stroke-width="1.75" />
-                <span class="text-2xs">{{ copiedCmd[keyOf(entry)] ? t('streamLog.copiedShort') : t('streamLog.copyShort') }}</span>
-              </button>
+                v-if="outputClipped(entry, bashInfo(entry.input).command)"
+                class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
+                @click.stop="showFullOutput(entry)"
+              >{{ t('streamLog.showAllOutput', { size: formatSize(bashInfo(entry.input).command.length) }) }}</button>
             </div>
-            <pre class="text-meta font-mono text-emerald-300/90 whitespace-pre-wrap break-words leading-relaxed max-h-60 overflow-auto"><span class="select-none text-emerald-500/60">$ </span>{{ outputText(entry, bashInfo(entry.input).command) }}</pre>
-            <button
-              v-if="outputClipped(entry, bashInfo(entry.input).command)"
-              class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
-              @click.stop="showFullOutput(entry)"
-            >{{ t('streamLog.showAllOutput', { size: formatSize(bashInfo(entry.input).command.length) }) }}</button>
-          </div>
-          <!-- Command output (stdout/stderr). -->
-          <div v-if="entry.result" class="px-3 py-2 border-t border-border">
-            <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">
-              {{ entry.result.is_error ? t('streamLog.error') : t('streamLog.output') }}
+            <!-- Command output (stdout/stderr). -->
+            <div v-if="entry.result" class="px-3 py-2 border-t border-border">
+              <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">
+                {{ entry.result.is_error ? t('streamLog.error') : t('streamLog.output') }}
+              </div>
+              <pre
+                v-if="entry.result.content"
+                class="text-meta font-mono whitespace-pre-wrap break-words max-h-96 overflow-auto"
+                :class="entry.result.is_error ? 'text-destructive' : 'text-foreground/70'"
+              >{{ outputText(entry, entry.result.content) }}</pre>
+              <div v-else class="text-meta font-mono text-subtle-foreground italic">{{ t('streamLog.noOutput') }}</div>
+              <button
+                v-if="outputClipped(entry, entry.result.content)"
+                class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
+                @click.stop="showFullOutput(entry)"
+              >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
             </div>
-            <pre
-              v-if="entry.result.content"
-              class="text-meta font-mono whitespace-pre-wrap break-words max-h-96 overflow-auto"
-              :class="entry.result.is_error ? 'text-destructive' : 'text-foreground/70'"
-            >{{ outputText(entry, entry.result.content) }}</pre>
-            <div v-else class="text-meta font-mono text-subtle-foreground italic">{{ t('streamLog.noOutput') }}</div>
-            <button
-              v-if="outputClipped(entry, entry.result.content)"
-              class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
-              @click.stop="showFullOutput(entry)"
-            >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
           </div>
-        </div>
+        </MotionCollapse>
       </div>
 
       <!-- File-editing tool call (Edit / MultiEdit / Write) — unified diff view. -->
@@ -1350,7 +1589,7 @@ function toolResult(e: StreamEntry): unknown {
             :class="toolStyle(entry.name).iconClass"
             :stroke-width="1.75"
           />
-          <span class="text-xs font-mono font-semibold shrink-0" :class="toolStyle(entry.name).nameClass">{{ entry.name }}</span>
+          <span class="log-label text-xs font-mono font-semibold shrink-0" :class="toolStyle(entry.name).nameClass">{{ entry.name }}</span>
           <span
             v-if="fileTarget(entry.input)"
             class="text-meta font-mono text-info/90 truncate underline decoration-dotted underline-offset-2 hover:text-info cursor-pointer"
@@ -1369,8 +1608,17 @@ function toolResult(e: StreamEntry): unknown {
             v-if="editStats(entry.name, entry.input).added || editStats(entry.name, entry.input).removed"
             class="text-2xs font-mono shrink-0 flex items-center gap-1"
           >
-            <span v-if="editStats(entry.name, entry.input).added" class="text-success">+{{ editStats(entry.name, entry.input).added }}</span>
-            <span v-if="editStats(entry.name, entry.input).removed" class="text-destructive">−{{ editStats(entry.name, entry.input).removed }}</span>
+            <!-- With `motion`, a diff that streamed in live counts its lines up. -->
+            <span v-if="editStats(entry.name, entry.input).added" class="text-success">+<CountUp
+              v-if="motion"
+              :value="editStats(entry.name, entry.input).added"
+              :animate="liveTools.has(keyOf(entry))"
+            /><template v-else>{{ editStats(entry.name, entry.input).added }}</template></span>
+            <span v-if="editStats(entry.name, entry.input).removed" class="text-destructive">−<CountUp
+              v-if="motion"
+              :value="editStats(entry.name, entry.input).removed"
+              :animate="liveTools.has(keyOf(entry))"
+            /><template v-else>{{ editStats(entry.name, entry.input).removed }}</template></span>
           </span>
           <span v-if="entry.result?.is_error" class="log-status ml-auto text-2xs text-destructive shrink-0 flex items-center gap-0.5">
             <XCircle class="h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.error') }}
@@ -1378,31 +1626,40 @@ function toolResult(e: StreamEntry): unknown {
           <span v-else-if="entry.result" class="log-status ml-auto text-2xs text-success/80 shrink-0 flex items-center gap-0.5">
             <CheckCircle2 class="h-3 w-3" :stroke-width="1.75" />
           </span>
-          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.running') }}</span>
+          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" /><span class="log-status-text">{{ t('streamLog.running') }}</span></span>
         </button>
-        <div v-if="expanded[keyOf(entry)]" class="border-t border-border p-2 space-y-2">
-          <template v-for="(part, pi) in editParts(entry.name, entry.input)" :key="pi">
-            <!-- Per-file heading, shown once per file when a call spans several.
-                 A single-file call already names it in the header. -->
-            <div
-              v-if="part.path && extraFileCount(entry.input) && part.path !== editParts(entry.name, entry.input)[pi - 1]?.path"
-              class="px-1 pt-1 text-meta font-mono text-info/90 truncate underline decoration-dotted underline-offset-2 hover:text-info cursor-pointer"
-              :title="t('streamLog.openFile', { path: part.path })"
-              role="button"
-              @click="emit('open-file', part.path!)"
-            >{{ part.path }}</div>
-            <DiffView :before="part.before" :after="part.after" />
-          </template>
-          <div v-if="entry.result?.is_error" class="px-1">
-            <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">{{ t('streamLog.error') }}</div>
-            <pre class="text-meta font-mono text-destructive whitespace-pre-wrap break-words max-h-60 overflow-auto">{{ outputText(entry, entry.result.content) }}</pre>
-            <button
-              v-if="outputClipped(entry, entry.result.content)"
-              class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
-              @click.stop="showFullOutput(entry)"
-            >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
+        <MotionCollapse :open="!!expanded[keyOf(entry)]" :animate="motion">
+          <div class="border-t border-border p-2 space-y-2">
+            <template v-for="(part, pi) in editParts(entry.name, entry.input)" :key="pi">
+              <!-- Per-file heading, shown once per file when a call spans several.
+                   A single-file call already names it in the header. -->
+              <div
+                v-if="part.path && extraFileCount(entry.input) && part.path !== editParts(entry.name, entry.input)[pi - 1]?.path"
+                class="px-1 pt-1 text-meta font-mono text-info/90 truncate underline decoration-dotted underline-offset-2 hover:text-info cursor-pointer"
+                :title="t('streamLog.openFile', { path: part.path })"
+                role="button"
+                @click="emit('open-file', part.path!)"
+              >{{ part.path }}</div>
+              <!-- Staggers once, on its first mount while the run is live: never
+                   again when the card is re-expanded. -->
+              <DiffView
+                :before="part.before"
+                :after="part.after"
+                :animate="motion && running && liveTools.has(keyOf(entry)) && !diffStaggered.has(keyOf(entry))"
+                @vue:mounted="diffStaggered.add(keyOf(entry))"
+              />
+            </template>
+            <div v-if="entry.result?.is_error" class="px-1">
+              <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">{{ t('streamLog.error') }}</div>
+              <pre class="text-meta font-mono text-destructive whitespace-pre-wrap break-words max-h-60 overflow-auto">{{ outputText(entry, entry.result.content) }}</pre>
+              <button
+                v-if="outputClipped(entry, entry.result.content)"
+                class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
+                @click.stop="showFullOutput(entry)"
+              >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
+            </div>
           </div>
-        </div>
+        </MotionCollapse>
       </div>
 
       <!-- Sub-agent (Task): subagent + goal in header, its report rendered as markdown. -->
@@ -1414,34 +1671,36 @@ function toolResult(e: StreamEntry): unknown {
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
           <ChevronRight class="log-chev h-3 w-3 text-subtle-foreground transition-transform shrink-0" :stroke-width="1.75" :class="{ 'rotate-90': expanded[keyOf(entry)] }" />
           <Bot class="h-3.5 w-3.5 shrink-0 text-fuchsia-600 dark:text-fuchsia-400" :stroke-width="1.75" />
-          <span class="text-xs font-mono font-semibold shrink-0 text-fuchsia-700 dark:text-fuchsia-300">{{ agentInfo(entry.input).subagent || t('streamLog.agent') }}</span>
+          <span class="log-label text-xs font-mono font-semibold shrink-0 text-fuchsia-700 dark:text-fuchsia-300">{{ agentInfo(entry.input).subagent || t('streamLog.agent') }}</span>
           <span class="text-meta text-subtle-foreground truncate">{{ agentInfo(entry.input).description }}</span>
           <span v-if="entry.result?.is_error" class="log-status ml-auto text-2xs text-destructive shrink-0 flex items-center gap-0.5"><XCircle class="h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.error') }}</span>
           <span v-else-if="entry.result" class="log-status ml-auto text-2xs text-success/80 shrink-0 flex items-center gap-0.5"><CheckCircle2 class="h-3 w-3" :stroke-width="1.75" /></span>
-          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.running') }}</span>
+          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" /><span class="log-status-text">{{ t('streamLog.running') }}</span></span>
         </button>
-        <div v-if="expanded[keyOf(entry)]" class="border-t border-border">
-          <div v-if="agentInfo(entry.input).prompt" class="px-3 py-2 bg-black/20 dark:bg-black/25">
-            <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">{{ t('streamLog.task') }}</div>
-            <pre class="text-meta font-mono text-foreground/70 whitespace-pre-wrap break-words max-h-60 overflow-auto">{{ agentInfo(entry.input).prompt }}</pre>
+        <MotionCollapse :open="!!expanded[keyOf(entry)]" :animate="motion">
+          <div class="border-t border-border">
+            <div v-if="agentInfo(entry.input).prompt" class="px-3 py-2 bg-black/20 dark:bg-black/25">
+              <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">{{ t('streamLog.task') }}</div>
+              <pre class="text-meta font-mono text-foreground/70 whitespace-pre-wrap break-words max-h-60 overflow-auto">{{ agentInfo(entry.input).prompt }}</pre>
+            </div>
+            <div v-if="entry.result" class="px-3 py-2 border-t border-border">
+              <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">{{ entry.result.is_error ? t('streamLog.error') : t('streamLog.result') }}</div>
+              <div
+                v-if="!entry.result.is_error"
+                v-file-links v-mermaid v-copy-code
+                v-html="renderText(entry.result.content)"
+                class="markdown-output text-sm leading-relaxed text-foreground"
+                @click="onProseClick"
+              />
+              <pre v-else class="text-meta font-mono text-destructive whitespace-pre-wrap break-words max-h-96 overflow-auto">{{ outputText(entry, entry.result.content) }}</pre>
+              <button
+                v-if="outputClipped(entry, entry.result.content)"
+                class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
+                @click.stop="showFullOutput(entry)"
+              >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
+            </div>
           </div>
-          <div v-if="entry.result" class="px-3 py-2 border-t border-border">
-            <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">{{ entry.result.is_error ? t('streamLog.error') : t('streamLog.result') }}</div>
-            <div
-              v-if="!entry.result.is_error"
-              v-file-links v-mermaid v-copy-code
-              v-html="renderText(entry.result.content)"
-              class="markdown-output text-sm leading-relaxed text-foreground"
-              @click="onProseClick"
-            />
-            <pre v-else class="text-meta font-mono text-destructive whitespace-pre-wrap break-words max-h-96 overflow-auto">{{ outputText(entry, entry.result.content) }}</pre>
-            <button
-              v-if="outputClipped(entry, entry.result.content)"
-              class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
-              @click.stop="showFullOutput(entry)"
-            >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
-          </div>
-        </div>
+        </MotionCollapse>
       </div>
 
       <!-- AskUserQuestion: questions + options, and the user's answer. -->
@@ -1453,29 +1712,31 @@ function toolResult(e: StreamEntry): unknown {
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
           <ChevronRight class="log-chev h-3 w-3 text-subtle-foreground transition-transform shrink-0" :stroke-width="1.75" :class="{ 'rotate-90': expanded[keyOf(entry)] }" />
           <MessageCircleQuestion class="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" :stroke-width="1.75" />
-          <span class="text-xs font-mono font-semibold shrink-0 text-blue-700 dark:text-blue-300">{{ t('streamLog.question') }}</span>
+          <span class="log-label text-xs font-mono font-semibold shrink-0 text-blue-700 dark:text-blue-300">{{ t('streamLog.question') }}</span>
           <span class="text-meta text-subtle-foreground truncate">{{ askQuestions(entry.input)[0]?.question }}</span>
           <span v-if="entry.result" class="log-status ml-auto text-2xs text-success/80 shrink-0 flex items-center gap-0.5"><CheckCircle2 class="h-3 w-3" :stroke-width="1.75" /></span>
-          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.waiting') }}</span>
+          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" /><span class="log-status-text">{{ t('streamLog.waiting') }}</span></span>
         </button>
-        <div v-if="expanded[keyOf(entry)]" class="border-t border-border px-3 py-2 space-y-3">
-          <div v-for="(q, qi) in askQuestions(entry.input)" :key="qi" class="space-y-1.5">
-            <div class="text-xs font-medium text-foreground/85">{{ q.question }}</div>
-            <div v-for="(opt, oi) in q.options" :key="oi" class="flex gap-2 text-meta pl-2">
-              <Circle class="h-3 w-3 mt-0.5 shrink-0 text-subtle-foreground" :stroke-width="1.75" />
-              <div><span class="font-medium text-foreground/80">{{ opt.label }}</span><span v-if="opt.description" class="text-subtle-foreground"> — {{ opt.description }}</span></div>
+        <MotionCollapse :open="!!expanded[keyOf(entry)]" :animate="motion">
+          <div class="border-t border-border px-3 py-2 space-y-3">
+            <div v-for="(q, qi) in askQuestions(entry.input)" :key="qi" class="space-y-1.5">
+              <div class="text-xs font-medium text-foreground/85">{{ q.question }}</div>
+              <div v-for="(opt, oi) in q.options" :key="oi" class="flex gap-2 text-meta pl-2">
+                <Circle class="h-3 w-3 mt-0.5 shrink-0 text-subtle-foreground" :stroke-width="1.75" />
+                <div><span class="font-medium text-foreground/80">{{ opt.label }}</span><span v-if="opt.description" class="text-subtle-foreground"> — {{ opt.description }}</span></div>
+              </div>
+            </div>
+            <div v-if="entry.result" class="pt-1 border-t border-border">
+              <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1 mt-2">{{ t('streamLog.answer') }}</div>
+              <pre class="text-meta font-mono text-success whitespace-pre-wrap break-words max-h-96 overflow-auto">{{ outputText(entry, entry.result.content) }}</pre>
+              <button
+                v-if="outputClipped(entry, entry.result.content)"
+                class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
+                @click.stop="showFullOutput(entry)"
+              >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
             </div>
           </div>
-          <div v-if="entry.result" class="pt-1 border-t border-border">
-            <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1 mt-2">{{ t('streamLog.answer') }}</div>
-            <pre class="text-meta font-mono text-success whitespace-pre-wrap break-words max-h-96 overflow-auto">{{ outputText(entry, entry.result.content) }}</pre>
-            <button
-              v-if="outputClipped(entry, entry.result.content)"
-              class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
-              @click.stop="showFullOutput(entry)"
-            >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
-          </div>
-        </div>
+        </MotionCollapse>
       </div>
 
       <!-- TodoWrite: render the plan as a status checklist. -->
@@ -1487,22 +1748,24 @@ function toolResult(e: StreamEntry): unknown {
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
           <ChevronRight class="log-chev h-3 w-3 text-subtle-foreground transition-transform shrink-0" :stroke-width="1.75" :class="{ 'rotate-90': expanded[keyOf(entry)] }" />
           <ListTodo class="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" :stroke-width="1.75" />
-          <span class="text-xs font-mono font-semibold shrink-0 text-blue-700 dark:text-blue-300">{{ t('streamLog.todos') }}</span>
+          <span class="log-label text-xs font-mono font-semibold shrink-0 text-blue-700 dark:text-blue-300">{{ t('streamLog.todos') }}</span>
           <span class="text-meta text-subtle-foreground tabular-nums shrink-0">{{ todoStats(entry.input).done }}/{{ todoStats(entry.input).total }}</span>
           <span class="text-meta text-subtle-foreground truncate">{{ todoItems(entry.input).find((t) => t.status === 'in_progress')?.content }}</span>
         </button>
-        <div v-if="expanded[keyOf(entry)]" class="border-t border-border px-3 py-2 space-y-1">
-          <div v-for="(t, ti) in todoItems(entry.input)" :key="ti" class="flex items-start gap-2 text-xs">
-            <CheckCircle2 v-if="t.status === 'completed'" class="h-3.5 w-3.5 mt-0.5 shrink-0 text-success" :stroke-width="1.75" />
-            <CircleDot v-else-if="t.status === 'in_progress'" class="h-3.5 w-3.5 mt-0.5 shrink-0 text-warning" :stroke-width="1.75" />
-            <Circle v-else class="h-3.5 w-3.5 mt-0.5 shrink-0 text-subtle-foreground" :stroke-width="1.75" />
-            <span :class="{
-              'line-through text-subtle-foreground': t.status === 'completed',
-              'text-foreground/85 font-medium': t.status === 'in_progress',
-              'text-foreground/70': t.status === 'pending',
-            }">{{ t.content }}</span>
+        <MotionCollapse :open="!!expanded[keyOf(entry)]" :animate="motion">
+          <div class="border-t border-border px-3 py-2 space-y-1">
+            <div v-for="(t, ti) in todoItems(entry.input)" :key="ti" class="flex items-start gap-2 text-xs">
+              <CheckCircle2 v-if="t.status === 'completed'" class="h-3.5 w-3.5 mt-0.5 shrink-0 text-success" :stroke-width="1.75" />
+              <CircleDot v-else-if="t.status === 'in_progress'" class="h-3.5 w-3.5 mt-0.5 shrink-0 text-warning" :stroke-width="1.75" />
+              <Circle v-else class="h-3.5 w-3.5 mt-0.5 shrink-0 text-subtle-foreground" :stroke-width="1.75" />
+              <span :class="{
+                'line-through text-subtle-foreground': t.status === 'completed',
+                'text-foreground/85 font-medium': t.status === 'in_progress',
+                'text-foreground/70': t.status === 'pending',
+              }">{{ t.content }}</span>
+            </div>
           </div>
-        </div>
+        </MotionCollapse>
       </div>
 
       <!-- ToolSearch: the search query + matched tools. -->
@@ -1514,23 +1777,25 @@ function toolResult(e: StreamEntry): unknown {
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
           <ChevronRight class="log-chev h-3 w-3 text-subtle-foreground transition-transform shrink-0" :stroke-width="1.75" :class="{ 'rotate-90': expanded[keyOf(entry)] }" />
           <Search class="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" :stroke-width="1.75" />
-          <span class="text-xs font-mono font-semibold shrink-0 text-teal-700 dark:text-teal-300">{{ t('streamLog.toolSearch') }}</span>
+          <span class="log-label text-xs font-mono font-semibold shrink-0 text-teal-700 dark:text-teal-300">{{ t('streamLog.toolSearch') }}</span>
           <span class="text-meta font-mono text-subtle-foreground truncate">{{ toolSearchQuery(entry.input) }}</span>
           <span v-if="entry.result?.is_error" class="log-status ml-auto text-2xs text-destructive shrink-0 flex items-center gap-0.5"><XCircle class="h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.error') }}</span>
           <span v-else-if="entry.result" class="log-status ml-auto text-2xs text-success/80 shrink-0 flex items-center gap-0.5"><CheckCircle2 class="h-3 w-3" :stroke-width="1.75" /></span>
-          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.searching') }}</span>
+          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" /><span class="log-status-text">{{ t('streamLog.searching') }}</span></span>
         </button>
-        <div v-if="expanded[keyOf(entry)]" class="border-t border-border">
-          <div v-if="entry.result" class="px-3 py-2">
-            <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">{{ entry.result.is_error ? t('streamLog.error') : t('streamLog.matches') }}</div>
-            <pre class="text-meta font-mono whitespace-pre-wrap break-words max-h-96 overflow-auto" :class="entry.result.is_error ? 'text-destructive' : 'text-foreground/70'">{{ outputText(entry, entry.result.content) }}</pre>
-            <button
-              v-if="outputClipped(entry, entry.result.content)"
-              class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
-              @click.stop="showFullOutput(entry)"
-            >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
+        <MotionCollapse :open="!!expanded[keyOf(entry)]" :animate="motion">
+          <div class="border-t border-border">
+            <div v-if="entry.result" class="px-3 py-2">
+              <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">{{ entry.result.is_error ? t('streamLog.error') : t('streamLog.matches') }}</div>
+              <pre class="text-meta font-mono whitespace-pre-wrap break-words max-h-96 overflow-auto" :class="entry.result.is_error ? 'text-destructive' : 'text-foreground/70'">{{ outputText(entry, entry.result.content) }}</pre>
+              <button
+                v-if="outputClipped(entry, entry.result.content)"
+                class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
+                @click.stop="showFullOutput(entry)"
+              >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
+            </div>
           </div>
-        </div>
+        </MotionCollapse>
       </div>
 
       <!-- WebFetch / WebSearch: fetched content rendered as markdown. -->
@@ -1542,27 +1807,29 @@ function toolResult(e: StreamEntry): unknown {
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
           <ChevronRight class="log-chev h-3 w-3 text-subtle-foreground transition-transform shrink-0" :stroke-width="1.75" :class="{ 'rotate-90': expanded[keyOf(entry)] }" />
           <Globe class="h-3.5 w-3.5 shrink-0 text-cyan-600 dark:text-cyan-400" :stroke-width="1.75" />
-          <span class="text-xs font-mono font-semibold shrink-0 text-cyan-700 dark:text-cyan-300">{{ entry.name.toLowerCase() === 'websearch' ? t('streamLog.webSearch') : t('streamLog.webFetch') }}</span>
+          <span class="log-label text-xs font-mono font-semibold shrink-0 text-cyan-700 dark:text-cyan-300">{{ entry.name.toLowerCase() === 'websearch' ? t('streamLog.webSearch') : t('streamLog.webFetch') }}</span>
           <span class="text-meta font-mono text-subtle-foreground truncate">{{ previewInput(entry.input) }}</span>
           <span v-if="entry.result?.is_error" class="log-status ml-auto text-2xs text-destructive shrink-0 flex items-center gap-0.5"><XCircle class="h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.error') }}</span>
           <span v-else-if="entry.result" class="log-status ml-auto text-2xs text-success/80 shrink-0 flex items-center gap-0.5"><CheckCircle2 class="h-3 w-3" :stroke-width="1.75" /></span>
-          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.loading') }}</span>
+          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" /><span class="log-status-text">{{ t('streamLog.loading') }}</span></span>
         </button>
-        <div v-if="expanded[keyOf(entry)] && entry.result" class="border-t border-border px-3 py-2">
-          <div
-            v-if="!entry.result.is_error"
-            v-file-links v-mermaid v-copy-code
-            v-html="renderText(entry.result.content)"
-            class="markdown-output text-sm leading-relaxed text-foreground max-h-[32rem] overflow-auto"
-            @click="onProseClick"
-          />
-          <pre v-else class="text-meta font-mono text-destructive whitespace-pre-wrap break-words max-h-96 overflow-auto">{{ outputText(entry, entry.result.content) }}</pre>
-          <button
-            v-if="outputClipped(entry, entry.result.content)"
-            class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
-            @click.stop="showFullOutput(entry)"
-          >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
-        </div>
+        <MotionCollapse :open="!!expanded[keyOf(entry)] && !!entry.result" :animate="motion">
+          <div v-if="entry.result" class="border-t border-border px-3 py-2">
+            <div
+              v-if="!entry.result.is_error"
+              v-file-links v-mermaid v-copy-code
+              v-html="renderText(entry.result.content)"
+              class="markdown-output text-sm leading-relaxed text-foreground max-h-[32rem] overflow-auto"
+              @click="onProseClick"
+            />
+            <pre v-else class="text-meta font-mono text-destructive whitespace-pre-wrap break-words max-h-96 overflow-auto">{{ outputText(entry, entry.result.content) }}</pre>
+            <button
+              v-if="outputClipped(entry, entry.result.content)"
+              class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
+              @click.stop="showFullOutput(entry)"
+            >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
+          </div>
+        </MotionCollapse>
       </div>
 
       <!-- ExitPlanMode: Claude's proposed plan, rendered as markdown. -->
@@ -1574,17 +1841,19 @@ function toolResult(e: StreamEntry): unknown {
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
           <ChevronRight class="log-chev h-3 w-3 text-subtle-foreground transition-transform shrink-0" :stroke-width="1.75" :class="{ 'rotate-90': expanded[keyOf(entry)] }" />
           <ClipboardList class="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" :stroke-width="1.75" />
-          <span class="text-xs font-mono font-semibold shrink-0 text-indigo-700 dark:text-indigo-300">{{ t('streamLog.plan') }}</span>
+          <span class="log-label text-xs font-mono font-semibold shrink-0 text-indigo-700 dark:text-indigo-300">{{ t('streamLog.plan') }}</span>
           <span class="text-meta text-subtle-foreground truncate">{{ t('streamLog.proposedPlan') }}</span>
         </button>
-        <div v-if="expanded[keyOf(entry)]" class="border-t border-border px-3 py-2">
-          <div
-            v-file-links v-mermaid v-copy-code
-            v-html="renderText(planContent(entry.input))"
-            class="markdown-output text-sm leading-relaxed text-foreground"
-            @click="onProseClick"
-          />
-        </div>
+        <MotionCollapse :open="!!expanded[keyOf(entry)]" :animate="motion">
+          <div class="border-t border-border px-3 py-2">
+            <div
+              v-file-links v-mermaid v-copy-code
+              v-html="renderText(planContent(entry.input))"
+              class="markdown-output text-sm leading-relaxed text-foreground"
+              @click="onProseClick"
+            />
+          </div>
+        </MotionCollapse>
       </div>
 
       <!-- MCP tool / elicitation: server + action are surfaced up front. -->
@@ -1596,7 +1865,7 @@ function toolResult(e: StreamEntry): unknown {
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
           <ChevronRight class="log-chev h-3 w-3 text-subtle-foreground transition-transform shrink-0" :stroke-width="1.75" :class="{ 'rotate-90': expanded[keyOf(entry)] }" />
           <Server class="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" :stroke-width="1.75" />
-          <span class="text-xs font-mono font-semibold shrink-0 text-teal-700 dark:text-teal-300">{{ t('streamLog.mcp') }}</span>
+          <span class="log-label text-xs font-mono font-semibold shrink-0 text-teal-700 dark:text-teal-300">{{ t('streamLog.mcp') }}</span>
           <span class="text-2xs font-mono shrink-0 rounded border border-border bg-foreground/4 px-1.5 py-0.5 text-subtle-foreground truncate max-w-[10rem]" :title="mcpServerLabel(entry)">
             {{ mcpServerLabel(entry) }}
           </span>
@@ -1604,41 +1873,43 @@ function toolResult(e: StreamEntry): unknown {
           <span v-if="mcpSummary(entry)" class="text-meta text-subtle-foreground truncate">{{ mcpSummary(entry) }}</span>
           <span v-if="entry.result?.is_error" class="log-status ml-auto text-2xs text-destructive shrink-0 flex items-center gap-0.5"><XCircle class="h-3 w-3" :stroke-width="1.75" />denied</span>
           <span v-else-if="entry.result" class="log-status ml-auto text-2xs text-success/80 shrink-0 flex items-center gap-0.5"><CheckCircle2 class="h-3 w-3" :stroke-width="1.75" /></span>
-          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />waiting…</span>
+          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" /><span class="log-status-text">waiting…</span></span>
         </button>
-        <div v-if="expanded[keyOf(entry)]" class="border-t border-border">
-          <div class="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-1 px-3 py-2 bg-black/20 dark:bg-black/25 text-meta">
-            <div class="uppercase tracking-wider text-subtle-foreground">server</div>
-            <div class="font-mono text-foreground/75 truncate">{{ mcpServerLabel(entry) }}</div>
-            <div class="uppercase tracking-wider text-subtle-foreground">action</div>
-            <div class="font-mono text-foreground/75 truncate">{{ mcpActionLabel(entry) }}</div>
-            <template v-if="mcpSummary(entry)">
-              <div class="uppercase tracking-wider text-subtle-foreground">message</div>
-              <div class="text-foreground/70 whitespace-pre-wrap break-words">{{ mcpSummary(entry) }}</div>
-            </template>
+        <MotionCollapse :open="!!expanded[keyOf(entry)]" :animate="motion">
+          <div class="border-t border-border">
+            <div class="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-1 px-3 py-2 bg-black/20 dark:bg-black/25 text-meta">
+              <div class="uppercase tracking-wider text-subtle-foreground">server</div>
+              <div class="font-mono text-foreground/75 truncate">{{ mcpServerLabel(entry) }}</div>
+              <div class="uppercase tracking-wider text-subtle-foreground">action</div>
+              <div class="font-mono text-foreground/75 truncate">{{ mcpActionLabel(entry) }}</div>
+              <template v-if="mcpSummary(entry)">
+                <div class="uppercase tracking-wider text-subtle-foreground">message</div>
+                <div class="text-foreground/70 whitespace-pre-wrap break-words">{{ mcpSummary(entry) }}</div>
+              </template>
+            </div>
+            <div class="px-3 py-2 border-t border-border">
+              <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">input</div>
+              <pre class="text-meta font-mono text-foreground/70 whitespace-pre-wrap break-words max-h-60 overflow-auto">{{ outputText(entry, prettyInput(entry.input)) }}</pre>
+              <button
+                v-if="outputClipped(entry, prettyInput(entry.input))"
+                class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
+                @click.stop="showFullOutput(entry)"
+              >{{ t('streamLog.showAllOutput', { size: formatSize(prettyInput(entry.input).length) }) }}</button>
+            </div>
+            <div v-if="entry.result" class="px-3 py-2 border-t border-border">
+              <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">{{ entry.result.is_error ? 'status' : 'output' }}</div>
+              <pre
+                class="text-meta font-mono whitespace-pre-wrap break-words max-h-96 overflow-auto"
+                :class="entry.result.is_error ? 'text-destructive' : 'text-foreground/70'"
+              >{{ outputText(entry, entry.result.content) }}</pre>
+              <button
+                v-if="outputClipped(entry, entry.result.content)"
+                class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
+                @click.stop="showFullOutput(entry)"
+              >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
+            </div>
           </div>
-          <div class="px-3 py-2 border-t border-border">
-            <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">input</div>
-            <pre class="text-meta font-mono text-foreground/70 whitespace-pre-wrap break-words max-h-60 overflow-auto">{{ outputText(entry, prettyInput(entry.input)) }}</pre>
-            <button
-              v-if="outputClipped(entry, prettyInput(entry.input))"
-              class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
-              @click.stop="showFullOutput(entry)"
-            >{{ t('streamLog.showAllOutput', { size: formatSize(prettyInput(entry.input).length) }) }}</button>
-          </div>
-          <div v-if="entry.result" class="px-3 py-2 border-t border-border">
-            <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">{{ entry.result.is_error ? 'status' : 'output' }}</div>
-            <pre
-              class="text-meta font-mono whitespace-pre-wrap break-words max-h-96 overflow-auto"
-              :class="entry.result.is_error ? 'text-destructive' : 'text-foreground/70'"
-            >{{ outputText(entry, entry.result.content) }}</pre>
-            <button
-              v-if="outputClipped(entry, entry.result.content)"
-              class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
-              @click.stop="showFullOutput(entry)"
-            >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
-          </div>
-        </div>
+        </MotionCollapse>
       </div>
 
       <!-- Tool call -->
@@ -1664,7 +1935,7 @@ function toolResult(e: StreamEntry): unknown {
             :class="toolStyle(entry.name).iconClass"
             :stroke-width="1.75"
           />
-          <span class="text-xs font-mono font-semibold shrink-0" :class="toolStyle(entry.name).nameClass">{{ entry.name }}</span>
+          <span class="log-label text-xs font-mono font-semibold shrink-0" :class="toolStyle(entry.name).nameClass">{{ entry.name }}</span>
           <!-- File-based tool: the path is clickable to preview the file. -->
           <span
             v-if="fileTarget(entry.input)"
@@ -1680,33 +1951,35 @@ function toolResult(e: StreamEntry): unknown {
           <span v-else-if="entry.result" class="log-status ml-auto text-2xs text-success/80 shrink-0 flex items-center gap-0.5">
             <CheckCircle2 class="h-3 w-3" :stroke-width="1.75" />
           </span>
-          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />running…</span>
+          <span v-else class="log-status ml-auto text-2xs text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" /><span class="log-status-text">running…</span></span>
         </button>
-        <div v-if="expanded[keyOf(entry)]" class="border-t border-border">
-          <div class="px-3 py-2 bg-black/20 dark:bg-black/25">
-            <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">input</div>
-            <pre class="text-meta font-mono text-foreground/70 whitespace-pre-wrap break-words max-h-60 overflow-auto">{{ outputText(entry, prettyInput(entry.input)) }}</pre>
-            <button
-              v-if="outputClipped(entry, prettyInput(entry.input))"
-              class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
-              @click.stop="showFullOutput(entry)"
-            >{{ t('streamLog.showAllOutput', { size: formatSize(prettyInput(entry.input).length) }) }}</button>
-          </div>
-          <div v-if="entry.result" class="px-3 py-2 border-t border-border">
-            <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">
-              {{ entry.result.is_error ? 'error' : 'output' }}
+        <MotionCollapse :open="!!expanded[keyOf(entry)]" :animate="motion">
+          <div class="border-t border-border">
+            <div class="px-3 py-2 bg-black/20 dark:bg-black/25">
+              <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">input</div>
+              <pre class="text-meta font-mono text-foreground/70 whitespace-pre-wrap break-words max-h-60 overflow-auto">{{ outputText(entry, prettyInput(entry.input)) }}</pre>
+              <button
+                v-if="outputClipped(entry, prettyInput(entry.input))"
+                class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
+                @click.stop="showFullOutput(entry)"
+              >{{ t('streamLog.showAllOutput', { size: formatSize(prettyInput(entry.input).length) }) }}</button>
             </div>
-            <pre
-              class="text-meta font-mono whitespace-pre-wrap break-words max-h-96 overflow-auto"
-              :class="entry.result.is_error ? 'text-destructive' : 'text-foreground/70'"
-            >{{ outputText(entry, entry.result.content) }}</pre>
-            <button
-              v-if="outputClipped(entry, entry.result.content)"
-              class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
-              @click.stop="showFullOutput(entry)"
-            >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
+            <div v-if="entry.result" class="px-3 py-2 border-t border-border">
+              <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">
+                {{ entry.result.is_error ? 'error' : 'output' }}
+              </div>
+              <pre
+                class="text-meta font-mono whitespace-pre-wrap break-words max-h-96 overflow-auto"
+                :class="entry.result.is_error ? 'text-destructive' : 'text-foreground/70'"
+              >{{ outputText(entry, entry.result.content) }}</pre>
+              <button
+                v-if="outputClipped(entry, entry.result.content)"
+                class="mt-1 text-2xs text-primary/80 hover:text-primary cursor-pointer"
+                @click.stop="showFullOutput(entry)"
+              >{{ t('streamLog.showAllOutput', { size: formatSize(entry.result.content.length) }) }}</button>
+            </div>
           </div>
-        </div>
+        </MotionCollapse>
       </div>
 
       <!-- Turn end. A failed turn (or one whose result carries its own text)
@@ -1790,9 +2063,17 @@ function toolResult(e: StreamEntry): unknown {
     </template>
     </StreamLogChunk>
 
-    <!-- Running indicator -->
+    <!-- Running indicator. With `motion`, a live status line: what the agent
+         is doing, for how long, the context size. -->
+    <StreamStatusLine
+      v-if="liveStatus && !lastEntryIsResult"
+      :kind="liveStatus.kind"
+      :target="liveStatus.target"
+      :since="liveStatus.since"
+      :tokens="statusTokens"
+    />
     <div
-      v-if="running && !lastEntryIsResult"
+      v-else-if="running && !lastEntryIsResult"
       class="thinking-indicator flex items-center gap-2 text-xs font-mono"
     >
       <span class="inline-flex">
@@ -1815,8 +2096,10 @@ function toolResult(e: StreamEntry): unknown {
    entry only opts in once its real height has been MEASURED (`data-measured`,
    `--stream-entry-h` from the size observer), so the placeholder it leaves is
    the size it really had and scrollHeight never jumps. Unscoped: Vue's scoped
-   rewrite doesn't handle the `of S` selector argument. */
-.stream-log--live > [data-entry][data-measured]:nth-last-child(n + 2 of [data-entry]) {
+   rewrite doesn't handle the `of S` selector argument. A step folded into its
+   group's summary (`data-fold="closed"`, motion) is 0 tall: it must not keep
+   reserving the height it was measured at. */
+.stream-log--live > [data-entry][data-measured]:not([data-fold='closed']):nth-last-child(n + 2 of [data-entry]) {
   content-visibility: auto;
   contain-intrinsic-size: auto var(--stream-entry-h);
 }
@@ -1841,7 +2124,11 @@ function toolResult(e: StreamEntry): unknown {
 </style>
 
 <style scoped>
-/* Calm by design (the app stays open all day): icon and word are static. */
+/* Calm by design (the app stays open all day): without `motion` (the phone
+   layout) icon and word are static. With it, the status line's label shimmers
+   — but only while the run is live AND the window is focused and visible
+   (chat-motion.css, lib/windowActivity), so an idle window does no per-frame
+   work. */
 .thinking-text {
   color: rgba(148, 163, 184, 0.8);
 }

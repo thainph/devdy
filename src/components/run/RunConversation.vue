@@ -2,7 +2,8 @@
 // The session screen's transcript scroller: a loading state, "show earlier /
 // later" pagers around the StreamLog, or — for logs older than the stream
 // format — the pre-rendered Markdown. The container owns the scrolling logic
-// and reads the element through `el`.
+// and reads the element through `el`. Its StreamLog renders with chat motion
+// (both users — the desktop app and the desktop web layout — want it).
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Loader2 } from 'lucide-vue-next'
@@ -23,6 +24,8 @@ defineProps<{
   canEditMessages?: boolean
   /** The log's identity (run id): StreamLog drops per-entry UI state on change. */
   resetKey?: string | null
+  /** Context tokens, shown on the live status line when known. */
+  statusTokens?: number
   /** Reading the log: a spinner with `loadingText` instead of the transcript. */
   loading?: boolean
   loadingText?: string
@@ -102,6 +105,8 @@ defineExpose({ el })
         :file-matcher="fileMatcher"
         :can-edit-messages="canEditMessages"
         :reset-key="resetKey"
+        :status-tokens="statusTokens"
+        motion
         @open-file="(p, l) => emit('open-file', p, l)"
         @edit-message="(text, images) => emit('edit-message', text, images)"
         @open-url="(u) => emit('open-url', u)"

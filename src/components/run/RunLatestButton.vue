@@ -1,5 +1,7 @@
 <script setup lang="ts">
 // "Latest": back to the bottom of the transcript after scrolling up away from it.
+// Callers wrap it in <Transition name="motion-pop"> (fades + scales in and out,
+// chat-motion.css); its colour change on hover stays a plain transition.
 import { useI18n } from 'vue-i18n'
 import { ChevronDown } from 'lucide-vue-next'
 
