@@ -847,8 +847,16 @@ pub(crate) async fn upsert_session_run_core(
                     // finishing write doesn't clobber it; a real external edit
                     // advances the transcript past the margin, and from then on we
                     // track size exactly.
+                    // The CLI also appends bookkeeping lines (`cost-state`,
+                    // `last-prompt`, …) minutes after a turn, e.g. when its
+                    // process exits: the conversation itself must be newer,
+                    // not just the file.
                     None => match (file_mtime(&file), file_mtime(&conv_path)) {
-                        (Some(n), Some(c)) => n > c + std::time::Duration::from_secs(5),
+                        (Some(n), Some(c)) => {
+                            let margin = std::time::Duration::from_secs(5);
+                            n > c + margin
+                                && last_content_time(&file, format).is_none_or(|t| t > c + margin)
+                        }
                         (Some(_), None) => true,
                         _ => false,
                     },
@@ -1048,6 +1056,52 @@ pub(crate) async fn upsert_session_run_core(
 
 fn file_mtime(path: &Path) -> Option<std::time::SystemTime> {
     fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Most bytes [`last_content_time`] reads back from a transcript's end.
+const CONTENT_SCAN_MAX: u64 = 8 * 1024 * 1024;
+
+/// When the transcript's last conversation line (one that `format` turns into
+/// log output) was written, from its `timestamp`. Read back from the end, so
+/// trailing bookkeeping lines are skipped without reading the whole file.
+/// `None` when unknown: no such line near the end, or it carries no timestamp.
+fn last_content_time(file: &Path, format: TranscriptFormat) -> Option<std::time::SystemTime> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(file).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut window: u64 = 256 * 1024;
+    loop {
+        let start = len.saturating_sub(window);
+        f.seek(SeekFrom::Start(start)).ok()?;
+        let mut buf = Vec::with_capacity((len - start) as usize);
+        (&mut f).take(len - start).read_to_end(&mut buf).ok()?;
+        // A window starting mid-file begins with a partial line: skip it.
+        let body = if start == 0 {
+            &buf[..]
+        } else {
+            match buf.iter().position(|&b| b == b'\n') {
+                Some(i) => &buf[i + 1..],
+                None => &[][..],
+            }
+        };
+        for line in body.split(|&b| b == b'\n').rev() {
+            let Ok(v) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            let mut out = Vec::new();
+            (format.convert)(&mut ParseState::default(), &v, "", &mut out);
+            if out.is_empty() {
+                continue;
+            }
+            let ts = v.get("timestamp").and_then(|t| t.as_str())?;
+            let ts = chrono::DateTime::parse_from_rfc3339(ts).ok()?;
+            return Some(std::time::SystemTime::from(ts));
+        }
+        if start == 0 || window >= CONTENT_SCAN_MAX {
+            return None;
+        }
+        window *= 4;
+    }
 }
 
 /// Claude wrapper around [`upsert_session_run_core`]: resolves the native
@@ -1441,6 +1495,31 @@ mod tests {
     }
 
     use super::test_support::*;
+
+    #[test]
+    fn last_content_time_skips_trailing_bookkeeping() {
+        let p = temp_file(
+            "last_content",
+            concat!(
+                r#"{"type":"user","timestamp":"2026-12-30T08:40:01.000Z","message":{"role":"user","content":"hi"}}"#,
+                "\n",
+                r#"{"type":"assistant","timestamp":"2026-12-30T08:40:28.512Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}"#,
+                "\n",
+                r#"{"type":"last-prompt","lastPrompt":"hi"}"#,
+                "\n",
+                r#"{"type":"cost-state","costUSD":1}"#,
+                "\n",
+            ),
+        );
+        let want = chrono::DateTime::parse_from_rfc3339("2026-12-30T08:40:28.512Z").unwrap();
+        assert_eq!(last_content_time(&p, CLAUDE_FORMAT), Some(std::time::SystemTime::from(want)));
+        // Only bookkeeping: unknown.
+        let q = temp_file("no_content", "{\"type\":\"cost-state\"}\n");
+        assert_eq!(last_content_time(&q, CLAUDE_FORMAT), None);
+        let _ = fs::remove_file(p);
+        let _ = fs::remove_file(q);
+    }
+
 
     /// A first session chunk, what an external `claude` appends later, and a
     /// different (shorter) transcript that replaces it. `{CWD}` = project.
