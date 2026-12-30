@@ -314,8 +314,7 @@
       "gitlab": "Tài khoản GitLab",
       "aws": "Tài khoản AWS",
       "azure": "Tài khoản Azure",
-      "cloudflare": "Tài khoản Cloudflare",
-      "claude": "Tài khoản Claude"
+      "cloudflare": "Tài khoản Cloudflare"
     }
   },
   "confirm": {
@@ -422,9 +421,7 @@
     "enable": "Bật {name}",
     "disable": "Tắt {name}",
     "claudeAccount": "Account Claude",
-    "defaultAccount": "Account mặc định",
-    "claudeFollowDefault": "Đang dùng account mặc định ({name}).",
-    "claudeFollowDefaultNone": "Đang dùng cấu hình Claude mặc định."
+    "defaultAccount": "Account mặc định"
   },
   "settingsMenu": {
     "device": "Thiết bị này",

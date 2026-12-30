@@ -813,12 +813,6 @@ export interface BuiltinToggle {
   global: boolean
 }
 
-/** One managed Claude account as a project switch: `enabled` when the project
- * is linked to it, `is_default` for the default it otherwise follows. */
-export interface ClaudeAccountToggle extends ToggleItem {
-  is_default: boolean
-}
-
 /** What is switched on for one project. Names + on/off only — never server
  * config, hosts, logins, env / header values or tokens. */
 export interface ProjectTogglesKind {
@@ -837,8 +831,6 @@ export interface ProjectTogglesKind {
   azure_accounts: ToggleItem[]
   /** Empty from an older Host. */
   cloudflare_accounts: ToggleItem[]
-  /** At most one enabled; none means the project follows the default. */
-  claude_accounts: ClaudeAccountToggle[]
   /** The project's default account of each git / cloud kind: the row the Host
    * marks `is_default`. Kept off the rows themselves so the phone's switch
    * screens (which read `is_default` as the Claude app-wide default) are
@@ -2170,14 +2162,6 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         aws_accounts: items(o.aws_accounts),
         azure_accounts: items(o.azure_accounts),
         cloudflare_accounts: items(o.cloudflare_accounts),
-        claude_accounts: (Array.isArray(o.claude_accounts) ? o.claude_accounts : [])
-          .filter(isToggleItem)
-          .map((i) => ({
-            id: i.id,
-            name: i.name,
-            enabled: i.enabled,
-            is_default: (i as unknown as Record<string, unknown>).is_default === true,
-          })),
         default_account_ids,
       }
     }
@@ -3601,7 +3585,6 @@ export type ToggleKind =
   | 'aws_account'
   | 'azure_account'
   | 'cloudflare_account'
-  | 'claude_account'
 
 /** Advertise coalesced output batches ({@link OutputBatchKind}). */
 export const FEATURE_OUTPUT_BATCH = 'output_batch'

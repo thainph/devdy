@@ -48,7 +48,6 @@ const TOGGLES = {
   gitlab_accounts: [],
   aws_accounts: [],
   azure_accounts: [],
-  claude_accounts: [{ id: 'c1', name: 'main', enabled: false, is_default: true }],
 }
 
 async function emit(page: Page, frame: unknown): Promise<void> {
@@ -157,10 +156,10 @@ test('project settings hold the switches, in the desktop frame', async ({ page }
   await emit(page, TOGGLES)
 
   // Only the switch sections; Overview / Board / Tool permissions stay on the desktop.
-  for (const s of ['Skills', 'Rules', 'MCP', 'Servers', 'GitHub', 'GitLab', 'AWS', 'Azure', 'Claude']) {
+  for (const s of ['Skills', 'Rules', 'MCP', 'Servers', 'GitHub', 'GitLab', 'AWS', 'Azure']) {
     await expect(settings.getByRole('button', { name: s, exact: true })).toBeVisible()
   }
-  for (const s of ['Overview', 'GitHub Project', 'Tool Permissions']) {
+  for (const s of ['Overview', 'GitHub Project', 'Tool Permissions', 'Claude']) {
     await expect(settings.getByRole('button', { name: s, exact: true })).toHaveCount(0)
   }
   const rows = settings.locator('[data-toggle-row]')
@@ -186,10 +185,6 @@ test('project settings hold the switches, in the desktop frame', async ({ page }
   await settings.getByRole('button', { name: 'MCP', exact: true }).click()
   await expect(settings.getByText('devdy', { exact: true })).toBeVisible()
   await expect(settings.getByText('Applies to every project')).toBeVisible()
-
-  // Claude: none linked → which default applies.
-  await settings.getByRole('button', { name: 'Claude', exact: true }).click()
-  await expect(settings.getByText('Using the default account (main).')).toBeVisible()
 
   // Rules: empty → added on the desktop.
   await settings.getByRole('button', { name: 'Rules', exact: true }).click()

@@ -2,12 +2,9 @@
 /**
  * Per-project switches on the phone Controller (spec §2.B3), one screen per
  * `group` of the project's Setting (skills, rules, MCP servers, deploy targets,
- * or one kind of git / cloud / Claude account), for the project the parent
+ * or one kind of git / cloud account), for the project the parent
  * opened. Switches only — the Host sends ids and names, never env / header
  * values, hosts, logins or tokens, and those stay editable on the desktop alone.
- *
- * A project uses at most one Claude account: switching one on moves the link
- * there, switching it off returns the project to the default account.
  *
  * The built-in `devdy` / `google` MCP servers are app-wide settings today; while
  * the Host reports one `global`, its row says so, since flipping it changes
@@ -55,16 +52,6 @@ const current = computed(() => (props.toggles?.project_id === props.projectId ? 
 const rows = computed(() => (current.value ? toggleRows(current.value, props.group) : []))
 
 const isAccount = computed(() => ['github', 'gitlab', 'aws', 'azure', 'cloudflare'].includes(props.group))
-
-/** Claude: which account applies while none is linked. */
-const claudeHint = computed(() => {
-  const tg = current.value
-  if (props.group !== 'claude' || !tg || tg.claude_accounts.some((a) => a.enabled)) return null
-  const def = tg.claude_accounts.find((a) => a.is_default)
-  return def
-    ? t('controller.projectToggles.claudeFollowDefault', { name: def.name })
-    : t('controller.projectToggles.claudeFollowDefaultNone')
-})
 </script>
 
 <template>
@@ -101,9 +88,8 @@ const claudeHint = computed(() => {
       </p>
 
       <template v-else>
-        <p v-if="claudeHint" class="mb-2 px-0.5 text-xs text-muted-foreground">{{ claudeHint }}</p>
         <p v-if="!rows.length" class="py-10 text-center text-sm text-subtle-foreground">
-          {{ isAccount || group === 'claude' ? t('controller.projectToggles.noAccounts') : t('controller.projectToggles.none') }}
+          {{ isAccount ? t('controller.projectToggles.noAccounts') : t('controller.projectToggles.none') }}
         </p>
         <div v-else class="ui-card overflow-hidden rounded-xl border border-border bg-card">
           <div

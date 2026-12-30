@@ -314,8 +314,7 @@
       "gitlab": "GitLab accounts",
       "aws": "AWS accounts",
       "azure": "Azure accounts",
-      "cloudflare": "Cloudflare accounts",
-      "claude": "Claude account"
+      "cloudflare": "Cloudflare accounts"
     }
   },
   "confirm": {
@@ -422,9 +421,7 @@
     "enable": "Turn on {name}",
     "disable": "Turn off {name}",
     "claudeAccount": "Claude account",
-    "defaultAccount": "Default account",
-    "claudeFollowDefault": "Using the default account ({name}).",
-    "claudeFollowDefaultNone": "Using the default Claude setup."
+    "defaultAccount": "Default account"
   },
   "settingsMenu": {
     "device": "This device",
