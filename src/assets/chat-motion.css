@@ -4,8 +4,9 @@
  * Timings and easings come from the --motion-* / --ease-* tokens (base.css).
  * Only opacity and transform animate, except the grid-rows collapse of a
  * folded step group / detail. Everything here is scoped to opt-in classes:
- * `.stream-log--motion` (a StreamLog rendered with `motion`, i.e. the desktop
- * app and the desktop web layout — the phone layout renders without it), the
+ * `.stream-log--motion` (a StreamLog rendered with `motion`: the desktop app,
+ * the desktop web layout, and the phone layout unless reduced motion is on —
+ * its own composer / sheet effects are in controller/phone-motion.css), the
  * composer / dock / latest-button classes the desktop run view uses. All of it
  * is off under `prefers-reduced-motion: reduce` (bottom of this file).
  * ------------------------------------------------------------------------- */

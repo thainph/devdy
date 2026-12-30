@@ -1,0 +1,86 @@
+/* ---------------------------------------------------------------------------
+ * Chat motion on the phone session view (SessionView with `.phone-motion`).
+ *
+ * The transcript itself reuses the desktop's motion (StreamLog `motion`,
+ * ../assets/chat-motion.css): streaming fade, entries rising in, the sent
+ * bubble, folded tool steps, shimmer, the live status line, diff count-up.
+ * This file only adapts what the phone draws itself — its composer, the
+ * Newest button and the permission bottom sheet — and sizes for touch.
+ *
+ * `.phone-motion` is set only while the user has not asked for reduced motion
+ * (composables/useChatMotion), so without it the phone renders exactly as it
+ * did before; the Transitions that use these names are `:css="motion"` too.
+ * Opacity / transform only, so it stays on the compositor (iOS Safari first).
+ * ------------------------------------------------------------------------- */
+
+@keyframes phone-sheet-up {
+  from { transform: translateY(100%); }
+}
+
+/* --- Composer: soft focus ring, a send button that answers the tap -------- */
+.phone-motion .phone-composer-field {
+  transition:
+    border-color var(--motion-fast) ease,
+    box-shadow var(--motion-base) var(--ease-out-soft);
+}
+/* Tahoe already draws this ring on every focused field (themes/tahoe.css). */
+:root:not([data-theme='tahoe']) .phone-motion .phone-composer-field:focus-within {
+  border-color: hsl(var(--primary) / 0.55);
+  box-shadow: 0 0 0 3px hsl(var(--primary) / 0.22);
+}
+.phone-motion .composer-action {
+  transition:
+    transform var(--motion-fast) var(--ease-out-back),
+    background-color var(--motion-fast) ease,
+    opacity var(--motion-fast) ease;
+}
+.phone-motion .composer-action:active:not(:disabled) {
+  transform: scale(0.9);
+}
+
+/* --- Newest: fades / scales in and out (`motion-pop`), dips when tapped ---- */
+/* Its centring is Tailwind's `translate` property, so `transform` stays free. */
+.phone-motion .phone-newest {
+  transition:
+    transform var(--motion-fast) var(--ease-out-soft),
+    background-color var(--motion-fast) ease;
+}
+.phone-motion .phone-newest:active {
+  transform: scale(0.94);
+}
+
+/* --- Permission sheet: slides up with one amber pulse, fades out ---------- */
+/* Leaving, `motion-perm-leave-*` (chat-motion.css) fades it over the composer
+ * that takes its place. */
+.phone-motion .phone-perm-sheet {
+  animation: phone-sheet-up var(--motion-slow) var(--ease-out-back) backwards;
+}
+.phone-motion .phone-perm-sheet::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  animation: motion-nudge 1s var(--motion-slow) ease-out both;
+}
+
+/* --- Touch: a folded step group's summary is a comfortable tap target ----- */
+@media (pointer: coarse) {
+  .phone-motion .stream-log--motion {
+    --step-group-head-h: 40px;
+  }
+  /* Tahoe's summary dot (chat-motion.css, placed for 30px) stays centred. */
+  [data-theme='tahoe'] .phone-motion .stream-log--motion > [data-fold-role='head'] > .step-group-head::before {
+    top: calc(11px + (var(--step-group-head-h) - 30px) / 2);
+  }
+}
+
+/* Belt and braces: the class is already absent under reduced motion. */
+@media (prefers-reduced-motion: reduce) {
+  .phone-motion .phone-perm-sheet,
+  .phone-motion .phone-perm-sheet::after {
+    animation: none !important;
+  }
+  .phone-motion :is(.phone-composer-field, .composer-action, .phone-newest) {
+    transition: none !important;
+  }
+}

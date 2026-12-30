@@ -44,6 +44,9 @@
  * transparency is set by ./appearance.ts). Controller-only glass is in skin.css. */
 @import "../assets/low-dpi.css";
 @import "../assets/accessibility.css";
+/* The desktop chat motion (chat-motion.css, via base.css) adapted to the phone
+ * session view's own composer, Newest button and permission sheet. */
+@import "./phone-motion.css";
 
 /* Pinch zoom stays allowed (controller.html's viewport), so iOS would also zoom
  * into any focused field set under 16px. Touch screens get 16px fields instead.
