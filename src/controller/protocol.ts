@@ -3107,6 +3107,8 @@ export type CoreAction =
   | 'start_run'
   | 'cancel_run'
   | 'send_chat_message'
+  | 'prewarm_run'
+  | 'release_prewarm'
   | 'set_run_meta'
   | 'set_run_model_pin'
   | 'set_run_engine'
@@ -3765,6 +3767,7 @@ export const FEATURE_DEVICE_SYNC = 'device_sync'
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
+  | 'prewarm'
   | 'data'
   | 'inbox'
   | 'remember'
@@ -4383,6 +4386,20 @@ export function projectToggleSetCmd(
  * clears its unread dot on every device. Host feature `seen`. */
 export function runSeenCmd(runId: string): CmdPayload {
   return { kind: 'cmd', action: 'run_seen', run_id: runId }
+}
+
+/** Start a finished run's process while its follow-up is typed (host feature
+ * `prewarm`): `permissionMode` is what the turn will resume with. The Host
+ * decides whether to; the ack says nothing about it. */
+export function prewarmRunCmd(runId: string, permissionMode?: string | null): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'prewarm_run', run_id: runId }
+  if (permissionMode) cmd.permission_mode = permissionMode
+  return cmd
+}
+
+/** Let go of a run's prewarmed process (the draft was cleared or left). */
+export function releasePrewarmCmd(runId: string): CmdPayload {
+  return { kind: 'cmd', action: 'release_prewarm', run_id: runId }
 }
 
 // ══ region: pr inbox commands (T4) ══════════════════════════════════════════

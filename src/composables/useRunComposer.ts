@@ -18,6 +18,7 @@ import { insertAtCaret } from '@/lib/insertAtCaret'
 import { topKByScore } from '@/lib/topK'
 import { composeFilePrompt } from '@/lib/remoteDesktop/runComposer'
 import { scoreMention } from '@/lib/runViewHelpers'
+import { ComposerPrewarm } from '@/lib/composerPrewarm'
 import type { useFollowAfterSend } from '@/composables/useFollowAfterSend'
 import type { useRunLauncher } from '@/composables/useRunLauncher'
 import type { useRunProjectFiles } from '@/composables/useRunProjectFiles'
@@ -137,9 +138,46 @@ export function useRunComposer(deps: {
         images: pendingImages.value.map(({ media_type, data }) => ({ media_type, data })),
         files: pendingFiles.value.map(({ name, path }) => ({ name, path })),
       })
+      typedInRun = true
+      updatePrewarm()
     },
   )
   onBeforeUnmount(() => draftsStore.flush())
+
+  // ── Prewarm while typing ──────────────────────────────────────────────────
+  // Typing a follow-up to a finished run starts its process in the background
+  // (see `composerPrewarm.ts`), so the send doesn't wait for the cold start.
+  // Only on the user's own edits: opening a run with a saved draft asks nothing.
+  const prewarm = new ComposerPrewarm({
+    prewarm: (runId, mode) => runsStore.prewarmRun(runId, mode ?? undefined),
+    release: (runId) => runsStore.releasePrewarm(runId),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+  })
+  let typedInRun = false
+  const prewarmResumable = computed(
+    () =>
+      !!currentSessionId.value &&
+      ['done', 'cancelled', 'failed', 'interrupted'].includes(currentStatus.value) &&
+      ['claude', 'codex'].includes(effectiveEngine.value) &&
+      !engineBannerStatus.value &&
+      !codexNotLoggedIn.value,
+  )
+  function updatePrewarm() {
+    if (!typedInRun) return
+    prewarm.update({
+      runId: currentRunId.value,
+      hasDraft: !!followUpInput.value.trim() || pendingImages.value.length > 0 || pendingFiles.value.length > 0,
+      resumable: prewarmResumable.value,
+      permissionMode: permissionMode.value || null,
+    })
+  }
+  watch(currentRunId, (_id, prev) => {
+    prewarm.left(prev)
+    typedInRun = false
+  })
+  watch([prewarmResumable, permissionMode], () => updatePrewarm())
+  onBeforeUnmount(() => prewarm.dispose())
 
   // Extensions we treat as inline images (base64 + thumbnail). Everything else is
   // attached by path.
@@ -687,6 +725,8 @@ export function useRunComposer(deps: {
       follow.onSend() // keep following as the reply streams in
 
       const resumeWith = { permissionMode: permissionMode.value || undefined }
+      // The resume borrows a prewarmed process, if any: it is not released.
+      prewarm.sent(id)
       if (!wasRunning) {
         setLocalRunStatus(id, 'running')
         await live.activate(id, projectId.value)

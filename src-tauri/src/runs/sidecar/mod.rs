@@ -35,7 +35,7 @@ use tokio::sync::Mutex as TokioMutex;
 
 // The per-run stdout/stderr drain (`drain_sidecar`) lives in its own module.
 mod drain;
-pub use drain::drain_sidecar;
+pub use drain::{drain_prewarmed, drain_sidecar, Prewarmed};
 
 const CLAUDE_AUTH_OVERRIDE_ENV: &[&str] = &[
     "ANTHROPIC_API_KEY",
@@ -1530,9 +1530,13 @@ async fn park_warm(
     stderr: &mut CappedLines<BufReader<ChildStderr>>,
     stderr_done: &mut bool,
     plan_usage_key: &str,
+    idle_timeout: std::time::Duration,
+    // Prewarmed (no turn ran yet): where the lines its first turn must still
+    // see go (see `hold_for_first_turn`).
+    mut held: Option<&mut Vec<String>>,
 ) -> Option<u64> {
     use crate::runs::warm;
-    let idle = tokio::time::sleep(warm::IDLE_TIMEOUT);
+    let idle = tokio::time::sleep(idle_timeout);
     tokio::pin!(idle);
     let mut handles = Some(handles);
     // Told once the process is gone (a cold start waits for it).
@@ -1543,7 +1547,7 @@ async fn park_warm(
             ctl = ctl_rx.recv() => match ctl {
                 Some(warm::Ctl::Lend(reply)) => {
                     let (go_tx, go_rx) = tokio::sync::oneshot::channel();
-                    let lent = warm::Lent { handles: handles.take().expect("parked handles"), go: go_tx };
+                    let lent = warm::Lent { handles: handles.take().expect("parked handles"), go: go_tx, prewarmed: false };
                     match reply.send(lent) {
                         Ok(()) => {
                             if let Ok(Some(next)) = go_rx.await {
@@ -1576,8 +1580,13 @@ async fn park_warm(
                     _ => {}
                 }
                 let line = take_line(stdout_buf);
-                if !parked_line_is_benign(app, db_pool, run_id, plan_usage_key, &line).await {
-                    break "unexpected output";
+                match held.as_deref_mut() {
+                    Some(held) if hold_for_first_turn(held, &line) => held.push(line),
+                    _ => {
+                        if !parked_line_is_benign(app, db_pool, run_id, plan_usage_key, &line).await {
+                            break "unexpected output";
+                        }
+                    }
                 }
             }
             line = stderr.next_line(), if !*stderr_done => {
@@ -1621,6 +1630,32 @@ async fn park_warm(
     drop(ctl_rx);
     None
 }
+
+/// Whether a prewarmed process's `line`, sent before its first turn, is kept
+/// for that turn: its `_devdy_ready` (heartbeat declaration), the notices and
+/// engine stderr a session start writes (a cold resume shows them too, up to
+/// [`HELD_MAX`] lines), and the one `system.init` the Codex sidecar sends when
+/// its thread is up — the turn's own init, which captures the session and is
+/// shown with it. Anything else is judged like any parked process's output; a
+/// second init is a turn.
+fn hold_for_first_turn(held: &[String], line: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    match v.get("type").and_then(|t| t.as_str()) {
+        Some("_devdy_ready") => true,
+        Some("_devdy_log" | "_devdy_stderr") => held.len() < HELD_MAX,
+        Some("system") if is_init_event(Some(&v)) => !held.iter().any(|l| {
+            serde_json::from_str::<Value>(l)
+                .ok()
+                .is_some_and(|h| is_init_event(Some(&h)))
+        }),
+        _ => false,
+    }
+}
+
+/// The most lines a prewarmed process keeps for its first turn.
+const HELD_MAX: usize = 256;
 
 /// Read (and discard) a parked process's output until stdout closes.
 async fn drain_until_exit(
@@ -4016,6 +4051,35 @@ mod turn_end_tests {
         assert!(usage_safe_warm("claude", Some("2.2.0 (Claude Code)")));
         assert!(!usage_safe_warm("claude", Some("2.1.268")));
         assert!(!usage_safe_warm("claude", None));
+    }
+
+    #[test]
+    fn a_prewarmed_process_holds_its_ready_and_first_init_for_its_turn() {
+        let ready = r#"{"type":"_devdy_ready","capabilities":{"heartbeat_ms":30000}}"#;
+        let init = r#"{"type":"system","subtype":"init","session_id":"t"}"#;
+        let mut held: Vec<String> = Vec::new();
+        assert!(hold_for_first_turn(&held, ready));
+        held.push(ready.into());
+        assert!(hold_for_first_turn(&held, init), "codex's one init");
+        held.push(init.into());
+        assert!(!hold_for_first_turn(&held, init), "a second init is a turn");
+        let notice = r#"{"type":"_devdy_log","level":"warn","text":"x"}"#;
+        assert!(
+            hold_for_first_turn(&held, notice),
+            "a start notice is shown with the turn"
+        );
+        let full: Vec<String> = vec![notice.to_string(); HELD_MAX];
+        assert!(!hold_for_first_turn(&full, notice), "bounded");
+        assert!(hold_for_first_turn(&full, ready));
+        for judged in [
+            r#"{"type":"_devdy_heartbeat"}"#,
+            r#"{"type":"_devdy_usage","usage":{}}"#,
+            r#"{"type":"assistant","message":{}}"#,
+            r#"{"type":"_devdy_closed","code":1}"#,
+            "not json",
+        ] {
+            assert!(!hold_for_first_turn(&[], judged), "{judged}");
+        }
     }
 
     #[test]

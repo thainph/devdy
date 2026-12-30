@@ -251,6 +251,7 @@ pub(crate) async fn send_user_message_inner(
     payload: SendUserMessagePayload,
     stamp_activity: bool,
 ) -> Result<(), String> {
+    crate::runs::turn_timing::begin(&payload.run_id, "send");
     // A follow-up turn consumes tokens like any other, so gate it too — against
     // the guardrail for this run's engine and the account the turn runs on (a
     // live run keeps the account it spawned with; a Claude resume takes the
@@ -331,7 +332,10 @@ pub(crate) async fn send_user_message_inner(
         move || async move { log_user_turn(&app, &run_id, &log_buf, &log_line).await }
     };
     match tokio::time::timeout(crate::runs::stdin_writer::ACK_TIMEOUT, &mut written).await {
-        Ok(Ok(Ok(()))) => record().await,
+        Ok(Ok(Ok(()))) => {
+            crate::runs::turn_timing::phase(&payload.run_id, "prompt_written");
+            record().await
+        }
         Ok(Ok(Err(e))) => return Err(e),
         Ok(Err(_)) => return Err("run is not accepting input".to_string()),
         Err(_) => {

@@ -10,6 +10,12 @@
 //        permissionMode?, allowedTools?, includePartialMessages?, noTools? } }
 //     noTools: true starts a session with NO tools at all (see applyNoTools).
 //     First prompt starts the session; later prompts are follow-up user turns.
+//   { "type": "prewarm", "options"?: {...} }
+//     Start the session now with NO prompt (Devdy's prewarm, while the user is
+//     still typing): the CLI boots, resumes DEVDY_RESUME_SESSION and connects
+//     its MCP servers / claude.ai connectors, then waits; the next `prompt` is
+//     its first user turn. Measured on 2.1.346: init then arrives ~25ms after
+//     that prompt instead of ~1.2s with connectors. Ignored once started.
 //   { "type": "permission_response", "requestId": "...", "decision": "allow"|"deny",
 //        "reason"?: "...", "always"?: bool }
 //   { "type": "interrupt" }   // ask the agent to stop at a safe boundary
@@ -423,10 +429,12 @@ async function reportConnectors(plan) {
   }
 }
 
+// `firstText` null: start without a first message (prewarm); the CLI comes up
+// and waits for the first prompt on the input queue.
 function startQuery(firstText, opts = {}, firstImages) {
   inputQueue = new MessageQueue()
   unconfirmedInput = []
-  pushInput(userMessage(firstText, firstImages))
+  if (firstText !== null) pushInput(userMessage(firstText, firstImages))
 
   // Auto-allowed tools (e.g. a conductor's own `mcp__conductor`). Bare names are
   // matched here inside canUseTool rather than passed to the SDK as
@@ -876,6 +884,12 @@ rl.on('line', (raw) => {
         startQuery(cmd.text ?? '', cmd.options || {}, cmd.images)
       } else if (inputQueue) {
         pushInput(userMessage(cmd.text ?? '', cmd.images))
+      }
+      break
+    case 'prewarm':
+      if (!started) {
+        started = true
+        startQuery(null, cmd.options || {})
       }
       break
     case 'permission_response': {
