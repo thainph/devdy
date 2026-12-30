@@ -55,5 +55,37 @@
     "turnFinished": "Turn finished",
     "turnFailed": "Turn failed",
     "awaitingInput": "Waiting for your approval or answer"
+  },
+  "status": {
+    "thinking": "Thinking",
+    "reading": "Reading {target}",
+    "editing": "Editing {target}",
+    "writing": "Writing {target}",
+    "running": "Running {target}",
+    "searching": "Searching {target}",
+    "webSearch": "Searching the web",
+    "fetching": "Fetching {target}",
+    "agent": "Agent: {target}",
+    "agentPlain": "Running an agent",
+    "tool": "Using {target}",
+    "permission": "Waiting for your permission",
+    "question": "Waiting for your answer",
+    "answering": "Writing the answer",
+    "elapsed": "{n}s",
+    "tokens": "{n} in context"
+  },
+  "group": {
+    "summary": "{list}",
+    "separator": ", ",
+    "read": "read {n} file | read {n} files",
+    "search": "searched {n} time | searched {n} times",
+    "edit": "edited {n} file | edited {n} files",
+    "run": "ran {n} command | ran {n} commands",
+    "web": "made {n} web request | made {n} web requests",
+    "agent": "ran {n} agent | ran {n} agents",
+    "mcp": "called {n} MCP tool | called {n} MCP tools",
+    "other": "used {n} tool | used {n} tools",
+    "expand": "Show the steps",
+    "collapse": "Hide the steps"
   }
 }

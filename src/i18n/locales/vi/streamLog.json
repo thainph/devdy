@@ -55,5 +55,37 @@
     "turnFinished": "Đã xong lượt",
     "turnFailed": "Lượt bị lỗi",
     "awaitingInput": "Đang chờ bạn duyệt hoặc trả lời"
+  },
+  "status": {
+    "thinking": "Đang suy nghĩ",
+    "reading": "Đang đọc {target}",
+    "editing": "Đang sửa {target}",
+    "writing": "Đang ghi {target}",
+    "running": "Đang chạy {target}",
+    "searching": "Đang tìm {target}",
+    "webSearch": "Đang tìm trên web",
+    "fetching": "Đang tải {target}",
+    "agent": "Agent: {target}",
+    "agentPlain": "Đang chạy agent",
+    "tool": "Đang dùng {target}",
+    "permission": "Đang chờ bạn cho phép",
+    "question": "Đang chờ bạn trả lời",
+    "answering": "Đang viết câu trả lời",
+    "elapsed": "{n}s",
+    "tokens": "{n} trong ngữ cảnh"
+  },
+  "group": {
+    "summary": "đã {list}",
+    "separator": ", ",
+    "read": "đọc {n} file | đọc {n} file",
+    "search": "tìm {n} lần | tìm {n} lần",
+    "edit": "sửa {n} file | sửa {n} file",
+    "run": "chạy {n} lệnh | chạy {n} lệnh",
+    "web": "gọi web {n} lần | gọi web {n} lần",
+    "agent": "chạy {n} agent | chạy {n} agent",
+    "mcp": "gọi {n} tool MCP | gọi {n} tool MCP",
+    "other": "dùng {n} tool | dùng {n} tool",
+    "expand": "Xem các bước",
+    "collapse": "Ẩn các bước"
   }
 }
