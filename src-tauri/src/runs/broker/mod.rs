@@ -3300,6 +3300,7 @@ mod tests {
                 cwd: None,
                 project_id: Some("p1".into()),
                 mcp_only: false,
+                reg_id: 0,
             },
         );
         let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver {
@@ -3532,6 +3533,7 @@ mod tests {
                 cwd: None,
                 project_id: Some("p1".into()),
                 mcp_only: false,
+                reg_id: 0,
             },
         );
         let _l = CLOCK_TEST_LOCK.lock().await;
@@ -3547,6 +3549,7 @@ mod tests {
                 cwd: None,
                 project_id: Some("p2".into()),
                 mcp_only: false,
+                reg_id: 0,
             },
         );
         let r = Conn::open(&env.handle.path)
@@ -3711,6 +3714,7 @@ mod tests {
                 cwd: None,
                 project_id: Some("p1".into()),
                 mcp_only: false,
+                reg_id: 0,
             },
         ));
         set_test_now(t0 + 60);
@@ -3792,6 +3796,7 @@ mod tests {
                         cwd: None,
                         project_id: Some("p1".into()),
                         mcp_only: false,
+                        reg_id: 0,
                     },
                 );
                 drop(guard);
@@ -4094,6 +4099,7 @@ mod tests {
             cwd: None,
             project_id: Some("p1".into()),
             mcp_only,
+            reg_id: 0,
         }
     }
 
@@ -4196,6 +4202,45 @@ mod tests {
         );
         drop(turn);
         assert!(runs.lock().unwrap().get(&run_id).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_released_prewarm_never_deregisters_the_next_prewarm() {
+        let (_db, runs, _approver, handle, run_id, server) = prewarm_env().await;
+        // Prewarm A, released: its drain still holds the guard for a moment.
+        let a = BrokerRunGuard::register(runs.clone(), run_id.clone(), ctx(true));
+        // Prewarm B of the same run (the user typed again) registers meanwhile.
+        let mut b = BrokerRunGuard::register(runs.clone(), run_id.clone(), ctx(true));
+        // A's drain lets go late: B's MCP-only registration stays.
+        drop(a);
+        assert_eq!(
+            crate::runs::broker_mcp_run(&runs, &run_id),
+            Some(("p1".to_string(), true))
+        );
+        let mcp = json!({"project_id": "p1", "run_id": run_id, "tool": "mcp", "argv": [], "server": server});
+        let mut c = Conn::open(&handle.path).await;
+        assert_eq!(c.send(mcp.clone()).await["decision"], "allow");
+        // B is borrowed (upgraded in place, same registration) and ends.
+        b.set_ctx(ctx(false));
+        assert_eq!(
+            crate::runs::broker_live_project(&runs, &run_id).as_deref(),
+            Some("p1")
+        );
+        drop(b);
+        assert!(runs.lock().unwrap().get(&run_id).is_none());
+        assert_eq!(c.send(mcp).await["decision"], "deny");
+    }
+
+    #[test]
+    fn a_guard_removes_only_its_own_registration() {
+        let runs = new_broker_runs();
+        // Full turns too: an older guard never removes a newer registration.
+        let old = BrokerRunGuard::register(runs.clone(), "r".into(), ctx(false));
+        let new = BrokerRunGuard::register(runs.clone(), "r".into(), ctx(false));
+        drop(old);
+        assert!(runs.lock().unwrap().contains_key("r"));
+        drop(new);
+        assert!(!runs.lock().unwrap().contains_key("r"));
     }
 
     #[test]

@@ -224,6 +224,7 @@ pub(super) async fn wire_broker(
             cwd: Some(project_path.to_string()),
             project_id: Some(project_id.to_string()),
             mcp_only: false,
+            reg_id: 0,
         },
     );
     wire_broker_env(app, db, cmd, &sock_path, run_id, project_id, project_path).await?;
@@ -557,6 +558,7 @@ pub(crate) async fn wire_backend_command(
             cwd: Some(cwd.to_string()),
             project_id: Some(project_id.to_string()),
             mcp_only: false,
+            reg_id: 0,
         },
     );
     let shim_dir = resolve_shim_dir(app)?;

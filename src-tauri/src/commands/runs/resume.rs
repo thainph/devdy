@@ -780,6 +780,7 @@ pub(super) async fn resume_run_body(
                 cwd: Some(run_cwd.clone()),
                 project_id: Some(project_id.clone()),
                 mcp_only: false,
+                reg_id: 0,
             };
             match &mut handles.broker_run {
                 // A prewarmed process's MCP-only registration becomes the
@@ -852,6 +853,7 @@ pub(super) async fn resume_run_body(
             cwd: Some(run_cwd.clone()),
             project_id: Some(project_id.clone()),
             mcp_only: true,
+            reg_id: 0,
         });
     }
     let broker_run: Option<BrokerRunGuard> = Some(broker);

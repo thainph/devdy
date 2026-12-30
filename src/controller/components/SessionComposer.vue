@@ -152,7 +152,8 @@ const MENTION_LIMIT = 50
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 const text = ref('')
-// The user typed in this run's draft (a restored draft alone asks nothing).
+// The user typed or attached something in this run's draft (a restored
+// draft alone asks nothing).
 const typedHere = ref(false)
 // Where the caret was when the textarea lost focus (tapping the saved prompt
 // picker blurs it), so an inserted prompt lands there.
@@ -426,6 +427,8 @@ let fileSeq = 0
 
 function pushPendingImage(mime: string, data: string): void {
   pendingImages.value.push({ id: `img-${imageSeq++}`, mime, data, url: `data:${mime};base64,${data}` })
+  // An attachment is a draft too (as on the desktop): it prewarms.
+  typedHere.value = true
 }
 
 function addImageFile(file: File | null): void {
@@ -480,6 +483,7 @@ function addAttachedFile(file: File): void {
       data_base64: url.slice(comma + 1),
     })
     pendingFiles.value.push({ id, name: file.name, path: file.name })
+    typedHere.value = true
   }
   reader.readAsDataURL(file)
 }
