@@ -10,6 +10,7 @@
 
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
@@ -18,6 +19,12 @@ use tokio::sync::broadcast;
 pub enum RemoteRunEvent {
     /// Raw stream-json SDK message (was `run:event:<id>`).
     Event { run_id: String, event: Value },
+    /// A partial-message text delta of the main thread (`stream_event`),
+    /// coalesced at the drain ([`crate::runs::sidecar`]'s remote deltas).
+    /// UI-only and droppable: never logged, never replayed, and only sent to a
+    /// Controller that advertised `stream_deltas`; the complete `assistant`
+    /// message that follows supersedes it.
+    Delta { run_id: String, event: Value },
     /// A console/output line (was `run:output:<id>`).
     Output {
         run_id: String,
@@ -75,6 +82,7 @@ impl RemoteRunEvent {
     pub fn run_id(&self) -> &str {
         match self {
             RemoteRunEvent::Event { run_id, .. }
+            | RemoteRunEvent::Delta { run_id, .. }
             | RemoteRunEvent::Output { run_id, .. }
             | RemoteRunEvent::PermissionRequest { run_id, .. }
             | RemoteRunEvent::Done { run_id, .. }
@@ -95,6 +103,19 @@ pub struct RemoteBus {
     /// The liveness notices active right now, per run and key: events alone
     /// leave a Controller that was away (or re-opens a run) with stale ones.
     attention: Arc<Mutex<HashMap<String, BTreeMap<String, RemoteRunEvent>>>>,
+    /// Forward loops whose Controller takes partial-message deltas: while none
+    /// does, the drain does not even parse them (see [`Self::wants_deltas`]).
+    delta_listeners: Arc<AtomicUsize>,
+}
+
+/// Held by a forward loop whose Controller takes deltas; dropping it (the loop
+/// ended) withdraws that interest.
+pub struct DeltaInterest(Arc<AtomicUsize>);
+
+impl Drop for DeltaInterest {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl RemoteBus {
@@ -104,6 +125,7 @@ impl RemoteBus {
         RemoteBus {
             tx,
             attention: Arc::default(),
+            delta_listeners: Arc::default(),
         }
     }
 
@@ -128,6 +150,28 @@ impl RemoteBus {
             RemoteRunEvent::Event { .. } | RemoteRunEvent::Output { .. }
         ));
         let _ = self.tx.send(event);
+    }
+
+    /// Whether any connected Controller takes partial-message deltas.
+    pub fn wants_deltas(&self) -> bool {
+        self.delta_listeners.load(Ordering::Relaxed) > 0 && self.tx.receiver_count() > 0
+    }
+
+    /// Register a forward loop as taking deltas, for as long as the guard lives.
+    pub fn delta_interest(&self) -> DeltaInterest {
+        self.delta_listeners.fetch_add(1, Ordering::Relaxed);
+        DeltaInterest(self.delta_listeners.clone())
+    }
+
+    /// Publish a coalesced delta, only while a Controller takes them.
+    pub fn publish_delta(&self, run_id: &str, event: Value) {
+        if !self.wants_deltas() {
+            return;
+        }
+        let _ = self.tx.send(RemoteRunEvent::Delta {
+            run_id: run_id.to_string(),
+            event,
+        });
     }
 
     /// Keep the active-notice snapshot in step (also while no one listens, so a
@@ -260,6 +304,22 @@ mod tests {
         bus.publish_stream(output);
         assert_eq!(built.get(), 1);
         assert!(matches!(rx.try_recv(), Ok(RemoteRunEvent::Output { .. })));
+    }
+
+    #[test]
+    fn deltas_go_out_only_while_a_controller_takes_them() {
+        let bus = RemoteBus::new();
+        let mut rx = bus.subscribe();
+        bus.publish_delta("r", Value::Null);
+        assert!(rx.try_recv().is_err(), "no delta interest yet");
+        let interest = bus.delta_interest();
+        assert!(bus.wants_deltas());
+        bus.publish_delta("r", Value::Null);
+        assert!(matches!(rx.try_recv(), Ok(RemoteRunEvent::Delta { .. })));
+        drop(interest);
+        assert!(!bus.wants_deltas());
+        bus.publish_delta("r", Value::Null);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

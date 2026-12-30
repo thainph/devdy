@@ -36,6 +36,8 @@ use tokio::sync::Mutex as TokioMutex;
 // The per-run stdout/stderr drain (`drain_sidecar`) lives in its own module.
 mod drain;
 pub use drain::{drain_prewarmed, drain_sidecar, Prewarmed};
+// Main-thread text deltas coalesced for Remote Control (`stream_deltas`).
+pub(crate) mod remote_deltas;
 
 const CLAUDE_AUTH_OVERRIDE_ENV: &[&str] = &[
     "ANTHROPIC_API_KEY",

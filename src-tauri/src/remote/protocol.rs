@@ -1831,6 +1831,14 @@ pub struct OutputLine {
 /// Feature flag a Controller advertises to receive coalesced output batches.
 pub const FEATURE_OUTPUT_BATCH: &str = "output_batch";
 
+/// Feature flag (Host and Controller) for live partial-message text deltas:
+/// the Host forwards the bound runs' main-thread `text_delta`s as synthetic
+/// `stream_event`s (a `content_block_start` per text block, then deltas merged
+/// per ~80 ms at the drain), only to a Controller that
+/// advertised it. Droppable: shed first when the link backs up, never logged or
+/// replayed; the complete `assistant` message that follows supersedes them.
+pub const FEATURE_STREAM_DELTAS: &str = "stream_deltas";
+
 /// Feature flag a Controller advertises to drive MORE than the run its link was
 /// minted for: it can list every run, `open_run`/`close_run` to move between
 /// them, and receives permission requests and status changes for ALL runs.
@@ -2028,7 +2036,7 @@ pub const FEATURE_RUN_RECOVERY: &str = "run_recovery";
 /// a run's whole-session prompt index (with forward history pages),
 /// Settings-driven runs (model pin only), Discord threads and the Slack
 /// accounts.
-pub const HOST_FEATURES: [&str; 56] = [
+pub const HOST_FEATURES: [&str; 57] = [
     "data",
     "inbox",
     "remember",
@@ -2085,6 +2093,7 @@ pub const HOST_FEATURES: [&str; 56] = [
     FEATURE_RUN_RECOVERY,
     FEATURE_DEVICE_SYNC,
     FEATURE_PREWARM,
+    FEATURE_STREAM_DELTAS,
 ];
 
 /// What this Host advertises when a Controller may ask it to prewarm a
@@ -2929,7 +2938,8 @@ mod tests {
                 "my_prs",
                 "run_recovery",
                 "device_sync",
-                "prewarm"
+                "prewarm",
+                "stream_deltas"
             ])
         );
     }

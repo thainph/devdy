@@ -147,6 +147,9 @@ struct TurnState {
 
     // Stream events headed for the webview, coalesced per ~40ms (see EventBatch).
     events: EventBatch,
+    // Main-thread text deltas headed for a Remote Controller that takes them,
+    // merged per `REMOTE_DELTA_WINDOW` (see `remote_deltas`).
+    remote_deltas: super::remote_deltas::RemoteDeltas,
     // The turn ended and its process is kept warm (see `runs::warm`).
     warm_end: bool,
     // …and its input, held aside meanwhile: no follow-up reaches a process
@@ -550,6 +553,7 @@ async fn drain_with(
             unresolved_error: false,
             log_file,
             events: EventBatch::new(),
+            remote_deltas: Default::default(),
             warm_end: false,
             warm_input: None,
             init_pending: st.warm_turn,
@@ -562,6 +566,7 @@ async fn drain_with(
         loop {
             // Read before the select: no arm's handler runs until one has won.
             let batch_deadline = turn.events.deadline;
+            let delta_deadline = turn.remote_deltas.deadline();
             let drain_close_deadline = turn.drain_close_deadline;
             let exit_deadline = turn.exit_deadline;
             tokio::select! {
@@ -574,6 +579,15 @@ async fn drain_with(
                     }
                 } => {
                     turn.events.flush(&cx.app, &cx.run_id);
+                }
+                // Merged remote text deltas are due. Pends while none are buffered.
+                _ = async {
+                    match delta_deadline {
+                        Some(dl) => tokio::time::sleep_until(dl).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    flush_remote_deltas(&cx, &mut turn);
                 }
                 _ = flush_tick.tick() => {
                     flush_log_off_thread(&mut turn.log_file, &cx.log_buf).await;
@@ -950,6 +964,15 @@ async fn on_drain_close_deadline(cx: &DrainCtx, st: &mut DrainState, turn: &mut 
     turn.warm_end
 }
 
+/// Publish the merged remote text deltas still buffered, if any.
+fn flush_remote_deltas(cx: &DrainCtx, turn: &mut TurnState) {
+    if let Some(ev) = turn.remote_deltas.flush() {
+        if let Some(bus) = &cx.remote_bus {
+            bus.publish_delta(&cx.run_id, ev);
+        }
+    }
+}
+
 /// The session is over but a descendant still holds stdout: report it. The
 /// caller then stops reading.
 async fn on_exit_deadline(cx: &DrainCtx, turn: &mut TurnState) {
@@ -991,12 +1014,18 @@ async fn handle_stdout_line(
             }
             apply_liveness(actions, &cx.app, &cx.log_buf, &cx.remote_bus, &cx.run_id).await;
             // As `is_wake_activity` / `is_main_turn_activity`
-            // decide for a delta on the full path. Never logged
-            // nor forwarded to the remote (see `is_partial_delta`).
+            // decide for a delta on the full path. Never logged;
+            // main-thread text goes to a Remote Controller that
+            // takes deltas, merged (see `remote_deltas`).
             turn.drain_close_deadline = None;
             if main_thread {
                 turn.turn_active = true;
                 crate::runs::turn_timing::first_token(&cx.run_id);
+                if let Some(bus) = cx.remote_bus.as_ref().filter(|b| b.wants_deltas()) {
+                    for ev in turn.remote_deltas.on_line(&l, tokio::time::Instant::now()) {
+                        bus.publish_delta(&cx.run_id, ev);
+                    }
+                }
             }
             turn.events.push(l);
             if turn.events.is_full() {
@@ -1005,6 +1034,9 @@ async fn handle_stdout_line(
             return false;
         }
     }
+    // Merged text still buffered for the remote precedes this line (the
+    // complete message that supersedes it, a tool call, the result…).
+    flush_remote_deltas(cx, turn);
     let parsed = serde_json::from_str::<Value>(&l).ok();
     let kind = parsed
         .as_ref()
@@ -1393,8 +1425,10 @@ async fn on_engine_message(
 ) -> EngineMessageOutcome {
     // Partial-message deltas are UI-only: the complete
     // `assistant` message that follows carries the same
-    // text, so persisting (or forwarding) every delta would
-    // only bloat the log and the remote stream.
+    // text, so persisting every delta would only bloat the
+    // log. They never ride the remote transcript tap either:
+    // a Controller that takes them gets them merged, from the
+    // fast path (`remote_deltas`).
     let is_delta = is_partial_delta(v);
     if !is_delta {
         append_log(&cx.log_buf, &format!("{}\n", l)).await;
