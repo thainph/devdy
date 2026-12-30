@@ -1,22 +1,36 @@
 <script setup lang="ts">
-// One assistant text entry of StreamLog, owning its typewriter reveal.
+// One assistant text entry of StreamLog, owning its streaming reveal.
 //
 // Partial deltas land in bursts (a frame's flush can carry several), so while
-// the entry streams its text is revealed at an adaptive pace instead of in
-// chunks: each tick shows a share of what is still hidden, so it never trails
-// far behind. A settled entry always renders in full.
+// the entry streams its text is revealed a little every animation frame
+// instead of in chunks: each frame shows a share of what is still hidden, so it
+// never trails far behind (pacing: `@/lib/streamReveal`). A settled entry
+// always renders in full.
 //
-// The reveal state lives HERE, per entry instance, not in StreamLog: a tick then
-// re-renders this one entry instead of StreamLog's whole v-for, and the state
-// follows the entry's stable key — prepending history or switching runs never
-// moves it onto another entry or re-types text that was already shown.
+// The reveal state lives HERE, per entry instance, not in StreamLog: a reveal
+// then re-renders this one entry instead of StreamLog's whole v-for, and the
+// state follows the entry's stable key — prepending history or switching runs
+// never moves it onto another entry or re-types text that was already shown.
 //
 // Each reveal re-parses the WHOLE growing message with markdown-it and swaps
-// its innerHTML, so ticks are throttled (~12 Hz, slower still for very long
-// messages) rather than run every frame. A delta alone never re-parses: `html`
-// only depends on the revealed text while streaming, so the re-render a new
-// `text` prop forces just reuses it.
-import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
+// its innerHTML. That costs ≈1.4 ms parse even at 25k chars, so a reveal runs
+// every frame; only very long messages step at a coarser cadence. A delta alone
+// never re-parses: `html` only depends on the revealed text while streaming,
+// so the re-render a new `text` prop forces just reuses it. Nothing runs per
+// frame once the text has caught up and the last fade is done.
+//
+// With `fade`, freshly revealed text fades in (~220 ms) and new markdown blocks
+// fade in (~280 ms): after each swap the still-fading tail is wrapped in
+// opacity spans (`@/lib/streamFade`), which merge back into plain text once
+// faded — settled text never carries a span per token. Reduced motion shows
+// the text at once, with no fade.
+import { computed, onBeforeUnmount, onMounted, onUpdated, ref, shallowRef, watch } from 'vue'
+import {
+  blockOpacity, fadeSegments, liveChunks, revealCadenceMs, revealStep, trackGrowth, CHUNK_LIFE_MS,
+  type FadeChunk,
+} from '@/lib/streamReveal'
+import { applyTextFade, clearTextFade, FADE_BLOCKS } from '@/lib/streamFade'
+import { prefersReducedMotion } from '@/lib/windowActivity'
 
 const props = defineProps<{
   text: string
@@ -29,38 +43,140 @@ const props = defineProps<{
    * settled message would never appear once the project file list loads.
    */
   slotDeps?: unknown
+  /** Fade freshly revealed text and blocks in (StreamLog's `motion`). */
+  fade?: boolean
 }>()
 
 defineSlots<{
   default(props: { html: string; streaming: boolean }): unknown
 }>()
 
-const REVEAL_MS = 80
-const REVEAL_MAX_MS = 250
-function revealInterval(len: number): number {
-  // +1ms per 200 chars: a 20k-char message re-renders ~5×/s instead of 12×.
-  return Math.min(REVEAL_MAX_MS, REVEAL_MS + Math.floor(len / 200))
-}
-const reduceMotion = typeof window !== 'undefined'
-  && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+const FRAME_MS = 1000 / 60
+const reduceMotion = prefersReducedMotion()
+const hasRaf = typeof requestAnimationFrame === 'function'
+
+const rootEl = ref<HTMLElement | null>(null)
 
 // Text already there when the entry mounts (a remount, a run switched to
-// mid-stream) shows at once; only what streams in afterwards is typed.
+// mid-stream) shows at once; only what streams in afterwards is revealed.
 let shown = props.text.length
 const revealed = shallowRef(props.text)
-let revealTimer: ReturnType<typeof setTimeout> | undefined
+let frameId = 0
+/** When the previous reveal ran; 0 while caught up (the next burst starts fresh). */
+let lastReveal = 0
 
-function revealTick() {
-  revealTimer = undefined
+// Fade bookkeeping, in rendered-text offsets (see `@/lib/streamReveal`).
+let chunks: FadeChunk[] = []
+/** Block index (in FADE_BLOCKS order) → when it first appeared. */
+const blockBorn = new Map<number, number>()
+/** Rendered text length / block count at the last swap; -1 = no baseline. */
+let textLen = -1
+let blockCount = -1
+
+const fading = () => !!props.fade && !reduceMotion && props.streaming
+
+function schedule() {
+  if (!frameId && hasRaf) frameId = requestAnimationFrame(frame)
+}
+
+function cancel() {
+  if (frameId) cancelAnimationFrame(frameId)
+  frameId = 0
+}
+
+function fadesActive(now: number): boolean {
+  return blockBorn.size > 0 || chunks.some((c) => now - c.t < CHUNK_LIFE_MS)
+}
+
+function frame(now: number) {
+  frameId = 0
   if (!props.streaming) return
   const len = props.text.length
   const hidden = len - shown
-  if (hidden <= 0) return
-  // Half of what's hidden per tick ≈ the old 1/8-per-frame pace at 60 Hz.
-  // Reduced motion reveals everything at once, but on the same throttle.
-  shown = Math.min(len, shown + (reduceMotion ? hidden : Math.max(8, Math.ceil(hidden / 2))))
-  revealed.value = props.text.slice(0, shown)
-  if (shown < len) revealTimer = setTimeout(revealTick, revealInterval(len))
+  let swapped = false
+  if (hidden > 0) {
+    const since = lastReveal ? now - lastReveal : FRAME_MS
+    if (reduceMotion) {
+      shown = len
+    } else if (since >= revealCadenceMs(len)) {
+      shown = Math.min(len, shown + revealStep(hidden, since))
+    }
+    if (revealed.value.length !== shown) {
+      lastReveal = now
+      revealed.value = props.text.slice(0, shown)
+      swapped = true // the swap's onUpdated paints the fades
+    }
+  } else {
+    lastReveal = 0
+  }
+  if (!swapped && fading()) paintFades(now)
+  if (shown < props.text.length || (fading() && fadesActive(now))) schedule()
+}
+
+function markdownEl(): Element | null {
+  return rootEl.value?.firstElementChild ?? null
+}
+
+/** Draw the fading tail and the fading blocks as they stand at `now`. */
+function paintFades(now: number, blocks?: NodeListOf<HTMLElement>) {
+  const el = rootEl.value
+  if (!el) return
+  chunks = liveChunks(chunks, now)
+  applyTextFade(el, fadeSegments(chunks, textLen, now))
+  if (!blockBorn.size) return
+  const list = blocks ?? markdownEl()?.querySelectorAll<HTMLElement>(FADE_BLOCKS)
+  for (const [i, born] of blockBorn) {
+    const o = blockOpacity(born, now)
+    const b = list?.[i]
+    if (o === null) {
+      blockBorn.delete(i)
+      if (b) b.style.opacity = ''
+    } else if (b) {
+      b.style.opacity = o.toFixed(3)
+    }
+  }
+}
+
+/** Measure what the last swap added and start its fades. */
+function afterSwap() {
+  const el = rootEl.value
+  if (!el || !fading()) return
+  const now = performance.now()
+  const len = el.textContent?.length ?? 0
+  if (textLen >= 0) chunks = trackGrowth(chunks, textLen, len, now)
+  textLen = len
+  const blocks = markdownEl()?.querySelectorAll<HTMLElement>(FADE_BLOCKS)
+  const count = blocks?.length ?? 0
+  if (blockCount >= 0) {
+    for (let i = blockCount; i < count; i++) blockBorn.set(i, now)
+    for (const i of blockBorn.keys()) if (i >= count) blockBorn.delete(i)
+  }
+  blockCount = count
+  paintFades(now, blocks)
+  if (fadesActive(now)) schedule()
+}
+
+/** Drop every fade: the text is plain again (settled, or fading turned off). */
+function clearFades() {
+  chunks = []
+  const el = rootEl.value
+  if (el) {
+    clearTextFade(el)
+    if (blockBorn.size) {
+      const list = markdownEl()?.querySelectorAll<HTMLElement>(FADE_BLOCKS)
+      for (const i of blockBorn.keys()) { const b = list?.[i]; if (b) b.style.opacity = '' }
+    }
+  }
+  blockBorn.clear()
+  textLen = -1
+  blockCount = -1
+}
+
+function baseline() {
+  const el = rootEl.value
+  if (!el || !fading()) return
+  textLen = el.textContent?.length ?? 0
+  blockCount = markdownEl()?.querySelectorAll(FADE_BLOCKS).length ?? 0
 }
 
 watch(() => props.text, (text) => {
@@ -68,31 +184,46 @@ watch(() => props.text, (text) => {
   if (text.length < shown) {
     shown = text.length
     revealed.value = text
-  } else if (revealTimer === undefined) {
-    revealTimer = setTimeout(revealTick, revealInterval(text.length))
+  } else if (text.length > shown) {
+    if (!hasRaf) {
+      shown = text.length
+      revealed.value = text
+    } else {
+      schedule()
+    }
   }
 })
 
+// Settling: everything shows at once and the fades are dropped BEFORE the
+// render, so the settled HTML (and the diagram / copy directives that run on
+// it) never sees a fade span.
 watch(() => props.streaming, (streaming) => {
-  if (streaming) return
-  clearTimeout(revealTimer)
-  revealTimer = undefined
+  if (streaming) {
+    baseline()
+    return
+  }
+  cancel()
+  lastReveal = 0
   shown = props.text.length
   revealed.value = props.text
+  clearFades()
 })
 
+onMounted(baseline)
+onUpdated(afterSwap)
+
 // `renderText`'s 2nd arg skips the markdown memo while streaming: the text
-// grows every tick, so each render is a new cache key that would never be read
-// again and only evicts the finalized entries that DO get re-read on scroll.
-// Called inside a computed, it also tracks the renderer's readiness, so text
-// first shown before markdown-it loaded re-renders once it has.
+// grows every reveal, so each render is a new cache key that would never be
+// read again and only evicts the finalized entries that DO get re-read on
+// scroll. Called inside a computed, it also tracks the renderer's readiness,
+// so text first shown before markdown-it loaded re-renders once it has.
 const html = computed(() =>
   props.streaming ? props.renderText(revealed.value, true) : props.renderText(props.text),
 )
 
-onBeforeUnmount(() => clearTimeout(revealTimer))
+onBeforeUnmount(cancel)
 </script>
 
 <template>
-  <div><slot :html="html" :streaming="streaming" /></div>
+  <div ref="rootEl"><slot :html="html" :streaming="streaming" /></div>
 </template>
