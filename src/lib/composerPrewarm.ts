@@ -14,25 +14,34 @@
 //   - released `clearReleaseMs` after the draft is emptied without a send,
 //     `leaveReleaseMs` after the user switches to another run, at once when
 //     the composer goes away — unless typing (or the run) comes back first;
-//   - a send hands the process over: nothing is released for it.
+//   - a send hands the process over: nothing is released for it;
+//   - a failed ask (the backend could not spawn) is not repeated on every
+//     typing pause: the run backs off, `failureBackoffMs` doubling per failure
+//     up to `failureBackoffMaxMs` (a send, which resumes cold, resets it).
 
 export interface ComposerPrewarmEnv {
   prewarm: (runId: string, permissionMode: string | null) => Promise<unknown>
   release: (runId: string) => Promise<unknown>
   setTimer: (fn: () => void, ms: number) => unknown
   clearTimer: (handle: unknown) => void
+  /** Clock for the failure backoff (default `Date.now`). */
+  now?: () => number
 }
 
 export interface ComposerPrewarmOptions {
   debounceMs: number
   clearReleaseMs: number
   leaveReleaseMs: number
+  failureBackoffMs: number
+  failureBackoffMaxMs: number
 }
 
 export const PREWARM_DEFAULTS: ComposerPrewarmOptions = {
   debounceMs: 600,
   clearReleaseMs: 15_000,
   leaveReleaseMs: 60_000,
+  failureBackoffMs: 30_000,
+  failureBackoffMaxMs: 10 * 60_000,
 }
 
 /** The composer's view of one run, as the prewarm logic needs it. */
@@ -51,6 +60,8 @@ export class ComposerPrewarm {
   private asked = new Map<string, string | null>()
   private pending: { runId: string; mode: string | null; timer: unknown } | null = null
   private releases = new Map<string, unknown>()
+  /** Runs whose ask failed: how many times in a row, and when to try again. */
+  private failures = new Map<string, { count: number; retryAt: number }>()
   private env: ComposerPrewarmEnv
   private opts: ComposerPrewarmOptions
 
@@ -73,11 +84,18 @@ export class ComposerPrewarm {
     const mode = s.permissionMode ?? null
     if (this.asked.has(runId) && this.asked.get(runId) === mode) return
     if (this.pending?.runId === runId && this.pending.mode === mode) return
+    if (this.backingOff(runId)) return
     this.cancelPending()
     const timer = this.env.setTimer(() => {
       this.pending = null
       this.asked.set(runId, mode)
-      this.env.prewarm(runId, mode).catch(() => this.asked.delete(runId))
+      this.env.prewarm(runId, mode).then(
+        () => this.failures.delete(runId),
+        () => {
+          if (this.asked.get(runId) === mode) this.asked.delete(runId)
+          this.recordFailure(runId)
+        },
+      )
     }, this.opts.debounceMs)
     this.pending = { runId, mode, timer }
   }
@@ -94,6 +112,7 @@ export class ComposerPrewarm {
     if (this.pending?.runId === runId) this.cancelPending()
     this.cancelRelease(runId)
     this.asked.delete(runId)
+    this.failures.delete(runId)
   }
 
   /** The composer is going away: let every prewarmed process go now. */
@@ -103,6 +122,21 @@ export class ComposerPrewarm {
     this.releases.clear()
     for (const runId of this.asked.keys()) void this.env.release(runId).catch(() => {})
     this.asked.clear()
+  }
+
+  private clock(): number {
+    return (this.env.now ?? Date.now)()
+  }
+
+  private backingOff(runId: string): boolean {
+    const f = this.failures.get(runId)
+    return f !== undefined && this.clock() < f.retryAt
+  }
+
+  private recordFailure(runId: string) {
+    const count = (this.failures.get(runId)?.count ?? 0) + 1
+    const wait = Math.min(this.opts.failureBackoffMs * 2 ** (count - 1), this.opts.failureBackoffMaxMs)
+    this.failures.set(runId, { count, retryAt: this.clock() + wait })
   }
 
   private cancelPending() {

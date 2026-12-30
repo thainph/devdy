@@ -309,6 +309,12 @@ pub fn take_turn(
 pub struct BrokerRunCtx {
     pub cwd: Option<String>,
     pub project_id: Option<String>,
+    /// A prewarmed process that has not run a turn yet (see `runs::warm`): its
+    /// MCP servers may fetch their credentials (`mcp_creds`) so they connect
+    /// while the user types, but every other request is denied and the run is
+    /// not live for anything else (no `Ask`, no project-scoped data). The
+    /// resume that borrows it lifts the restriction for its turn.
+    pub mcp_only: bool,
 }
 
 /// Live runs known to the singleton broker, keyed by `run_id`. Presence in this
@@ -322,6 +328,25 @@ pub fn new_broker_runs() -> BrokerRuns {
     Arc::new(StdMutex::new(HashMap::new()))
 }
 
+/// The project of `run_id` while it is fully live (a turn's registration);
+/// `None` for an unknown run and for an MCP-only (prewarmed) one.
+pub fn broker_live_project(runs: &BrokerRuns, run_id: &str) -> Option<String> {
+    let map = runs.lock().ok()?;
+    let ctx = map.get(run_id)?;
+    if ctx.mcp_only {
+        return None;
+    }
+    ctx.project_id.clone()
+}
+
+/// The project of `run_id` for an MCP credential request, and whether the run
+/// is MCP-only (prewarmed). `None` for an unknown run.
+pub fn broker_mcp_run(runs: &BrokerRuns, run_id: &str) -> Option<(String, bool)> {
+    let map = runs.lock().ok()?;
+    let ctx = map.get(run_id)?;
+    Some((ctx.project_id.clone()?, ctx.mcp_only))
+}
+
 /// RAII registration of one run in `BrokerRuns`. Constructing it inserts the
 /// run's context; dropping it removes the run. Stored in `RunHandles` so the
 /// existing registry teardown (cancel_run / drain end) deregisters the run for
@@ -329,22 +354,49 @@ pub fn new_broker_runs() -> BrokerRuns {
 pub struct BrokerRunGuard {
     runs: BrokerRuns,
     run_id: String,
+    /// Registered MCP-only (a prewarmed process). Such a guard removes the
+    /// entry only while it is still MCP-only: a released prewarmed process
+    /// whose drain lets go late never deregisters the turn that started cold
+    /// in its place.
+    mcp_only: bool,
 }
 
 impl BrokerRunGuard {
     /// Register `run_id` (with its context) as alive and return the guard.
     pub fn register(runs: BrokerRuns, run_id: String, ctx: BrokerRunCtx) -> Self {
+        let mcp_only = ctx.mcp_only;
         if let Ok(mut map) = runs.lock() {
             map.insert(run_id.clone(), ctx);
         }
-        Self { runs, run_id }
+        Self {
+            runs,
+            run_id,
+            mcp_only,
+        }
+    }
+
+    /// Replace the run's context in place (a prewarmed process's MCP-only
+    /// registration becomes its turn's full one). In place, so no request in
+    /// between ever finds the run missing, and this guard still removes it.
+    pub fn set_ctx(&mut self, ctx: BrokerRunCtx) {
+        self.mcp_only = ctx.mcp_only;
+        if let Ok(mut map) = self.runs.lock() {
+            map.insert(self.run_id.clone(), ctx);
+        }
     }
 }
 
 impl Drop for BrokerRunGuard {
     fn drop(&mut self) {
         if let Ok(mut map) = self.runs.lock() {
-            map.remove(&self.run_id);
+            let own = !self.mcp_only || map.get(&self.run_id).is_some_and(|c| c.mcp_only);
+            if own {
+                map.remove(&self.run_id);
+            }
+        }
+        // An MCP-only registration had no grants: nothing to wind down.
+        if self.mcp_only {
+            return;
         }
         // The `runs` lock is released above: start the grace window of the
         // run's multi-account terraform grants (never holds both locks).

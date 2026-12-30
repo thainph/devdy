@@ -22,7 +22,7 @@ function harness() {
       if (t.at <= now && timers.has(id)) { timers.delete(id); t.fn() }
     }
   }
-  const p = new ComposerPrewarm(env, { debounceMs: 500, clearReleaseMs: 10_000, leaveReleaseMs: 60_000 })
+  const p = new ComposerPrewarm(env, { debounceMs: 500, clearReleaseMs: 10_000, leaveReleaseMs: 60_000, failureBackoffMs: 30_000, failureBackoffMaxMs: 600_000 })
   return { p, calls, advance, pending: () => timers.size }
 }
 
@@ -134,8 +134,58 @@ test('dispose lets every prewarmed process go at once', () => {
   assert.equal(pending(), 0)
 })
 
-test('a failed ask may be retried on the next keystroke', async () => {
+test('a failing ask backs off instead of respawning on every typing pause', async () => {
   let fail = true
+  let now = 0
+  const calls = []
+  const timers = []
+  const p = new ComposerPrewarm({
+    prewarm: async (runId) => { calls.push(runId); if (fail) throw new Error('spawn failed') },
+    release: async () => {},
+    setTimer: (fn) => { timers.push(fn); return timers.length },
+    clearTimer: () => {},
+    now: () => now,
+  }, { debounceMs: 1, clearReleaseMs: 1, leaveReleaseMs: 1, failureBackoffMs: 1000, failureBackoffMaxMs: 3000 })
+  const settle = () => new Promise((r) => setImmediate(r))
+  // Type, pause: ask, fail.
+  const pause = async () => { p.update(draft()); while (timers.length) timers.shift()(); await settle() }
+  await pause()
+  assert.deepEqual(calls, ['r1'])
+  // Typing pauses within the backoff ask nothing.
+  now = 500
+  await pause()
+  now = 999
+  await pause()
+  assert.equal(calls.length, 1, 'no respawn inside the backoff')
+  // Past it: one more try; it fails again → the wait doubles (2s).
+  now = 1000
+  await pause()
+  assert.equal(calls.length, 2)
+  now = 2500
+  await pause()
+  assert.equal(calls.length, 2, 'doubled backoff')
+  now = 3000
+  await pause()
+  assert.equal(calls.length, 3)
+  // Capped (3s, not 4s).
+  now = 6000
+  await pause()
+  assert.equal(calls.length, 4)
+  // Another run is unaffected.
+  p.update(draft({ runId: 'r2' }))
+  while (timers.length) timers.shift()()
+  await settle()
+  assert.deepEqual(calls.slice(-1), ['r2'])
+  // A send resets the run's backoff; a success clears it.
+  p.sent('r1')
+  fail = false
+  await pause()
+  assert.equal(calls.filter((c) => c === 'r1').length, 5)
+})
+
+test('a failed ask may be retried once its backoff has passed', async () => {
+  let fail = true
+  let now = 0
   const calls = []
   const timers = []
   const p = new ComposerPrewarm({
@@ -143,11 +193,13 @@ test('a failed ask may be retried on the next keystroke', async () => {
     release: async () => {},
     setTimer: (fn) => { timers.push(fn); return timers.length },
     clearTimer: () => {},
-  }, { debounceMs: 1, clearReleaseMs: 1, leaveReleaseMs: 1 })
+    now: () => now,
+  }, { debounceMs: 1, clearReleaseMs: 1, leaveReleaseMs: 1, failureBackoffMs: 100, failureBackoffMaxMs: 100 })
   p.update(draft())
   timers.shift()()
   await new Promise((r) => setImmediate(r))
   fail = false
+  now = 100
   p.update(draft())
   timers.shift()()
   assert.deepEqual(calls, ['r1', 'r1'])

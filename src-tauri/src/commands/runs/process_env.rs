@@ -223,6 +223,7 @@ pub(super) async fn wire_broker(
         BrokerRunCtx {
             cwd: Some(project_path.to_string()),
             project_id: Some(project_id.to_string()),
+            mcp_only: false,
         },
     );
     wire_broker_env(app, db, cmd, &sock_path, run_id, project_id, project_path).await?;
@@ -555,6 +556,7 @@ pub(crate) async fn wire_backend_command(
         BrokerRunCtx {
             cwd: Some(cwd.to_string()),
             project_id: Some(project_id.to_string()),
+            mcp_only: false,
         },
     );
     let shim_dir = resolve_shim_dir(app)?;

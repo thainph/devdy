@@ -16,8 +16,11 @@
 //! spawned with the config the next resume would use while the user is still
 //! typing the follow-up ([`ParkInfo::prewarmed`], `commands::runs::prewarm_run`),
 //! so the engine boot and MCP / connector handshakes overlap the typing. It is
-//! borrowed like any warm process; until then it has had no turn, and it gets
-//! no broker registration either.
+//! borrowed like any warm process; until then it has had no turn, and its
+//! broker registration is MCP-only (`BrokerRunCtx::mcp_only`): its MCP servers
+//! get their credentials to connect, every other broker request is denied.
+//! The borrowing resume makes the registration full for the turn. It never
+//! pushes another run's process out of a full pool ([`park_prewarmed`]).
 //!
 //! Released on: idle timeout ([`IDLE_TIMEOUT`]), eviction past [`MAX_WARM`]
 //! (oldest first), a config mismatch on resume, cancel / delete of the run, an
@@ -215,6 +218,22 @@ impl Pool {
         (token, out)
     }
 
+    /// [`park`](Self::park) that never evicts another run's entry: with
+    /// `cap` entries of other runs parked it hands `info` back instead.
+    fn park_if_room(
+        &mut self,
+        run_id: &str,
+        info: ParkInfo,
+        now: Instant,
+        cap: usize,
+    ) -> Result<(u64, Vec<Parked>), ParkInfo> {
+        let others = self.entries.len() - usize::from(self.entries.contains_key(run_id));
+        if others >= cap.max(1) {
+            return Err(info);
+        }
+        Ok(self.park(run_id, info, now, cap))
+    }
+
     /// Remove the entries memory pressure `level` lets go of, oldest first.
     fn take_for_pressure(&mut self, level: crate::runs::mem_pressure::Pressure) -> Vec<Parked> {
         let n = crate::runs::mem_pressure::warm_release_count(level, self.entries.len());
@@ -264,6 +283,19 @@ pub fn park(run_id: &str, info: ParkInfo) -> u64 {
     release_entries(evicted);
     watch_pressure();
     token
+}
+
+/// Park a prewarmed process unless the pool is full of other runs' processes
+/// (checked under the pool lock, so a warm process parked since the prewarm
+/// was admitted is never evicted for it). `None`: not parked — the caller lets
+/// the process go.
+pub fn park_prewarmed(run_id: &str, info: ParkInfo) -> Option<u64> {
+    let (token, replaced) = lock(&POOL)
+        .park_if_room(run_id, info, Instant::now(), MAX_WARM)
+        .ok()?;
+    release_entries(replaced);
+    watch_pressure();
+    Some(token)
 }
 
 // ---- memory pressure --------------------------------------------------------
@@ -396,7 +428,8 @@ pub fn is_warm(run_id: &str) -> bool {
 /// `RELEASE_WAIT` passed), so two processes never work on one session.
 ///
 /// A parked process is not registered with the credential broker (whatever it
-/// left running in the background gets no credentials while the run is idle):
+/// left running in the background gets no credentials while the run is idle;
+/// a prewarmed one is registered MCP-only):
 /// the borrower registers the lent handles again before the new turn.
 pub async fn borrow(run_id: &str, key: &WarmKey, session_id: Option<&str>) -> Option<Lent> {
     let parked = lock(&POOL).entries.remove(run_id)?;
@@ -1046,6 +1079,41 @@ mod tests {
             prewarm_admits(0, Pressure::Critical),
             Err("memory_pressure")
         );
+    }
+
+    #[test]
+    fn a_prewarm_parks_only_where_there_is_room() {
+        // A pool that filled up after the prewarm was admitted: the prewarm is
+        // refused instead of evicting another run's warm process.
+        let mut pool = Pool::default();
+        let now = Instant::now();
+        let mut rxs = Vec::new();
+        for i in 0..2 {
+            let (inf, rx) = info(key("m"));
+            rxs.push(rx);
+            pool.park(&format!("r{i}"), inf, now, 2);
+        }
+        let (mut inf, _rx) = info(key("m"));
+        inf.prewarmed = true;
+        let Err(back) = pool.park_if_room("new", inf, now, 2) else {
+            panic!("parked into a full pool");
+        };
+        assert!(back.prewarmed);
+        assert_eq!(pool.entries.len(), 2);
+        assert!(
+            rxs.iter_mut().all(|rx| rx.try_recv().is_err()),
+            "nothing evicted"
+        );
+        // Its own run's entry doesn't count: it is replaced, nothing else goes.
+        let (inf, _rx) = info(key("m"));
+        let (_, replaced) = pool.park_if_room("r0", inf, now, 2).ok().unwrap();
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(pool.entries.len(), 2);
+        // Room left: parked.
+        let mut pool = Pool::default();
+        let (inf, _rx) = info(key("m"));
+        let (_, evicted) = pool.park_if_room("solo", inf, now, 2).ok().unwrap();
+        assert!(evicted.is_empty() && pool.entries.contains_key("solo"));
     }
 
     #[tokio::test]

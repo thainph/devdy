@@ -1632,7 +1632,10 @@ async fn park_warm(
 }
 
 /// Whether a prewarmed process's `line`, sent before its first turn, is kept
-/// for that turn: its `_devdy_ready` (heartbeat declaration), the notices and
+/// for that turn: its `_devdy_ready` (heartbeat declaration), its
+/// `_devdy_connectors` reports (a session start that fell back to no
+/// connectors says so before any turn — dropping it would leave the
+/// connector status stale; a handful per session at most), the notices and
 /// engine stderr a session start writes (a cold resume shows them too, up to
 /// [`HELD_MAX`] lines), and the one `system.init` the Codex sidecar sends when
 /// its thread is up — the turn's own init, which captures the session and is
@@ -1643,7 +1646,7 @@ fn hold_for_first_turn(held: &[String], line: &str) -> bool {
         return false;
     };
     match v.get("type").and_then(|t| t.as_str()) {
-        Some("_devdy_ready") => true,
+        Some("_devdy_ready" | "_devdy_connectors") => true,
         Some("_devdy_log" | "_devdy_stderr") => held.len() < HELD_MAX,
         Some("system") if is_init_event(Some(&v)) => !held.iter().any(|l| {
             serde_json::from_str::<Value>(l)
@@ -4071,6 +4074,10 @@ mod turn_end_tests {
         let full: Vec<String> = vec![notice.to_string(); HELD_MAX];
         assert!(!hold_for_first_turn(&full, notice), "bounded");
         assert!(hold_for_first_turn(&full, ready));
+        // A connector fallback before the first turn reaches the turn too.
+        let connectors = r#"{"type":"_devdy_connectors","connectors":[{"id":"c","name":"C","status":"skipped","reason":"guard_unavailable"}]}"#;
+        assert!(hold_for_first_turn(&[], connectors));
+        assert!(hold_for_first_turn(&full, connectors), "never dropped");
         for judged in [
             r#"{"type":"_devdy_heartbeat"}"#,
             r#"{"type":"_devdy_usage","usage":{}}"#,

@@ -135,6 +135,8 @@ const emit = defineEmits<{
   'run-delete': [runId: string]
   handoff: [targetEngine: string]
   'set-engine': [engine: string | null]
+  /** The composer's draft holds something (once typed in): see SessionComposer. */
+  draftChange: [hasDraft: boolean]
 }>()
 
 const { t } = useI18n()
@@ -598,6 +600,7 @@ onUnmounted(() => {
       :viewport-height="viewportHeight"
       :keyboard-open="keyboardOpen"
       @focus-change="composerFocused = $event"
+      @draft-change="emit('draftChange', $event)"
       @send="emit('send', $event)"
       @cancel="emit('cancel')"
       @cancel-outbox="emit('cancelOutbox', $event)"

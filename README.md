@@ -28,7 +28,7 @@ A **run** is one execution of an AI engine. Devdy supports three kinds, working 
 Run capabilities:
 
 - **Multi-turn conversations** with full input control (send messages, attach images, end input, let the agent finish).
-- **Resume** a finished session to keep going.
+- **Resume** a finished session to keep going. Follow-ups start fast: a finished turn's process stays warm for up to 10 minutes, and typing a follow-up to a run whose process is gone starts it in the background (prewarm), so the engine boot and MCP / connector handshakes overlap the typing. Note that a prewarm resumes the session when you **start typing**, not when you send — `SessionStart` hooks run at that point. Until the first turn, a prewarmed process gets only its MCP servers' credentials from the broker; everything else (gh, git, cloud CLIs…) is denied.
 - **Concurrent streaming** — multiple runs stream output at the same time; output is preserved across navigation.
 - **Re-run / re-fetch** — re-execute a completed run, or re-download the latest issue/PR data into an existing run.
 - **History management** — pin, rename, and delete runs; bulk delete.

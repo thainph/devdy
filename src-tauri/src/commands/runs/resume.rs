@@ -285,8 +285,9 @@ pub(crate) async fn resume_run_with(
 /// the resume resolves them. Best-effort and quiet: every reason not to
 /// prewarm (live, launching, already warm, budget block, full pool, memory
 /// pressure, no session to resume…) is an `Ok` skip code; only a failed
-/// spawn is an error. The process runs no turn and gets no credentials until
-/// it is borrowed.
+/// spawn is an error. The process runs no turn, and until it is borrowed its
+/// broker registration serves MCP server credentials only (see
+/// `BrokerRunCtx::mcp_only`). Its SessionStart hooks run now, not at the send.
 #[tauri::command]
 pub async fn prewarm_run(
     app: AppHandle,
@@ -775,14 +776,19 @@ pub(super) async fn resume_run_body(
                 let _ = lent.go.send(None);
                 return Err("credential broker not initialized".to_string());
             };
-            handles.broker_run = Some(BrokerRunGuard::register(
-                runs,
-                run_id.clone(),
-                BrokerRunCtx {
-                    cwd: Some(run_cwd.clone()),
-                    project_id: Some(project_id.clone()),
-                },
-            ));
+            let ctx = BrokerRunCtx {
+                cwd: Some(run_cwd.clone()),
+                project_id: Some(project_id.clone()),
+                mcp_only: false,
+            };
+            match &mut handles.broker_run {
+                // A prewarmed process's MCP-only registration becomes the
+                // turn's full one in place (it is never missing in between).
+                Some(guard) => guard.set_ctx(ctx),
+                None => {
+                    handles.broker_run = Some(BrokerRunGuard::register(runs, run_id.clone(), ctx));
+                }
+            }
             let mark = async {
                 bind_account(
                     sqlx::query(&mark_running).bind(&model),
@@ -828,22 +834,27 @@ pub(super) async fn resume_run_body(
     apply_mcp_tool_timeout(&mut cmd);
     // Wire the broker + shims for both Claude and Codex resumes so resumed
     // sessions get the same per-project credential treatment as fresh runs.
-    let (broker, ssh_access) =
+    let (mut broker, ssh_access) =
         wire_broker(&app, db.inner(), &mut cmd, &run_id, &project_id, &run_cwd).await?;
-    // A prewarmed process is wired exactly like the turn's (same env), but it
-    // is not registered with the broker: like a parked warm process, it gets
-    // no credentials until the resume that borrows it registers it for its
-    // turn. The registration is dropped before the process even exists. One
+    // A prewarmed process is wired exactly like the turn's (same env), but
+    // registered MCP-only before it exists: its MCP servers (launcher-wrapped
+    // stdio env, headers helpers, the conductor's bearer) get their
+    // credentials so they connect while the user types, and every other
+    // broker request (gh, git, aws, az, terraform…) is denied until the
+    // resume that borrows it makes the registration full for its turn. It
+    // lives in the parked handles, so releasing the process removes it. One
     // with transparent SSH could never be parked (see `can_keep_warm`).
-    let broker_run: Option<BrokerRunGuard> = if prewarm {
-        drop(broker);
+    if prewarm {
         if ssh_access.is_some() {
             return Ok(Launched::Skipped("ssh_access"));
         }
-        None
-    } else {
-        Some(broker)
-    };
+        broker.set_ctx(BrokerRunCtx {
+            cwd: Some(run_cwd.clone()),
+            project_id: Some(project_id.clone()),
+            mcp_only: true,
+        });
+    }
+    let broker_run: Option<BrokerRunGuard> = Some(broker);
     if engine == "codex" {
         cmd.env("DEVDY_PERMISSION_MODE", &permission_mode);
         if let Some(m) = &model {
@@ -962,6 +973,24 @@ pub(super) async fn resume_run_body(
             abort_spawned(&mut child);
             return Ok(Launched::Skipped("cancelled"));
         }
+        // Parked before the gate opens: a resume waiting on it finds it. Never
+        // into a pool that filled up since the prewarm was admitted (it would
+        // evict another run's warm process): then it is let go at once.
+        let (warm_tx, warm_rx) = tokio::sync::mpsc::unbounded_channel();
+        let Some(token) = crate::runs::warm::park_prewarmed(
+            &run_id,
+            crate::runs::warm::ParkInfo {
+                key: key.clone(),
+                session_id: Some(session_id.clone()),
+                pgid: child.id(),
+                ctl: warm_tx,
+                leases: launch.leases(),
+                prewarmed: true,
+            },
+        ) else {
+            abort_spawned(&mut child);
+            return Ok(Launched::Skipped("pool_full"));
+        };
         let handles = RunHandles {
             generation,
             proc: crate::procs::track(
@@ -974,23 +1003,10 @@ pub(super) async fn resume_run_body(
             stdin: input,
             session_id: session_id_state.clone(),
             log_buf: log_buf.clone(),
-            broker_run: None,
+            broker_run,
             ssh_access: None,
             ctl: Some(ctl),
         };
-        // Parked before the gate opens: a resume waiting on it finds it.
-        let (warm_tx, warm_rx) = tokio::sync::mpsc::unbounded_channel();
-        let token = crate::runs::warm::park(
-            &run_id,
-            crate::runs::warm::ParkInfo {
-                key: key.clone(),
-                session_id: Some(session_id.clone()),
-                pgid: handles.pgid,
-                ctl: warm_tx,
-                leases: launch.leases(),
-                prewarmed: true,
-            },
-        );
         crate::runs::warm::set_spawn_key(generation, key);
         crate::runs::warm::set_spawn_leases(generation, launch.leases());
         tokio::spawn(crate::runs::sidecar::drain_prewarmed(

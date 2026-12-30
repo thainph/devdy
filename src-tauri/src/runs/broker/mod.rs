@@ -350,7 +350,25 @@ pub trait ApproverResolver: Send + Sync {
     fn run_project(&self, _run_id: &str) -> Option<String> {
         None
     }
+
+    /// For an MCP credential request only: the project of `run_id` and whether
+    /// the run is MCP-only (a prewarmed process before its first turn, see
+    /// [`BrokerRunCtx::mcp_only`](crate::runs::BrokerRunCtx)). Unlike
+    /// [`run_project`](Self::run_project), an MCP-only run is found here.
+    fn mcp_run(&self, run_id: &str) -> Option<(String, bool)> {
+        self.run_project(run_id).map(|p| (p, false))
+    }
+
+    /// Whether `run_id` is registered MCP-only: anything but an MCP credential
+    /// request from it is denied outright.
+    fn mcp_only(&self, run_id: &str) -> bool {
+        self.mcp_run(run_id).is_some_and(|(_, only)| only)
+    }
 }
+
+/// Deny reason for a non-MCP request from an MCP-only (prewarmed) run.
+pub const MCP_ONLY_DENY: &str =
+    "prewarmed run: only MCP server credentials are served until its first turn";
 
 /// Config for the app-wide singleton broker.
 pub struct BrokerConfig {
@@ -544,6 +562,13 @@ async fn process_line(
     // command invocations; they have their own fail-closed path.
     if mcp_creds::handles(&req.tool) {
         return mcp_creds::process(&req, db, resolver, app).await;
+    }
+    // A prewarmed process before its first turn gets MCP credentials only:
+    // every other tool (gh, git, aws, az, terraform, wrangler, the built-in
+    // server's data tools…) is denied, as for a run that is not live.
+    if let Some(r) = req.run_id.as_deref().filter(|r| resolver.mcp_only(r)) {
+        audit::audit_request(r, &req.tool, &req.argv, "deny", Some(MCP_ONLY_DENY));
+        return BrokerResponse::deny(MCP_ONLY_DENY);
     }
     // Delivery Radar refreshes for the built-in MCP server: data, not credentials.
     if req.tool == radar::TOOL {
@@ -3160,11 +3185,19 @@ mod tests {
     #[async_trait]
     impl ApproverResolver for LiveResolver {
         async fn resolve(&self, run_id: Option<&str>) -> Option<Arc<dyn Approver>> {
-            let live = self.runs.lock().ok()?.contains_key(run_id?);
+            let live = self
+                .runs
+                .lock()
+                .ok()?
+                .get(run_id?)
+                .is_some_and(|c| !c.mcp_only);
             live.then(|| self.approver.clone())
         }
         fn run_project(&self, run_id: &str) -> Option<String> {
-            self.runs.lock().ok()?.get(run_id)?.project_id.clone()
+            crate::runs::broker_live_project(&self.runs, run_id)
+        }
+        fn mcp_run(&self, run_id: &str) -> Option<(String, bool)> {
+            crate::runs::broker_mcp_run(&self.runs, run_id)
         }
     }
 
@@ -3266,6 +3299,7 @@ mod tests {
             BrokerRunCtx {
                 cwd: None,
                 project_id: Some("p1".into()),
+                mcp_only: false,
             },
         );
         let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver {
@@ -3497,6 +3531,7 @@ mod tests {
             BrokerRunCtx {
                 cwd: None,
                 project_id: Some("p1".into()),
+                mcp_only: false,
             },
         );
         let _l = CLOCK_TEST_LOCK.lock().await;
@@ -3511,6 +3546,7 @@ mod tests {
             BrokerRunCtx {
                 cwd: None,
                 project_id: Some("p2".into()),
+                mcp_only: false,
             },
         );
         let r = Conn::open(&env.handle.path)
@@ -3674,6 +3710,7 @@ mod tests {
             BrokerRunCtx {
                 cwd: None,
                 project_id: Some("p1".into()),
+                mcp_only: false,
             },
         ));
         set_test_now(t0 + 60);
@@ -3754,6 +3791,7 @@ mod tests {
                     BrokerRunCtx {
                         cwd: None,
                         project_id: Some("p1".into()),
+                        mcp_only: false,
                     },
                 );
                 drop(guard);
@@ -4004,5 +4042,171 @@ mod tests {
         assert!(map.get(&g).unwrap().run_gone_at.is_some());
         drop(map);
         aws_multi::aws_grants().clear_poison();
+    }
+
+    // ---- prewarmed runs: MCP-only registration ----
+
+    /// A broker with a live-run resolver, a project `p1` whose user MCP server
+    /// carries a secret env value, and that run's id.
+    async fn prewarm_env() -> (
+        Db,
+        BrokerRuns,
+        Arc<RecordingApprover>,
+        BrokerHandle,
+        String,
+        String,
+    ) {
+        crate::secrets::use_memory_store_for_tests();
+        let db = mem_db().await;
+        seed_two_github_accounts(&db).await;
+        for sql in [
+            "CREATE TABLE mcp_servers (id TEXT PRIMARY KEY, enabled INTEGER)",
+            "CREATE TABLE project_mcp_servers (project_id TEXT, server_id TEXT)",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        let server = format!("srv-{tag}");
+        sqlx::query("INSERT INTO mcp_servers VALUES (?, 1)")
+            .bind(&server)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO project_mcp_servers VALUES ('p1', ?)")
+            .bind(&server)
+            .execute(&db)
+            .await
+            .unwrap();
+        let env = std::collections::HashMap::from([("API_KEY".to_string(), format!("sk-{tag}"))]);
+        crate::secrets::set_mcp_secrets(&server, &env, &Default::default()).unwrap();
+        let runs = new_broker_runs();
+        let approver = Arc::new(RecordingApprover::default());
+        let resolver: Arc<dyn ApproverResolver> = Arc::new(LiveResolver {
+            approver: approver.clone(),
+            runs: runs.clone(),
+        });
+        let handle = start_test_broker(db.clone(), resolver).await;
+        (db, runs, approver, handle, format!("run-{tag}"), server)
+    }
+
+    fn ctx(mcp_only: bool) -> BrokerRunCtx {
+        BrokerRunCtx {
+            cwd: None,
+            project_id: Some("p1".into()),
+            mcp_only,
+        }
+    }
+
+    /// Requests a process could send that are not MCP credentials.
+    fn non_mcp_requests(run_id: &str) -> Vec<Value> {
+        [
+            json!({"tool": "gh", "argv": ["pr", "list"]}),
+            json!({"tool": "gh", "argv": ["pr", "create", "--title", "x"]}),
+            json!({"tool": "git", "argv": ["get"], "host": "github.com"}),
+            json!({"tool": "aws", "argv": ["s3", "ls"]}),
+            json!({"tool": "az", "argv": ["group", "list"]}),
+            json!({"tool": "terraform", "argv": ["plan"]}),
+            json!({"tool": radar::TOOL, "argv": []}),
+        ]
+        .into_iter()
+        .map(|mut v| {
+            v["project_id"] = json!("p1");
+            v["run_id"] = json!(run_id);
+            v
+        })
+        .collect()
+    }
+
+    #[tokio::test]
+    async fn a_prewarmed_run_gets_mcp_credentials_and_nothing_else() {
+        let (_db, runs, approver, handle, run_id, server) = prewarm_env().await;
+        let mut guard = BrokerRunGuard::register(runs.clone(), run_id.clone(), ctx(true));
+        let mut c = Conn::open(&handle.path).await;
+        let mcp = json!({"project_id": "p1", "run_id": run_id, "tool": "mcp", "argv": [], "server": server});
+
+        // Its MCP server's secret env is served, and the audit says in what
+        // context (without the value).
+        let r = c.send(mcp.clone()).await;
+        assert_eq!(r["decision"], "allow", "{r}");
+        let secret = r["env"]["API_KEY"].as_str().unwrap().to_string();
+        assert!(secret.starts_with("sk-"));
+        let lines = audit::test_sink::lines_of(&run_id);
+        assert!(
+            lines.iter().any(|l| l.contains("tool=mcp")
+                && l.contains("decision=allow")
+                && l.contains(mcp_creds::PREWARM_CONTEXT)),
+            "{lines:?}"
+        );
+        assert!(lines.iter().all(|l| !l.contains(&secret)), "{lines:?}");
+        // Google tokens go the same way: past the run check (here denied only
+        // because the built-in server is off in this test DB).
+        let r = c
+            .send(json!({"project_id": "p1", "run_id": run_id, "tool": "google", "argv": []}))
+            .await;
+        let reason = r["reason"].as_str().unwrap_or_default();
+        assert!(!reason.contains("no live run"), "{r}");
+        assert!(reason.contains(mcp_creds::PREWARM_CONTEXT), "{r}");
+
+        // Everything else is denied up front, without asking anyone.
+        for req in non_mcp_requests(&run_id) {
+            let r = c.send(req.clone()).await;
+            assert_eq!(r["decision"], "deny", "{req} → {r}");
+            assert_eq!(r["reason"], MCP_ONLY_DENY, "{req} → {r}");
+        }
+        assert!(approver.0.lock().unwrap().is_empty());
+        assert!(audit::test_sink::lines_of(&run_id)
+            .iter()
+            .any(|l| l.contains("tool=gh") && l.contains(MCP_ONLY_DENY)),);
+
+        // The borrowing resume makes it a full registration in place: the
+        // MCP-only gate is gone (the requests reach the usual policy).
+        guard.set_ctx(ctx(false));
+        assert_eq!(c.send(mcp.clone()).await["decision"], "allow");
+        for req in non_mcp_requests(&run_id) {
+            let r = c.send(req.clone()).await;
+            assert_ne!(r["reason"], MCP_ONLY_DENY, "{req} → {r}");
+        }
+
+        // Released: nothing is served any more.
+        drop(guard);
+        let r = c.send(mcp).await;
+        assert_eq!(r["decision"], "deny", "{r}");
+        assert!(r["env"].is_null());
+        for req in non_mcp_requests(&run_id) {
+            let r = c.send(req.clone()).await;
+            assert_eq!(r["decision"], "deny", "{req} → {r}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_released_prewarm_never_deregisters_the_turn_after_it() {
+        let (_db, runs, _approver, handle, run_id, server) = prewarm_env().await;
+        let prewarm = BrokerRunGuard::register(runs.clone(), run_id.clone(), ctx(true));
+        // The send started cold before the released process's drain let go.
+        let turn = BrokerRunGuard::register(runs.clone(), run_id.clone(), ctx(false));
+        drop(prewarm);
+        assert_eq!(
+            crate::runs::broker_live_project(&runs, &run_id).as_deref(),
+            Some("p1")
+        );
+        let mcp = json!({"project_id": "p1", "run_id": run_id, "tool": "mcp", "argv": [], "server": server});
+        assert_eq!(
+            Conn::open(&handle.path).await.send(mcp).await["decision"],
+            "allow"
+        );
+        drop(turn);
+        assert!(runs.lock().unwrap().get(&run_id).is_none());
+    }
+
+    #[test]
+    fn an_mcp_only_run_is_not_live_for_anything_else() {
+        let runs = new_broker_runs();
+        let _g = BrokerRunGuard::register(runs.clone(), "r".into(), ctx(true));
+        assert_eq!(crate::runs::broker_live_project(&runs, "r"), None);
+        assert_eq!(
+            crate::runs::broker_mcp_run(&runs, "r"),
+            Some(("p1".to_string(), true))
+        );
+        assert_eq!(crate::runs::broker_mcp_run(&runs, "other"), None);
     }
 }
