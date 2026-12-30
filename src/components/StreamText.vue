@@ -3,9 +3,9 @@
 //
 // Partial deltas land in bursts (a frame's flush can carry several), so while
 // the entry streams its text is revealed a little every animation frame
-// instead of in chunks: each frame shows a share of what is still hidden, so it
-// never trails far behind (pacing: `@/lib/streamReveal`). A settled entry
-// always renders in full.
+// instead of in chunks, at the speed the text has been arriving (bursts a few
+// hundred ms apart still read as steady typing), never trailing far behind
+// (pacing: `@/lib/streamReveal`). A settled entry always renders in full.
 //
 // The reveal state lives HERE, per entry instance, not in StreamLog: a reveal
 // then re-renders this one entry instead of StreamLog's whole v-for, and the
@@ -26,7 +26,7 @@
 // the text at once, with no fade.
 import { computed, onBeforeUnmount, onMounted, onUpdated, ref, shallowRef, watch } from 'vue'
 import {
-  blockOpacity, fadeSegments, liveChunks, nextShown, trackGrowth, CHUNK_LIFE_MS,
+  blockOpacity, fadeSegments, liveChunks, newPace, nextReveal, noteArrival, trackGrowth, CHUNK_LIFE_MS,
   type FadeChunk,
 } from '@/lib/streamReveal'
 import { applyTextFade, clearTextFade, FADE_BLOCKS } from '@/lib/streamFade'
@@ -63,6 +63,10 @@ const revealed = shallowRef(props.text)
 let frameId = 0
 /** When the previous reveal ran; 0 while caught up (the next burst starts fresh). */
 let lastReveal = 0
+/** How fast the text has been arriving (sets the reveal speed). */
+let pace = newPace()
+/** Text length the pace last saw. */
+let arrivedLen = props.text.length
 
 // Fade bookkeeping, in rendered-text offsets (see `@/lib/streamReveal`).
 let chunks: FadeChunk[] = []
@@ -93,7 +97,9 @@ function frame(now: number) {
   const len = props.text.length
   let swapped = false
   if (len > shown) {
-    shown = nextShown(shown, len, lastReveal, now, reduceMotion)
+    const r = nextReveal(shown, len, lastReveal, now, reduceMotion, pace)
+    shown = r.shown
+    pace.carry = r.carry
     if (revealed.value.length !== shown) {
       lastReveal = now
       revealed.value = props.text.slice(0, shown)
@@ -101,6 +107,7 @@ function frame(now: number) {
     }
   } else {
     lastReveal = 0
+    pace.carry = 0
   }
   if (!swapped && fading()) paintFades(now)
   if (shown < props.text.length || (fading() && fadesActive(now))) schedule()
@@ -174,6 +181,8 @@ function baseline() {
 
 watch(() => props.text, (text) => {
   if (!props.streaming) return
+  if (text.length > arrivedLen && hasRaf) pace = noteArrival(pace, text.length - arrivedLen, performance.now())
+  arrivedLen = text.length
   if (text.length < shown) {
     shown = text.length
     revealed.value = text
@@ -197,6 +206,8 @@ watch(() => props.streaming, (streaming) => {
   }
   cancel()
   lastReveal = 0
+  pace = newPace()
+  arrivedLen = props.text.length
   shown = props.text.length
   revealed.value = props.text
   clearFades()

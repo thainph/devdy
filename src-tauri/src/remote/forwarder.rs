@@ -76,7 +76,9 @@ pub(crate) fn seal_stream(
 /// Map a tapped [`RemoteRunEvent`] to the wire [`StreamPayload`].
 pub(crate) fn to_payload(ev: RemoteRunEvent) -> StreamPayload {
     match ev {
-        RemoteRunEvent::Event { run_id, event } => StreamPayload::Stream { run_id, event },
+        RemoteRunEvent::Event { run_id, event } | RemoteRunEvent::Delta { run_id, event } => {
+            StreamPayload::Stream { run_id, event }
+        }
         RemoteRunEvent::Output {
             run_id,
             line,
@@ -161,6 +163,13 @@ const OUTPUT_COALESCE_WINDOW: Duration = Duration::from_millis(50);
 /// single oversized frame.
 const OUTPUT_COALESCE_MAX_LINES: usize = 256;
 
+/// Outbound queue depth above which partial-message deltas are skipped. They
+/// are the most expendable frames there are (the complete message follows), so
+/// they give way long before [`crate::remote::outbound::OUTBOUND_HIGH_WATER`]
+/// sheds the real transcript: a link that has fallen this far behind gets the
+/// complete messages only, never deltas queued ahead of them.
+const DELTA_MAX_DEPTH: usize = 32;
+
 /// How long a permission prompt waits before it goes to the phone. The
 /// desktop answers prompts covered by the project's standing allow / deny
 /// choices itself, but only after the Host has already put them on the bus:
@@ -186,6 +195,9 @@ pub struct ForwardScope {
     pub multi_run: bool,
     /// Whether the Controller understands [`StreamPayload::OutputBatch`].
     pub batch_output: bool,
+    /// Whether the Controller takes partial-message text deltas
+    /// ([`crate::remote::protocol::FEATURE_STREAM_DELTAS`]).
+    pub stream_deltas: bool,
     /// Live sidecars: which listed runs are actually running.
     pub registry: crate::runs::RunRegistry,
 }
@@ -225,6 +237,12 @@ pub async fn forward_loop(
     scope: ForwardScope,
 ) {
     let mut rx = bus.subscribe();
+    // Lets the drain merge deltas only while some Controller takes them.
+    let _delta_interest = scope.stream_deltas.then(|| bus.delta_interest());
+    // Runs whose current text block lost a delta (skipped under backpressure):
+    // the rest of that block is skipped too, so the Controller never shows text
+    // with a hole in it — it keeps the prefix until the complete message lands.
+    let mut deltas_broken: HashSet<String> = HashSet::new();
     // Buffered output lines per run, each in emission order.
     let mut buffered: HashMap<String, Vec<OutputLine>> = HashMap::new();
     let mut flush_at: Option<tokio::time::Instant> = None;
@@ -254,6 +272,33 @@ pub async fn forward_loop(
         match received {
             Ok(ev) => {
                 let run_id = ev.run_id().to_string();
+
+                if let RemoteRunEvent::Delta { event, .. } = &ev {
+                    // Checked first: a Controller that didn't opt in costs no
+                    // subscriptions lock per delta.
+                    if !scope.stream_deltas || !scope.streams(&run_id).await {
+                        continue;
+                    }
+                    // Never overtake this run's buffered console lines.
+                    if scope.batch_output
+                        && flush_run(&mut buffered, &run_id, &session, &room_id, &out, &seq)
+                            .is_err()
+                    {
+                        break;
+                    }
+                    match forward_delta(
+                        event,
+                        &run_id,
+                        &mut deltas_broken,
+                        &session,
+                        &room_id,
+                        &out,
+                        &seq,
+                    ) {
+                        Ok(()) => continue,
+                        Err(()) => break,
+                    }
+                }
                 let streaming = scope.streams(&run_id).await;
                 let is_transcript = matches!(
                     ev,
@@ -396,6 +441,45 @@ pub async fn forward_loop(
 
     // Best-effort final drain so a clean shutdown does not swallow the tail.
     let _ = flush_all(&mut buffered, &session, &room_id, &out, &seq);
+}
+
+/// Send one partial-message delta, or skip it when the link is backed up (see
+/// [`DELTA_MAX_DEPTH`]). Once a delta of a block is skipped, the rest of that
+/// block is too; the next `content_block_start` that gets through resumes.
+/// `Err(())` means the room/writer is gone.
+fn forward_delta(
+    event: &serde_json::Value,
+    run_id: &str,
+    broken: &mut HashSet<String>,
+    session: &Session,
+    room_id: &str,
+    out: &OutboundTx,
+    seq: &SeqCounter,
+) -> Result<(), ()> {
+    let is_start =
+        event.pointer("/event/type").and_then(|t| t.as_str()) == Some("content_block_start");
+    if !is_start && broken.contains(run_id) {
+        return Ok(());
+    }
+    if out.depth() >= DELTA_MAX_DEPTH {
+        broken.insert(run_id.to_string());
+        return Ok(());
+    }
+    let payload = StreamPayload::Stream {
+        run_id: run_id.to_string(),
+        event: event.clone(),
+    };
+    let Some(env) = seal_stream(session, room_id, &payload, seq.next()) else {
+        return Ok(());
+    };
+    if out.offer(env)? {
+        if is_start {
+            broken.remove(run_id);
+        }
+    } else {
+        broken.insert(run_id.to_string());
+    }
+    Ok(())
 }
 
 impl ForwardScope {
@@ -2458,6 +2542,7 @@ mod tests {
             initial_run_id: "r_linked".to_string(),
             multi_run,
             batch_output: false,
+            stream_deltas: false,
             registry: crate::runs::new_registry(),
         }
     }
@@ -2885,6 +2970,144 @@ mod tests {
         assert_eq!((run_id.as_str(), request_id.as_str()), ("r_1", "p_1"));
         assert!(accepted, "the Controller only drops accepted resolutions");
         assert_eq!(reason.as_deref(), Some("resolved_on_host"));
+    }
+
+    fn text_delta(text: &str) -> serde_json::Value {
+        serde_json::json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,
+            "delta":{"type":"text_delta","text":text}},"parent_tool_use_id":null})
+    }
+    fn text_start() -> serde_json::Value {
+        serde_json::json!({"type":"stream_event","event":{"type":"content_block_start","index":0,
+            "content_block":{"type":"text","text":""}},"parent_tool_use_id":null})
+    }
+
+    #[tokio::test]
+    async fn deltas_give_way_to_a_backed_up_link_and_resume_on_the_next_block() {
+        let session = test_session();
+        let seq = SeqCounter::default();
+        let (tx, mut rx) = crate::remote::outbound::channel();
+        let mut broken = HashSet::new();
+        let send = |ev: serde_json::Value, broken: &mut HashSet<String>| {
+            forward_delta(&ev, "r", broken, &session, "rm", &tx, &seq).unwrap()
+        };
+        send(text_start(), &mut broken);
+        send(text_delta("a"), &mut broken);
+        assert_eq!(tx.depth(), 2);
+        // The link backs up: the delta is skipped…
+        for i in 0..DELTA_MAX_DEPTH as u64 {
+            tx.send(Envelope::data(FrameType::Stream, "rm", String::new(), i))
+                .unwrap();
+        }
+        send(text_delta("b"), &mut broken);
+        assert_eq!(tx.depth(), DELTA_MAX_DEPTH + 2);
+        // …and so is the rest of that block once the link drains (no hole).
+        while tx.depth() > 0 {
+            rx.recv().await.unwrap();
+        }
+        send(text_delta("c"), &mut broken);
+        assert_eq!(tx.depth(), 0);
+        // The next block starts clean.
+        send(text_start(), &mut broken);
+        send(text_delta("d"), &mut broken);
+        assert_eq!(tx.depth(), 2);
+        assert!(broken.is_empty());
+    }
+
+    async fn run_loop(stream_deltas: bool) -> (RemoteBus, crate::remote::outbound::OutboundRx) {
+        let bus = RemoteBus::new();
+        let (tx, rx) = crate::remote::outbound::channel();
+        let mut s = scope(true, &["r_linked"]);
+        s.stream_deltas = stream_deltas;
+        tokio::spawn(forward_loop(
+            bus.clone(),
+            Arc::new(test_session()),
+            "rm".into(),
+            tx,
+            Arc::new(SeqCounter::default()),
+            list_db().await,
+            s,
+        ));
+        // Let the loop subscribe (and register its delta interest).
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        (bus, rx)
+    }
+
+    #[tokio::test]
+    async fn deltas_reach_only_a_controller_that_takes_them() {
+        let (bus, mut rx) = run_loop(true).await;
+        assert!(bus.wants_deltas());
+        bus.publish_delta("r_linked", text_delta("hi"));
+        // A run the Controller has not opened gets no deltas.
+        bus.publish_delta("r_other", text_delta("nope"));
+        let env = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(env.cipher.is_some());
+        assert!(tokio::time::timeout(Duration::from_millis(50), rx.recv())
+            .await
+            .is_err());
+
+        let (bus, mut rx) = run_loop(false).await;
+        assert!(!bus.wants_deltas(), "no Controller takes deltas");
+        // Even one published anyway is not forwarded.
+        bus.publish(RemoteRunEvent::Delta {
+            run_id: "r_linked".into(),
+            event: text_delta("hi"),
+        });
+        assert!(tokio::time::timeout(Duration::from_millis(50), rx.recv())
+            .await
+            .is_err());
+    }
+
+    /// Frames / bytes on the wire for a typical answer (~2.4k chars, 240 token
+    /// chunks over ~5 s), per delta vs merged at the drain. Printed for the
+    /// record (`cargo test … -- --nocapture`).
+    #[test]
+    fn merged_deltas_cost_a_fraction_of_per_token_frames() {
+        use crate::runs::sidecar::remote_deltas::RemoteDeltas;
+        let session = test_session();
+        let wire = |ev: serde_json::Value| {
+            let payload = StreamPayload::Stream {
+                run_id: "run_0123456789abcdef".into(),
+                event: ev,
+            };
+            serde_json::to_string(&seal_stream(&session, "rm_0123456789", &payload, 1).unwrap())
+                .unwrap()
+                .len()
+        };
+        let words = "The redirect is read before the session cookie is written, so the login ";
+        let t0 = tokio::time::Instant::now();
+        let mut d = RemoteDeltas::default();
+        let (mut raw, mut merged) = ((0usize, 0usize), (0usize, 0usize));
+        let mut ms = 0u64;
+        for e in d.on_line(&text_start().to_string(), t0) {
+            merged = (merged.0 + 1, merged.1 + wire(e));
+        }
+        for i in 0..240usize {
+            let a = (i * 7) % 50;
+            let ev = text_delta(&words[a..a + 4 + i % 9]);
+            raw = (raw.0 + 1, raw.1 + wire(ev.clone()));
+            ms += 22;
+            for e in d.on_line(&ev.to_string(), t0 + Duration::from_millis(ms)) {
+                merged = (merged.0 + 1, merged.1 + wire(e));
+            }
+        }
+        if let Some(e) = d.flush() {
+            merged = (merged.0 + 1, merged.1 + wire(e));
+        }
+        let secs = ms as f64 / 1000.0;
+        eprintln!(
+            "per-token: {} frames ({:.1}/s, {:.0} B/s) | merged: {} frames ({:.1}/s, {:.0} B/s)",
+            raw.0,
+            raw.0 as f64 / secs,
+            raw.1 as f64 / secs,
+            merged.0,
+            merged.0 as f64 / secs,
+            merged.1 as f64 / secs,
+        );
+        assert!(merged.0 * 3 < raw.0);
+        assert!(merged.1 * 2 < raw.1);
     }
 
     #[tokio::test]

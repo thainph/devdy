@@ -1506,6 +1506,7 @@ async fn try_authenticate_first_frame(
             .is_some_and(|f| f.iter().any(|x| x == name))
     };
     let batch_output = has_feature(FEATURE_OUTPUT_BATCH);
+    let stream_deltas = has_feature(crate::remote::protocol::FEATURE_STREAM_DELTAS);
     let multi_run = has_feature(FEATURE_MULTI_RUN);
     let data = has_feature(crate::remote::protocol::FEATURE_DATA);
     let push = has_feature(crate::remote::protocol::FEATURE_PUSH);
@@ -1522,6 +1523,7 @@ async fn try_authenticate_first_frame(
         event = "remote_client_features",
         room_id = %room_id,
         output_batch = batch_output,
+        stream_deltas = stream_deltas,
         multi_run = multi_run,
         data = data,
         push = push,
@@ -1566,6 +1568,7 @@ async fn try_authenticate_first_frame(
             initial_run_id: run_id.clone(),
             multi_run,
             batch_output,
+            stream_deltas,
             registry: deps.registry.clone(),
         },
     ));

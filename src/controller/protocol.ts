@@ -3592,6 +3592,16 @@ export type ToggleKind =
 export const FEATURE_OUTPUT_BATCH = 'output_batch'
 
 /**
+ * Host and client flag: live partial-message text deltas. The Host forwards the
+ * open runs' main-thread `text_delta`s as `stream_event`s (a text block's
+ * `content_block_start`, then deltas merged per ~80 ms) to a client that
+ * advertises it; `applyStreamEvent` grows a streaming entry from them and the
+ * complete `assistant` message replaces it in place. Never in history replay.
+ * An older Host sends none, and the text arrives whole as before.
+ */
+export const FEATURE_STREAM_DELTAS = 'stream_deltas'
+
+/**
  * Advertise that this bundle can browse and drive more than the run its link was
  * minted for. Without it the Host stays pinned to that one run — which is what
  * an older bundle, which renders exactly one run, needs.
@@ -3768,6 +3778,7 @@ export const FEATURE_DEVICE_SYNC = 'device_sync'
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
   | 'prewarm'
+  | 'stream_deltas'
   | 'data'
   | 'inbox'
   | 'remember'
@@ -3991,6 +4002,7 @@ export const CLIENT_FEATURES: string[] = [
   FEATURE_DASHBOARD,
   FEATURE_PROCESSES,
   FEATURE_SLACK_LIVE,
+  FEATURE_STREAM_DELTAS,
 ]
 
 /**

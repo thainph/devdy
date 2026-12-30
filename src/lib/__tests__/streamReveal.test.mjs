@@ -3,8 +3,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  revealStep, revealCadenceMs, nextShown, trackGrowth, liveChunks, chunkOpacity, fadeSegments, blockOpacity,
-  REVEAL_SHARE, TEXT_FADE_MS, CHUNK_LIFE_MS, BLOCK_FADE_MS,
+  revealStep, revealCadenceMs, nextShown, nextReveal, newPace, noteArrival, paceStep,
+  trackGrowth, liveChunks, chunkOpacity, fadeSegments, blockOpacity,
+  REVEAL_SHARE, TEXT_FADE_MS, CHUNK_LIFE_MS, BLOCK_FADE_MS, MAX_LAG_MS, PACE_GAP_MS,
 } from '../streamReveal.ts'
 
 test('revealStep: nothing hidden reveals nothing', () => {
@@ -118,4 +119,120 @@ test('nextShown: reduced motion shows everything, still at the cadence', () => {
   assert.equal(nextShown(39_000, len, 1000, 1050, true), 39_000)
   assert.equal(nextShown(39_000, len, 1000, 1100, true), len)
   assert.equal(nextShown(39_000, len, 0, 1050, true), len)
+})
+
+// ── Rate-aware pacing ────────────────────────────────────────────────────────
+
+const FRAME = 1000 / 60
+
+/**
+ * Drive the reveal as StreamText does, at 60 Hz until `untilMs`, with text
+ * arriving as `arrivals` ([atMs, chars]). Returns each frame's step and the
+ * backlog left before it.
+ */
+function simulate(arrivals, untilMs) {
+  let len = 0
+  let shown = 0
+  let lastReveal = 0
+  let pace = newPace()
+  let next = 0
+  const frames = []
+  for (let now = FRAME; now <= untilMs; now += FRAME) {
+    while (next < arrivals.length && arrivals[next][0] <= now) {
+      len += arrivals[next][1]
+      pace = noteArrival(pace, arrivals[next][1], arrivals[next][0])
+      next++
+    }
+    const before = len - shown
+    if (before > 0) {
+      const r = nextReveal(shown, len, lastReveal, now, false, pace)
+      pace = { ...pace, carry: r.carry }
+      if (r.shown !== shown) lastReveal = now
+      frames.push({ now, step: r.shown - shown, hidden: before })
+      shown = r.shown
+    } else {
+      lastReveal = 0
+      pace = { ...pace, carry: 0 }
+      frames.push({ now, step: 0, hidden: 0 })
+    }
+  }
+  return { frames, shown, len }
+}
+
+const every = (ms, chars, count, from = 0) =>
+  Array.from({ length: count }, (_, i) => [from + (i + 1) * ms, chars])
+
+test('noteArrival: learns the speed and the interval from the second arrival', () => {
+  let p = noteArrival(newPace(), 10, 100)
+  assert.equal(p.rate, 0)
+  p = noteArrival(p, 10, 200)
+  assert.equal(p.rate, 0.1)
+  assert.equal(p.interval, 100)
+  // A long pause is not the streaming speed.
+  const paused = noteArrival(p, 50, 200 + PACE_GAP_MS + 1)
+  assert.equal(paused.rate, 0.1)
+  // Same-frame arrivals are measured together with the next one.
+  const same = noteArrival(p, 5, 202)
+  assert.equal(same.rate, 0.1)
+  assert.equal(same.pending, 5)
+  assert.equal(noteArrival(same, 5, 300).pending, 0)
+})
+
+test('paceStep: slow streams step less than a char a frame, without losing any', () => {
+  const pace = { ...newPace(), rate: 0.02, interval: 200, last: 1 }
+  let carry = 0
+  let total = 0
+  for (let i = 0; i < 60; i++) {
+    const r = paceStep(1000, FRAME, { ...pace, carry })
+    carry = r.carry
+    total += r.step
+  }
+  // 1 s at 0.02 chars/ms ≈ 20 chars, but a 1000-char backlog drains faster.
+  assert.ok(total >= 20)
+  assert.equal(paceStep(0, FRAME, pace).step, 0)
+})
+
+test('pacing: steady input reveals near-constant steps', () => {
+  // 5 chars every 50 ms (100 chars/s).
+  const { frames } = simulate(every(50, 5, 60), 3000)
+  const steady = frames.filter((f) => f.now > 500 && f.now < 2900).map((f) => f.step)
+  assert.ok(Math.max(...steady) - Math.min(...steady) <= 2, `steps ${[...new Set(steady)]}`)
+  const mean = steady.reduce((a, b) => a + b, 0) / steady.length
+  assert.ok(Math.abs(mean - 100 / 60) < 0.3, `mean ${mean}`)
+})
+
+test('pacing: bursty input (40 chars every 300 ms) keeps moving while text waits', () => {
+  const { frames } = simulate(every(300, 40, 12), 3800)
+  let run = 0
+  let worst = 0
+  for (const f of frames.filter((x) => x.now > 700)) {
+    run = f.hidden > 0 && f.step === 0 ? run + 1 : 0
+    worst = Math.max(worst, run)
+  }
+  assert.ok(worst <= 1, `${worst} frames in a row without progress`)
+  // And it doesn't dump each burst at once: no frame reveals most of one.
+  const biggest = Math.max(...frames.filter((x) => x.now > 700).map((f) => f.step))
+  assert.ok(biggest <= 8, `biggest step ${biggest}`)
+})
+
+test('pacing: never trails the text by more than about MAX_LAG_MS', () => {
+  // The speed jumps tenfold: the backlog drains within the lag cap.
+  const arrivals = [...every(50, 5, 20), ...every(50, 50, 20, 1000)]
+  const { frames } = simulate(arrivals, 2600)
+  const tail = frames.filter((f) => f.now > 2000 + MAX_LAG_MS + 100)
+  assert.ok(tail.every((f) => f.hidden === 0), 'caught up after the stream ended')
+  // While it streams fast, the backlog stays below ~MAX_LAG_MS of text.
+  const fast = frames.filter((f) => f.now > 1300 && f.now <= 2000)
+  assert.ok(fast.every((f) => f.hidden <= (50 / 50) * MAX_LAG_MS + 50), `max ${Math.max(...fast.map((f) => f.hidden))}`)
+})
+
+test('pacing: the end of a stream settles', () => {
+  const { frames, shown, len } = simulate(every(100, 30, 10), 1000 + MAX_LAG_MS + 200)
+  assert.equal(shown, len)
+  assert.equal(frames.at(-1).hidden, 0)
+})
+
+test('nextReveal: without a pace it is nextShown', () => {
+  assert.equal(nextReveal(0, 100, 0, 1000, false).shown, nextShown(0, 100, 0, 1000, false))
+  assert.deepEqual(nextReveal(10, 500, 1000, 1001, true, newPace()), { shown: 500, carry: 0 })
 })
