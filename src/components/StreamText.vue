@@ -26,7 +26,7 @@
 // the text at once, with no fade.
 import { computed, onBeforeUnmount, onMounted, onUpdated, ref, shallowRef, watch } from 'vue'
 import {
-  blockOpacity, fadeSegments, liveChunks, revealCadenceMs, revealStep, trackGrowth, CHUNK_LIFE_MS,
+  blockOpacity, fadeSegments, liveChunks, nextShown, trackGrowth, CHUNK_LIFE_MS,
   type FadeChunk,
 } from '@/lib/streamReveal'
 import { applyTextFade, clearTextFade, FADE_BLOCKS } from '@/lib/streamFade'
@@ -51,7 +51,6 @@ defineSlots<{
   default(props: { html: string; streaming: boolean }): unknown
 }>()
 
-const FRAME_MS = 1000 / 60
 const reduceMotion = prefersReducedMotion()
 const hasRaf = typeof requestAnimationFrame === 'function'
 
@@ -92,15 +91,9 @@ function frame(now: number) {
   frameId = 0
   if (!props.streaming) return
   const len = props.text.length
-  const hidden = len - shown
   let swapped = false
-  if (hidden > 0) {
-    const since = lastReveal ? now - lastReveal : FRAME_MS
-    if (reduceMotion) {
-      shown = len
-    } else if (since >= revealCadenceMs(len)) {
-      shown = Math.min(len, shown + revealStep(hidden, since))
-    }
+  if (len > shown) {
+    shown = nextShown(shown, len, lastReveal, now, reduceMotion)
     if (revealed.value.length !== shown) {
       lastReveal = now
       revealed.value = props.text.slice(0, shown)

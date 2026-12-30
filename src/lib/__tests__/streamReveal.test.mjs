@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  revealStep, revealCadenceMs, trackGrowth, liveChunks, chunkOpacity, fadeSegments, blockOpacity,
+  revealStep, revealCadenceMs, nextShown, trackGrowth, liveChunks, chunkOpacity, fadeSegments, blockOpacity,
   REVEAL_SHARE, TEXT_FADE_MS, CHUNK_LIFE_MS, BLOCK_FADE_MS,
 } from '../streamReveal.ts'
 
@@ -96,4 +96,26 @@ test('blockOpacity: fades in, then null once fully in', () => {
   assert.equal(blockOpacity(0, 0), 0)
   assert.equal(blockOpacity(0, BLOCK_FADE_MS / 2), 0.5)
   assert.equal(blockOpacity(0, BLOCK_FADE_MS), null)
+})
+
+test('nextShown: a new burst reveals at once, then steps by the share', () => {
+  const first = nextShown(0, 100, 0, 1000, false)
+  assert.ok(first >= 1 && first < 100)
+  assert.equal(nextShown(100, 100, 990, 1000, false), 100)
+})
+
+test('nextShown: a long message waits for its cadence between reveals', () => {
+  const len = 20_000 // cadence 50 ms
+  assert.equal(nextShown(19_000, len, 1000, 1020, false), 19_000)
+  assert.ok(nextShown(19_000, len, 1000, 1060, false) > 19_000)
+  // A new burst (no reveal since catching up) is never held back.
+  assert.ok(nextShown(19_000, len, 0, 1020, false) > 19_000)
+})
+
+test('nextShown: reduced motion shows everything, still at the cadence', () => {
+  assert.equal(nextShown(10, 500, 1000, 1001, true), 500)
+  const len = 40_000 // cadence 100 ms
+  assert.equal(nextShown(39_000, len, 1000, 1050, true), 39_000)
+  assert.equal(nextShown(39_000, len, 1000, 1100, true), len)
+  assert.equal(nextShown(39_000, len, 0, 1050, true), len)
 })

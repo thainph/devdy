@@ -46,16 +46,24 @@ export function applyTextFade(root: Element, segments: readonly { start: number;
   clearTextFade(root)
   if (!segments.length) return
   const from = segments[0].start
+  // Walk the text nodes backwards from the end, only as far as the first
+  // segment: the fading tail is short, the settled text before it may be long.
+  // `textContent` is the concatenation of every text node, so its length is the
+  // offset the last node ends at.
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  let last: Node = root
+  while (last.lastChild) last = last.lastChild
+  walker.currentNode = last
   const nodes: { node: Text; start: number }[] = []
-  let off = 0
-  for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
-    const len = n.data.length
-    if (off + len > from) nodes.push({ node: n, start: off })
-    off += len
+  let off = root.textContent?.length ?? 0
+  let n = (last.nodeType === Node.TEXT_NODE ? last : walker.previousNode()) as Text | null
+  for (; n && off > from; n = walker.previousNode() as Text | null) {
+    off -= n.data.length
+    nodes.push({ node: n, start: off })
   }
-  // Last to first: splitting a node never moves the offsets of earlier ones.
-  for (let i = nodes.length - 1; i >= 0; i--) {
+  // Last to first (the order collected): splitting a node never moves the
+  // offsets of earlier ones.
+  for (let i = 0; i < nodes.length; i++) {
     const { node, start } = nodes[i]
     if (!node.data.trim()) continue
     const end = start + node.data.length

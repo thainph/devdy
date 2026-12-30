@@ -48,6 +48,23 @@ export function revealCadenceMs(len: number): number {
   return 100
 }
 
+/**
+ * How many of the `len` characters show after a frame at `now`, with `shown`
+ * showing and the previous reveal at `lastReveal` (0: none since the text last
+ * caught up — a new burst, revealed at once). Unchanged until the cadence for
+ * `len` has passed, also under reduced motion (which then shows everything):
+ * every reveal re-parses the whole message, so a long one must not re-parse
+ * every frame either way.
+ */
+export function nextShown(shown: number, len: number, lastReveal: number, now: number, reduceMotion: boolean): number {
+  const hidden = len - shown
+  if (hidden <= 0) return shown
+  if (lastReveal && now - lastReveal < revealCadenceMs(len)) return shown
+  if (reduceMotion) return len
+  const since = lastReveal ? now - lastReveal : FRAME_MS
+  return Math.min(len, shown + revealStep(hidden, since))
+}
+
 export interface FadeChunk {
   /** Rendered-text offset the chunk starts at. */
   start: number
