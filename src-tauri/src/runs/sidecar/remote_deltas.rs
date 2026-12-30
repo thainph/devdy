@@ -242,7 +242,10 @@ mod tests {
             ms += 22;
             count(d.on_line(&l, t0 + Duration::from_millis(ms)), &mut sent);
         }
-        count(d.on_line(&stop(0), t0 + Duration::from_millis(ms)), &mut sent);
+        count(
+            d.on_line(&stop(0), t0 + Duration::from_millis(ms)),
+            &mut sent,
+        );
         let secs = ms as f64 / 1000.0;
         eprintln!(
             "raw: {} deltas ({:.0}/s, {:.0} B/s); coalesced: {} events ({:.1}/s, {:.0} B/s)",

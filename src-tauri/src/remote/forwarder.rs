@@ -272,17 +272,34 @@ pub async fn forward_loop(
         match received {
             Ok(ev) => {
                 let run_id = ev.run_id().to_string();
-                let streaming = scope.streams(&run_id).await;
 
                 if let RemoteRunEvent::Delta { event, .. } = &ev {
-                    if !scope.stream_deltas || !streaming {
+                    // Checked first: a Controller that didn't opt in costs no
+                    // subscriptions lock per delta.
+                    if !scope.stream_deltas || !scope.streams(&run_id).await {
                         continue;
                     }
-                    match forward_delta(event, &run_id, &mut deltas_broken, &session, &room_id, &out, &seq) {
+                    // Never overtake this run's buffered console lines.
+                    if scope.batch_output
+                        && flush_run(&mut buffered, &run_id, &session, &room_id, &out, &seq)
+                            .is_err()
+                    {
+                        break;
+                    }
+                    match forward_delta(
+                        event,
+                        &run_id,
+                        &mut deltas_broken,
+                        &session,
+                        &room_id,
+                        &out,
+                        &seq,
+                    ) {
                         Ok(()) => continue,
                         Err(()) => break,
                     }
                 }
+                let streaming = scope.streams(&run_id).await;
                 let is_transcript = matches!(
                     ev,
                     RemoteRunEvent::Event { .. } | RemoteRunEvent::Output { .. }
@@ -439,10 +456,8 @@ fn forward_delta(
     out: &OutboundTx,
     seq: &SeqCounter,
 ) -> Result<(), ()> {
-    let is_start = event
-        .pointer("/event/type")
-        .and_then(|t| t.as_str())
-        == Some("content_block_start");
+    let is_start =
+        event.pointer("/event/type").and_then(|t| t.as_str()) == Some("content_block_start");
     if !is_start && broken.contains(run_id) {
         return Ok(());
     }
