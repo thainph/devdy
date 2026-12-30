@@ -61,8 +61,10 @@ export function stepRunAround(list: readonly StepEntry[], i: number): { start: n
 
 /**
  * Whether the run `[start, end)` folds: it is followed by a chat entry, has at
- * least two tool calls, each answered and none failed, and none `opened` (the
- * reader expanded it, or it starts open like a plan).
+ * least two tool calls that the summary names (todo updates don't count — the
+ * summary leaves them out, so it would be empty), each call answered and none
+ * failed, and none `opened` (the reader expanded it, or it starts open like a
+ * plan).
  */
 export function isFoldableRun(
   list: readonly StepEntry[],
@@ -75,8 +77,8 @@ export function isFoldableRun(
   for (let i = start; i < end; i++) {
     const e = list[i]
     if (e.kind !== 'tool') continue
-    tools++
     if (!e.result || e.result.is_error || opened(e)) return false
+    if (toolCategory(e.name ?? '') !== 'todo') tools++
   }
   return tools >= 2
 }

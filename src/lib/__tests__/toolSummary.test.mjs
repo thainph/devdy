@@ -71,6 +71,18 @@ test('isFoldableRun: a tool the reader opened keeps the run open', () => {
   assert.equal(isFoldableRun(list, 0, 2, (e) => e === opened), false)
 })
 
+test('isFoldableRun: todo updates do not count toward the two tools', () => {
+  // The summary leaves todos out: folding these would leave an empty label.
+  assert.equal(isFoldableRun([tool('TodoWrite'), tool('TodoWrite'), text()], 0, 2, () => false), false)
+  assert.equal(isFoldableRun([tool('TodoWrite'), tool('Read'), text()], 0, 2, () => false), false)
+  assert.equal(isFoldableRun([tool('TodoWrite'), tool('Read'), tool('Bash'), text()], 0, 3, () => false), true)
+})
+
+test('isFoldableRun: a pending todo update still keeps the run open', () => {
+  const list = [tool('TodoWrite', {}, null), tool('Read'), tool('Bash'), text()]
+  assert.equal(isFoldableRun(list, 0, 3, () => false), false)
+})
+
 test('summarizeTools: one part per category, in order of first appearance', () => {
   const list = [
     tool('Read', { file_path: '/a.ts' }),

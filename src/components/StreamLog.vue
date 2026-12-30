@@ -30,6 +30,7 @@ import {
   isFoldableRun, isStep, joinSummary, stepRunAround, stepRunBefore, summarizeTools, type SummaryPart,
 } from '@/lib/toolSummary'
 import { streamStatus } from '@/lib/streamStatus'
+import { dropGroups, markGroup, sweepArrivals, type FoldMark } from '@/lib/chatMotion'
 import { motionMs, prefersReducedMotion, trackWindowActivity } from '@/lib/windowActivity'
 import { UNFOLD_EVENT } from '@/lib/runViewHelpers'
 
@@ -528,21 +529,31 @@ const expanded = ref<Record<number, boolean>>({})
 // switched to. Plain sets, not reactive: an entry reads them once, when it
 // first renders, and its attribute may linger harmlessly afterwards (the
 // animation it started doesn't replay).
-// - `enterKeys`: entries that rise in (`data-enter`); a user bubble slides up.
+// - `enterKeys`: entries that rise in (`data-enter`), by when they arrived; a
+//   user bubble slides up. Each key is dropped once well past its animation.
 // - `liveTools`: tool calls seen pending while live (`data-live`): their check
-//   pops when they finish, an Edit's +/− counts count up and its diff staggers.
-const enterKeys = new Set<number>()
+//   pops when they finish, an Edit's +/− counts count up and its diff staggers
+//   (once: `diffStaggered` records the diffs that already did).
+const enterKeys = new Map<number, number>()
 const liveTools = new Set<number>()
+const diffStaggered = new Set<number>()
 /** Bulk arrivals (a page of history, a reload) are not "live" arrivals. */
 const LIVE_BATCH_MAX = 10
+/** An entry keeps `data-enter` this long: past its rise, before any re-render could replay it. */
+const ENTER_KEEP_MS = 1000
 /** A pass has run for the log on screen (the first one renders history). */
 let motionPrimed = false
 let lastSeenLength = 0
 let enterSweep: ReturnType<typeof setTimeout> | undefined
+
+function sweepEnterKeys() {
+  enterSweep = undefined
+  const next = sweepArrivals(enterKeys, performance.now(), ENTER_KEEP_MS)
+  if (next !== null) enterSweep = setTimeout(sweepEnterKeys, next)
+}
 // Folded step groups: entry key → its group (the head entry carries the
 // summary), and whether each group (by head key) is open. Per-key reactive
 // records, like `expanded`, so a fold re-renders only the entries it touches.
-interface FoldMark { head: number; role: 'head' | 'row'; parts?: SummaryPart[] }
 const foldOf = ref<Record<number, FoldMark>>({})
 const groupOpen = ref<Record<number, boolean>>({})
 /** "Show in chat" opened a group: skip its transition so the scroll lands. */
@@ -562,19 +573,17 @@ function motionPass(list: readonly StreamEntry[], unseen: number[]) {
   }
   const live = motionPrimed && tail.length > 0 && tail.length <= LIVE_BATCH_MAX
   if (live) {
+    const now = performance.now()
     for (const i of tail) {
       const e = list[i]
       const k = keyOf(e)
-      if (e.kind === 'user') enterKeys.add(k)
+      if (e.kind === 'user') enterKeys.set(k, now)
       else if (props.running) {
-        enterKeys.add(k)
+        enterKeys.set(k, now)
         if (e.kind === 'tool' && !e.result) liveTools.add(k)
       }
     }
-    if (enterKeys.size && enterSweep === undefined) {
-      // Long after the animation: the key only matters to the first render.
-      enterSweep = setTimeout(() => { enterSweep = undefined; enterKeys.clear() }, 1500)
-    }
+    if (enterKeys.size && enterSweep === undefined) enterSweep = setTimeout(sweepEnterKeys, ENTER_KEEP_MS)
   }
   // A step run is finished once a chat entry follows it: fold it then.
   for (const i of unseen) {
@@ -593,14 +602,17 @@ function motionPass(list: readonly StreamEntry[], unseen: number[]) {
 }
 
 function foldRun(list: readonly StreamEntry[], start: number, end: number, animate: boolean) {
-  if (!isFoldableRun(list, start, end, (e) => !!expanded.value[keyOf(e as StreamEntry)])) return
-  const head = keyOf(list[start])
+  const keys = list.slice(start, end).map(keyOf)
+  const head = keys[0]
   if (foldOf.value[head]?.role === 'head') return
-  const marks = foldOf.value
-  marks[head] = { head, role: 'head', parts: summarizeTools(list.slice(start, end)) }
-  for (let i = start + 1; i < end; i++) marks[keyOf(list[i])] = { head, role: 'row' }
-  if (!animate) {
-    groupOpen.value[head] = false
+  // Older history prepended in front of a run cut at the window's edge: the
+  // run was folded from its first visible entry. Replace that group, and keep
+  // it as the reader left it (open or closed).
+  const wasOpen = dropGroups(foldOf.value, groupOpen.value, keys)
+  if (!isFoldableRun(list, start, end, (e) => !!expanded.value[keyOf(e as StreamEntry)])) return
+  markGroup(foldOf.value, keys, summarizeTools(list.slice(start, end)))
+  if (wasOpen !== undefined || !animate) {
+    groupOpen.value[head] = !!wasOpen
     return
   }
   // Rendered open first (the rows were plain until now), then closed on a
@@ -718,6 +730,8 @@ function resetEntryState() {
   seenKeys.clear()
   enterKeys.clear()
   liveTools.clear()
+  diffStaggered.clear()
+  runningSeenAt = props.running ? Date.now() : 0
   foldOf.value = {}
   groupOpen.value = {}
   motionPrimed = false
@@ -988,23 +1002,29 @@ const lastEntryIsResult = computed(() => {
 })
 
 // ── Live status line (`motion`) ─────────────────────────────────────────────
-// What the turn is doing (from the last entry), and since when: the last user
-// message's time, or when this log saw the run start, whichever is later (a
-// turn the conductor started has no fresh user message; a log mounted mid-run
-// never saw the start).
+// What the turn is doing (from the last entry), and since when: the time of
+// the user message that started this turn, else when this log first saw the
+// run running (a turn the conductor started has no user message of its own —
+// a `result` ends the previous turn first). Reset with the log on screen
+// (`resetEntryState`), so switching between two running runs never carries
+// the other one's time over.
 let runningSeenAt = 0
 const mountedAt = Date.now()
-watch(() => props.running, (on) => { if (on) runningSeenAt = Date.now() })
+watch(() => props.running, (on) => {
+  if (on && !runningSeenAt) runningSeenAt = Date.now()
+  else if (!on) runningSeenAt = 0
+}, { immediate: true })
 const liveStatus = computed(() => {
   if (!props.motion || !props.running) return null
   const list = props.entries
   let userTs = 0
   for (let i = list.length - 1; i >= 0; i--) {
     const e = list[i]
+    if (e.kind === 'result') break
     if (e.kind === 'user') { userTs = e.ts ?? 0; break }
   }
   const status = streamStatus(list[list.length - 1], !!props.awaitingInput)
-  return { ...status, since: Math.max(userTs, runningSeenAt) || mountedAt }
+  return { ...status, since: userTs || runningSeenAt || mountedAt }
 })
 
 // --- Entry height measurement (feeds `content-visibility`) ------------------
@@ -1620,7 +1640,14 @@ function toolResult(e: StreamEntry): unknown {
                 role="button"
                 @click="emit('open-file', part.path!)"
               >{{ part.path }}</div>
-              <DiffView :before="part.before" :after="part.after" :animate="motion && liveTools.has(keyOf(entry))" />
+              <!-- Staggers once, on its first mount while the run is live: never
+                   again when the card is re-expanded. -->
+              <DiffView
+                :before="part.before"
+                :after="part.after"
+                :animate="motion && running && liveTools.has(keyOf(entry)) && !diffStaggered.has(keyOf(entry))"
+                @vue:mounted="diffStaggered.add(keyOf(entry))"
+              />
             </template>
             <div v-if="entry.result?.is_error" class="px-1">
               <div class="text-2xs uppercase tracking-wider text-subtle-foreground mb-1">{{ t('streamLog.error') }}</div>
