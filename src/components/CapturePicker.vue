@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // "Insert Slack thread / note / todo" picker for the desktop composer: the
-// props-only CapturePickerMenu fed from the desktop stores, refreshed each time
-// it opens (and on a Slack change while open).
+// props-only CapturePickerMenu fed from the desktop stores, warmed on mount when
+// empty, refreshed each time it opens (and on a Slack change while open).
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { LinkTarget } from '@/lib/sessionLinks'
@@ -38,6 +38,12 @@ function onOpen(value: boolean) {
 }
 
 onMounted(async () => {
+  // Warm the stores no screen has loaded yet, so the first open shows its rows
+  // straight away instead of an empty menu that fills (and grows) a moment
+  // later. Every open still refreshes them.
+  if (!slack.threads.length) void slack.fetchList(null)
+  if (!notes.notes.length) void notes.fetchNotes()
+  if (!todos.todos.length) void todos.fetchTodos()
   try {
     unlisten.push(
       await listen(SLACK_THREADS_CHANGED, () => {

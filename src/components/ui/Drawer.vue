@@ -116,14 +116,17 @@ const { onPanelKeydown } = useDialogA11y({ open: toRef(props, 'open'), panel, on
 </template>
 
 <style scoped>
-/* Overlay fades; the panel slides from its anchored edge. */
+/* The overlay's dim fades in; the panel slides from its anchored edge. The dim
+   fades by its colour, not the overlay's opacity: the panel sits inside the
+   overlay, and a glass panel (Tahoe) under a fading ancestor loses its blur in
+   WebKit until the fade ends, then visibly redraws. */
 .drawer-enter-active,
 .drawer-leave-active {
-  transition: opacity 0.2s ease;
+  transition: background-color 0.2s ease;
 }
-.drawer-enter-from,
-.drawer-leave-to {
-  opacity: 0;
+.ui-backdrop.drawer-enter-from,
+.ui-backdrop.drawer-leave-to {
+  background-color: transparent;
 }
 .drawer-enter-active .drawer-panel,
 .drawer-leave-active .drawer-panel {
