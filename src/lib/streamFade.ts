@@ -6,35 +6,41 @@
 // are wrapped in opacity spans, and freshly appeared blocks get an inline
 // opacity. Only the tail of the message is ever touched: a chunk lives ~300 ms,
 // after which its text is plain text again — settled text never carries spans.
+//
+// Text nodes are only ever moved or swapped whole, never edited in place (no
+// `splitText`, no `normalize`). In WebKit — the desktop app's engine — either
+// edit inside a pinned-to-bottom transcript sends its scrollTop back up to an
+// older position (a line for a split; up to hundreds of px with markdown) with
+// no script writing it; the follow scroll writes the bottom back the next
+// frame, so a streaming answer bounced up and down every frame (the "flicker"
+// on long markdown answers). Swapping whole nodes doesn't trigger it.
 
 const FADE_ATTR = 'data-stream-fade'
 
 /** The block elements that fade in on their own when they first appear. */
 export const FADE_BLOCKS = ':scope > *, li, tr'
 
-/** Unwrap every fade span under `root`, merging the text back together. */
+/**
+ * Unwrap every fade span under `root`. The text stays split into adjacent
+ * nodes (it renders the same) until the next swap replaces the HTML — merging
+ * them back with `normalize` is exactly the in-place edit WebKit mis-scrolls on.
+ */
 export function clearTextFade(root: Element): void {
-  const spans = root.querySelectorAll(`span[${FADE_ATTR}]`)
-  if (!spans.length) return
-  const parents = new Set<Node>()
-  spans.forEach((span) => {
-    const parent = span.parentNode
-    if (!parent) return
-    while (span.firstChild) parent.insertBefore(span.firstChild, span)
-    parent.removeChild(span)
-    parents.add(parent)
-  })
-  parents.forEach((p) => p.normalize())
+  root.querySelectorAll(`span[${FADE_ATTR}]`).forEach((span) => span.replaceWith(...span.childNodes))
+}
+
+function fadeSpan(opacity: number, text?: string): HTMLSpanElement {
+  const span = document.createElement('span')
+  span.setAttribute(FADE_ATTR, '')
+  span.style.opacity = opacity.toFixed(3)
+  if (text !== undefined) span.textContent = text
+  return span
 }
 
 function wrap(node: Text, opacity: number): void {
   const parent = node.parentNode
   if (!parent) return
-  const span = document.createElement('span')
-  span.setAttribute(FADE_ATTR, '')
-  span.style.opacity = opacity.toFixed(3)
-  parent.insertBefore(span, node)
-  span.appendChild(node)
+  parent.insertBefore(fadeSpan(opacity), node).appendChild(node)
 }
 
 /**
@@ -61,22 +67,41 @@ export function applyTextFade(root: Element, segments: readonly { start: number;
     off -= n.data.length
     nodes.push({ node: n, start: off })
   }
-  // Last to first (the order collected): splitting a node never moves the
-  // offsets of earlier ones.
-  for (let i = 0; i < nodes.length; i++) {
-    const { node, start } = nodes[i]
+  for (const { node, start } of nodes) {
     if (!node.data.trim()) continue
-    const end = start + node.data.length
-    for (let j = segments.length - 1; j >= 0; j--) {
-      const s = segments[j]
-      const lo = Math.max(s.start, start)
-      const hi = Math.min(s.end, end)
-      if (hi <= lo) continue
-      // `node` keeps [start, …): cut its tail at `hi`, then take [lo, hi).
-      if (hi - start < node.data.length) node.splitText(hi - start)
-      const target = lo > start ? node.splitText(lo - start) : node
-      wrap(target, s.opacity)
-      if (target === node) break
+    const pieces = fadePieces(node.data, start, segments)
+    if (!pieces) continue
+    if (pieces.length === 1 && pieces[0].opacity !== null) {
+      wrap(node, pieces[0].opacity)
+      continue
     }
+    // Swap the node for its pieces in one replacement, never `splitText` (see
+    // the top of the file).
+    node.replaceWith(...pieces.map((p) => (p.opacity === null ? document.createTextNode(p.text) : fadeSpan(p.opacity, p.text))))
   }
+}
+
+/**
+ * How the text node `data` (starting at rendered offset `start`) cuts into
+ * plain and fading pieces, in order; null when no segment touches it.
+ */
+export function fadePieces(
+  data: string,
+  start: number,
+  segments: readonly { start: number; end: number; opacity: number }[],
+): { text: string; opacity: number | null }[] | null {
+  const end = start + data.length
+  const out: { text: string; opacity: number | null }[] = []
+  let at = start
+  for (const s of segments) {
+    const lo = Math.max(s.start, at)
+    const hi = Math.min(s.end, end)
+    if (hi <= lo) continue
+    if (lo > at) out.push({ text: data.slice(at - start, lo - start), opacity: null })
+    out.push({ text: data.slice(lo - start, hi - start), opacity: s.opacity })
+    at = hi
+  }
+  if (!out.length) return null
+  if (at < end) out.push({ text: data.slice(at - start), opacity: null })
+  return out
 }
