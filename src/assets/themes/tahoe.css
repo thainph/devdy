@@ -307,6 +307,26 @@
   /* Header/footer rules would poke past the larger corners. */
   overflow: hidden;
 }
+/* Never fade a glass surface. WebKit (the app's webview, and Safari for the
+ * Controller) draws no backdrop blur while the blurred element or any of its
+ * ancestors is below full opacity, then switches the blur on as the fade ends:
+ * the menu shows up sharp-backed and visibly redraws a moment later, and on
+ * close it flashes un-blurred before going. So under the glass, menus and
+ * selects open and close at once, like native macOS menus, and toasts keep
+ * only their slide. With Reduce Transparency there is no blur, so the fades
+ * stay. (The sidebar and the drawer overlay are the ancestor case, handled
+ * where they are animated.) */
+html[data-theme='tahoe']:not([data-reduce-transparency='true']) :is(.ui-popover, .ui-toast, .ctl-toast) {
+  opacity: 1 !important;
+}
+html[data-theme='tahoe']:not([data-reduce-transparency='true']) .ui-popover {
+  transition-duration: 0s !important;
+}
+/* The sidebar's show / hide animates the aside's width and opacity; the glass
+ * pane is its child, so here it only slides (the aside clips it). */
+html[data-theme='tahoe']:not([data-reduce-transparency='true']) .app-sidebar:is(.sidebar-enter-from, .sidebar-leave-to) {
+  opacity: 1;
+}
 /* Menu rows nest inside the 14px menu with its 4px padding → 10px. */
 [data-theme='tahoe'] .ui-popover :is(button, a, [role='menuitem']) {
   border-radius: 9px;
